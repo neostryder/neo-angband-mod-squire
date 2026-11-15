@@ -1158,6 +1158,15 @@ describe("journey offer and execution guards", () => {
     expect(journey.breederExit(w.view)).toBe(true);
   });
 
+  it("routes guarded breeder exploration with the journey terrain when no staircase is known", () => {
+    const w = suppliedWorld({ map: ["############", "#.@.....,,, #", "############"], player: { level: 2, hp: 36, maxHp: 36 }, monsters: breeders });
+    const journey = createJourney(w.terrain);
+    expect(journey.breederExit(w.view)).toBe(true);
+    w.setMonsters([]);
+    const plan = journey.guarded("explore", { label: "search", step: (view, act) => journey.explore({ view, act }) });
+    expect(plan.step(w.view, w.act)).toEqual({ code: "walk", dir: 6 });
+  });
+
   it("searches on foot for a staircase on a marked breeder level with none known", () => {
     /* Record shape: the breeders left sight, no down staircase was known, and explore was the only offer. */
     const w = suppliedWorld({ map: ["##########", "#.@,,,,,,#", "##########"], player: { level: 2, hp: 36, maxHp: 36 }, monsters: breeders });

@@ -3,6 +3,8 @@ import { playerSnapshot, monsterSnapshot, snapshotEpoch, snapshotIdentity } from
 
 import type { AgentActions, AgentCommand, AgentView, MonsterView } from "../host-adapter.js";
 import type { SquireContext } from "../context.js";
+import { defaultCfg } from "../settings.js";
+import { newProgress } from "../progress.js";
 import type { Goal, Offer } from "../brain/goals.js";
 import type { Plan } from "../brain/brain.js";
 import { floorTarget } from "../brain/items.js";
@@ -301,7 +303,7 @@ export function createJourney(terrain: Terrain, unseenDanger?: (view: AgentView)
       }
       const unexplored = current.player().depth > 0 && returnReason === null && !breederLevel && !dangerousFeeling && explorationStep(current, true) !== null;
       if (stage >= 1 && unexplored && (safeDelay(current) || stage >= 4 && recoverySafe(current, true)) && current.player().hp >= current.player().maxHp * descentPolicy(lastPersona).hpShare) {
-        const command = explore({ view: current, act } as SquireContext, true);
+        const command = explore({ view: current, act }, true);
         if (command !== null) return command;
       }
       if (stage >= 3 && current.player().hp >= current.player().maxHp * descentPolicy(lastPersona).hpShare && recoverySafe(current, stage >= 4) && !recallActive) {
@@ -322,7 +324,7 @@ export function createJourney(terrain: Terrain, unseenDanger?: (view: AgentView)
       }
       if (stage >= 2 && current.player().hp >= current.player().maxHp * descentPolicy(lastPersona).hpShare && current.player().hp < current.player().maxHp && safeDelay(current)) return act.rest(10);
       if (stage >= 1 && safeDelay(current) && current.player().hp >= current.player().maxHp * descentPolicy(lastPersona).hpShare) {
-        const command = explore({ view: current, act } as SquireContext, true);
+        const command = explore({ view: current, act }, true);
         if (command !== null) return command;
       }
       return emergency(current, act);
@@ -1192,10 +1194,10 @@ export function createJourney(terrain: Terrain, unseenDanger?: (view: AgentView)
       }
       observe(view);
       const player = playerSnapshot(view);
-      if (goal === "explore" && (expired || returnReason !== null || departure.finished(view))) return explore({ view, act } as SquireContext, true);
+      if (goal === "explore" && (expired || returnReason !== null || departure.finished(view))) return explore({ view, act }, true);
       if (goal === "descend" && refreshReturn(view)) return act.descend();
       if (wide && goal === "explore" || goal === "explore" && searching(view)) return plan.step(view, act);
-      if (breederLevel && goal === "explore") return explore({ view, act } as SquireContext, true);
+      if (breederLevel && goal === "explore") return explore({ view, act }, true);
       if (breederLevel && (goal === "rest" || goal === "descend" || goal !== null && OPTIONAL.has(goal))) return refuse("the breeder clearing forecast exceeds the persona's loss budget; take the exit route");
       if (breederLevel && goal !== null && ["fight", "shoot", "throw_oil", "cast_attack", "aim_wand"].includes(goal)) {
         const target = pickTarget(monsterSnapshot(view), player.grid, { wakeSleepers: true, reach: AUTOFIGHT_REACH });
@@ -1394,7 +1396,7 @@ export function createJourney(terrain: Terrain, unseenDanger?: (view: AgentView)
     return goals;
   }
 
-  function explore(ctx: SquireContext, wide = widened): AgentCommand | null {
+  function explore(ctx: Pick<SquireContext, "view" | "act">, wide = widened): AgentCommand | null {
     observe(ctx.view);
     if (breederLevel && checkedRoute(ctx.view, exitTargets(ctx.view)) !== null) {
       const command = recoveryStair(ctx.view, ctx.act, exitTargets(ctx.view));
@@ -1406,7 +1408,7 @@ export function createJourney(terrain: Terrain, unseenDanger?: (view: AgentView)
       const away = (grid: Loc) => breeders.some((monster) => steps(monster.grid, grid) <= 1);
       const safeGoals = goals.filter((grid) => !away(grid));
       if (safeGoals.length > 0 && !safeGoals.some((grid) => key(grid) === key(playerSnapshot(ctx.view).grid))) {
-        const route = travelTo(ctx, safeGoals, away);
+        const route = travelTo({ ...ctx, terrain, cfg: defaultCfg(), progress: newProgress(ctx.view.turn()), log }, safeGoals, away);
         if (route.kind === "step") return route.command;
       }
       const at = playerSnapshot(ctx.view).grid;
