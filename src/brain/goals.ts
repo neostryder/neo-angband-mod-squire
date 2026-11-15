@@ -1054,7 +1054,7 @@ function poisonStep(s: Situation, terrain: Terrain): Loc | null {
 
 function poisonEmergency(view: AgentView): boolean {
   const player = view.player();
-  return player.status.poisoned > 0 && player.hp <= player.status.poisoned + Math.max(3, Math.ceil(player.maxHp * 0.1));
+  return player.status.poisoned > 0 && (view.apiVersion.startsWith("2.") || player.hp <= player.status.poisoned + Math.max(3, Math.ceil(player.maxHp * 0.1)));
 }
 
 function immediateDanger(s: Situation): boolean {
@@ -1379,10 +1379,11 @@ export function offersFor(s: Situation, cfg: SquireCfg, terrain: Terrain, person
   const saveCures = weakBreeders && player.hp > Math.max(player.maxHp * 0.5, damageFor(s, at, 2, terrain).damage * 3);
   const potion = healingPotion(view, incoming.damage);
   const cureStatus = player.status.poisoned > 0 || player.status.cut > 0 || player.status.blind > 0 || player.status.confused > 0;
-  if ((hurt || cutBad || cureStatus) && potion !== undefined && (!recovery || cureStatus) && (!saveCures || cureStatus)) {
+  const treatsStatus = potion !== undefined && (["poisoned", "cut", "blind", "confused"] as const).some((status) => healingStatus(view, potion)[status] < player.status[status]);
+  if ((hurt || cutBad || treatsStatus) && potion !== undefined && (!recovery || cureStatus) && (!saveCures || cureStatus)) {
     const healed = healingAmount(view, potion);
     const after = Math.min(player.maxHp, player.hp + healed);
-    if (after - player.hp > incoming.damage || incoming.damage >= player.hp || cureStatus) {
+    if (after - player.hp > incoming.damage || incoming.damage >= player.hp || treatsStatus) {
       add("heal", `Drink ${potion.name} to restore hit points.${cutBad ? " It also closes the bleeding wound." : ""} The cure reaches at least ${String(after)} HP (${healthBand(after, player.maxHp)}) before up to ${String(incoming.damage)} incoming damage (${hpShare(incoming.damage, after)}).`, damageRisk(incoming.damage, after), false, after - incoming.damage);
       tag("heal", (after - player.hp) / Math.max(1, player.maxHp - player.hp), itemSpend(view, potion.handle));
     }
@@ -1397,7 +1398,7 @@ export function offersFor(s: Situation, cfg: SquireCfg, terrain: Terrain, person
   /* With poison or a cut and nothing to cure it, or near death with no cure and
    * no escape, the character can still try an unknown potion or scroll, or take
    * the stairs toward the shops that sell Cure Light Wounds. */
-  const cureless = s.pack.heal.length === 0 && healSpell === undefined && deviceHealUse(view) === null;
+  const cureless = (player.status.poisoned > 0 ? potion === undefined || healingStatus(view, potion).poisoned > 0 : s.pack.heal.length === 0) && healSpell === undefined && deviceHealUse(view) === null;
   const ailing = (player.status.poisoned > 0 || player.status.cut > 0) && hurt;
   const trapped = nearDeath && s.pack.phase.length === 0 && s.pack.teleport.length === 0 && s.pack.escapeSpell.length === 0;
   if (cureless && (ailing || trapped)) {
@@ -1685,7 +1686,7 @@ export function offersFor(s: Situation, cfg: SquireCfg, terrain: Terrain, person
     } else if ((offer.goal === "heal" && potion !== undefined) || (offer.goal === "cast_heal" && healSpell !== undefined)) {
       const source = offer.goal === "heal" ? potion! : healSpell!;
       const fail = "sidx" in source ? source.fail / 100 : 0;
-      const healed = forecastHeal(frame, healingAmount(view, source), fail, "sidx" in source ? source.mana : 0, healingStatus(view, source));
+      const healed = forecastHeal(frame, healingAmount(view, source), fail, "sidx" in source ? source.mana : 0, healingStatus(view, source), "handle" in source ? source.handle : undefined);
       const following = healed.recovery ? { meanLoss: 0, scenarioLoss: 0, after: healed.after, actions: 0, viable: true, unknown: [] } : healed.kill?.viable === true ? fightAlternative(healed.kill) : escapeAlternative(healed.escape);
       evaluated = { ...following, meanLoss: healed.loss.mean + following.meanLoss, scenarioLoss: healed.loss.upper + following.scenarioLoss,
         after: healed.after - following.scenarioLoss, actions: 1 + following.actions, viable: healed.viable };
@@ -3315,7 +3316,7 @@ function createCharacterPlanner(options: GoalPlannerOptions): Planner<GoalDigest
     if (options.reflex === false && !byRules) return null;
     if (s.view.player().status.confused > 0 && offers.some((offer) => offer.goal === "heal" && (offer.survival ?? 0) > 0)) return { goal: "heal", why: "cure confusion before attempting a safe step" };
     if (offers.some((offer) => offer.goal === "step_aside") && disablingStep(s, terrain) !== null) return { goal: "step_aside", why: "leave the creature's reach immediately" };
-    if (poisonEmergency(s.view) && offers.some((offer) => offer.goal === "heal")) return { goal: "heal", why: "cure lethal poison immediately" };
+    if (poisonEmergency(s.view) && offers.some((offer) => offer.goal === "heal")) return { goal: "heal", why: "treat poison before travel" };
     if (stairsUnderfoot(s, terrain) && offers.some((offer) => offer.goal === "leave_level") && s.awake.length > 0 &&
       (s.hpShare < 0.6 || s.awake.some((monster) => fleeUnique(monster, s.view.player(), persona, s.view)))) return { goal: "leave_level", why: "take the staircase underfoot before another blow" };
     const earlyFlight = s.view.player().level <= 4 && s.awake.some((monster) => fleeUnique(monster, s.view.player(), persona, s.view));

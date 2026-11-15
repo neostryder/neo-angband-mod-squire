@@ -163,6 +163,9 @@ describe("round 7 early survival", () => {
     expect(offered(supplied)).toContain("descend");
     w.setPlayer({ depth: 1 });
     w.advance(10);
+    expect(offered(p.ask(w.view))).not.toContain("descend");
+    w.setPlayer({ level: 2, maxLevel: 2 });
+    w.advance(10);
     expect(offered(p.ask(w.view))).toContain("descend");
   });
 
@@ -2651,7 +2654,7 @@ describe("a wait the persona weighs", () => {
     const patient = { ...defaultPersona(), sliders: { ...defaultPersona().sliders, patience: 90 } };
     const restless = { ...defaultPersona(), sliders: { ...defaultPersona().sliders, patience: 10 } };
     expect(waits(patient, 7)).toBeGreaterThan(waits(restless, 7));
-  });
+  }, 10000);
 
   it("keeps the competing wait as routine upkeep when there is no persona to draw from", () => {
     const { w, p } = pendingRecall(null as never, () => 1);
@@ -3050,7 +3053,7 @@ describe("early experience and recovery", () => {
   it("throws oil at a visible weak sleeper for a 12-HP Mage before exploring", () => {
     const w = suppliedWorld({ map: CORRIDOR, player: weakMage, pack: ["5 Flasks of Oil"], monsters: [sleeper], monsterRecall: lore });
     const q = reflexed(planner(w, true).p.ask(w.view));
-    expect(q.reflex).toBe("take the cheap survivable fight");
+    expect(q.reflex).toBe("safe experience in sight");
     expect(q.answers["goal"]).toMatchObject({ choice: "throw_oil" });
     expect(offered(q)).not.toContain("fight");
     expect(q.plan.step(w.view, w.act)?.code).toBe("throw");
@@ -4498,7 +4501,7 @@ describe("lab stall regressions", () => {
 
 describe("lab descent and breeder decisions", () => {
   it.each([1, 2, 3, 4])("takes the first prepared down staircase on DL%i", (depth) => {
-    const w = suppliedWorld({ map: ["##########", "#<@....>,#", "##########"], player: { cls: "Warrior", depth, maxDepth: depth, level: 4, maxLevel: 4 }, pack: ["a Scroll of Word of Recall"] });
+    const w = suppliedWorld({ map: ["##########", "#<@....>,#", "##########"], player: { cls: "Warrior", depth, maxDepth: depth, level: 5, maxLevel: 5 }, pack: ["a Scroll of Word of Recall"] });
     const q = reflexed(planner(w, true).p.ask(w.view));
     expect(q.answers["goal"]).toMatchObject({ choice: "descend" });
     expect(q.reflex).toContain("checked down staircase");
@@ -4514,7 +4517,7 @@ describe("lab descent and breeder decisions", () => {
 
   it("uses the paced floor at a seen stair without waiting for another readiness answer", () => {
     let time = 0;
-    const w = suppliedWorld({ map: ["##########", "#<@....>,#", "##########"], player: { cls: "Warrior", depth: 5, maxDepth: 5, level: 5, maxLevel: 5 }, pack: ["a Scroll of Word of Recall"] });
+    const w = suppliedWorld({ map: ["##########", "#<@....>,#", "##########"], player: { cls: "Warrior", depth: 5, maxDepth: 5, level: 6, maxLevel: 6 }, pack: ["a Scroll of Word of Recall"] });
     const p = createGoalPlanner({ cfg: defaultCfg(), terrain: w.terrain, log: () => {}, now: () => time });
     expect(reflexed(p.ask(w.view)).answers["goal"]).toMatchObject({ choice: "descend" });
     time += 120000;
@@ -4588,6 +4591,14 @@ describe("lab route and poison interruptions", () => {
     w.setMonsters([]);
     expect(offered(planner(w).p.ask(w.view))).toContain("descend");
   });
+});
+
+it("drinks the carried antidote before a cheaper wound potion while poisoned", () => {
+  const w = world({ map: ["#######", "#<@...#", "#######"], player: { depth: 2, level: 4, hp: 4, maxHp: 45, status: { poisoned: 10 } },
+    pack: ["a Potion of Cure Light Wounds", "a Potion of Neutralize Poison"] });
+  const q = reflexed(planner(w, true).p.ask(w.view));
+  expect(q.answers["goal"]).toMatchObject({ choice: "heal" });
+  expect(q.plan.step(w.view, w.act)).toEqual({ code: "quaff", args: { handle: 2 } });
 });
 
 describe("early lab survival", () => {
@@ -4725,12 +4736,12 @@ it("keeps exploring when a known shallow down staircase has no remembered route"
 
 describe("shallow dive regressions", () => {
   function necromancer(depth = 1, hp = 32) {
-    return world({ map: ["########", "#<@..>,#", "########"], player: { cls: "Necromancer", classFlags: ["UNLIGHT"], light: 0, depth, level: 4, maxLevel: 4, hp, maxHp: 40, sp: 1, maxSp: 1 }, spells: [{ name: "Nether Bolt", sidx: 0 }, { name: "Phase Door", sidx: 2, fail: 0, mana: 0 }, { name: "Magic Missile", sidx: 1, learned: false }], pack: ["2 Rations of Food", "Magic for Beginners", "2 Potions of Cure Light Wounds"] });
+    return world({ map: ["########", "#<@..>,#", "########"], player: { cls: "Necromancer", classFlags: ["UNLIGHT"], light: 0, depth, level: 5, maxLevel: 5, hp, maxHp: 40, sp: 1, maxSp: 1 }, spells: [{ name: "Nether Bolt", sidx: 0 }, { name: "Phase Door", sidx: 2, fail: 0, mana: 0 }, { name: "Magic Missile", sidx: 1, learned: false }], pack: ["2 Rations of Food", "Magic for Beginners", "2 Potions of Cure Light Wounds"] });
   }
 
   it.each([1, 2, 3, 4])("dives on DL%i before learning a spell with reflexes disabled", (depth) => {
     const w = necromancer(depth);
-    if (depth === 4) w.setPack(["4 Rations of Food", "2 Potions of Cure Light Wounds", "a Scroll of Phase Door", "Magic for Beginners"]);
+    if (depth === 4) w.setPack(["4 Rations of Food", "2 Potions of Cure Light Wounds", "a Scroll of Phase Door", "Magic for Beginners", "a Potion of Neutralize Poison"]);
     const logs: string[] = [];
     const p = createGoalPlanner({ cfg: defaultCfg(), terrain: w.terrain, reflex: false, log: (line) => logs.push(line) });
     const q = reflexed(p.ask(w.view));

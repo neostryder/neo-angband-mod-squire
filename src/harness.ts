@@ -193,7 +193,7 @@ export function itemNamed(name: string, handle: number): ItemView {
 
 /** Planner fixtures that exercise travel rather than shortages need explicit reserves. */
 export function suppliedWorld(spec: WorldSpec): World {
-  const reserves = ["3 Potions of Cure Light Wounds", "3 Scrolls of Phase Door", "5 Rations of Food", "2 Wooden Torches (5000 turns)"];
+  const reserves = ["3 Potions of Cure Light Wounds", "3 Scrolls of Phase Door", "5 Rations of Food", "2 Wooden Torches (5000 turns)", "3 Potions of Neutralize Poison"];
   const pack = [...(spec.pack ?? []), ...reserves];
   const worn = [...(spec.worn ?? [])];
   if (spec.player?.light !== 0 && !worn.some((name) => /Torch|Lantern/i.test(name))) worn.push("a Wooden Torch (5000 turns)");

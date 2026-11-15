@@ -134,11 +134,11 @@ describe("town trip", () => {
   it("fills readiness from both stores with 300 gold and one ration before gear or savings", () => {
     const ware = (name: string, index: number, price: number): StoreItemView => ({ ...itemNamed(name, 0), index, price, number: 40 } as StoreItemView);
     const stores: StoreView[] = [
-      { feat: FEAT.ALCHEMY, featName: "STORE_ALCHEMY", isHome: false, owner: { name: "Mauser", purse: 10000 }, stock: [ware("a Potion of Cure Light Wounds", 0, 20), ware("a Scroll of Phase Door", 1, 18)] },
+      { feat: FEAT.ALCHEMY, featName: "STORE_ALCHEMY", isHome: false, owner: { name: "Mauser", purse: 10000 }, stock: [ware("a Potion of Cure Light Wounds", 0, 20), ware("a Scroll of Phase Door", 1, 18), ware("a Potion of Neutralize Poison", 2, 75)] },
       { feat: FEAT.GENERAL, featName: "STORE_GENERAL", isHome: false, owner: { name: "Bilbo", purse: 5000 }, stock: [ware("a Flask of Oil", 0, 3), ware("a Ration of Food", 1, 3), ware("a Wooden Torch (5000 turns)", 2, 4)] },
     ];
     const pantry = ["a Ration of Food"];
-    const w = world({ map: ["#######", "#G@..A#", "#######"], player: { cls: "Warrior", level: 1, depth: 0, gold: 300 }, pack: pantry, worn: ["a Wooden Torch (5000 turns)"], stores });
+    const w = world({ map: ["#######", "#G@..A#", "#######"], player: { cls: "Warrior", level: 1, depth: 0, maxDepth: 4, gold: 300 }, pack: pantry, worn: ["a Wooden Torch (5000 turns)"], stores });
     const persona = defaultPersona();
     persona.sliders.savings = 100;
     const plan = townTripPlan(w.terrain, persona, new Set(), () => {}, [], undefined, undefined, () => ["gear", "save", "food", "phase", "healing", "oil"]);
@@ -154,7 +154,7 @@ describe("town trip", () => {
       }
       ({ pack, gold } = applyTownCommand(w, pack, gold, stores));
     }
-    expect(purchases.slice(0, 4)).toEqual(["1 a Ration of Food", "2 a Wooden Torch (5000 turns)", "2 a Scroll of Phase Door", "2 a Potion of Cure Light Wounds"]);
+    expect(purchases.slice(0, 5)).toEqual(["1 a Ration of Food", "2 a Wooden Torch (5000 turns)", "2 a Scroll of Phase Door", "2 a Potion of Cure Light Wounds", "1 a Potion of Neutralize Poison"]);
     expect(missingEssentials(w.view, persona)).toEqual([]);
     expect(gold).toBeGreaterThanOrEqual(0);
     expect(readPack(w.view).oil).toEqual([]);

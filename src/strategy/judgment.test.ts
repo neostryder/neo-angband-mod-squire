@@ -36,7 +36,7 @@ function shortKit() {
   return world({
     map: ROOM,
     player: { depth: 6, maxDepth: 6, level: 12, maxLevel: 12, hp: 90, maxHp: 90, gold: 400, light: 1 },
-    pack: ["a Scroll of Word of Recall", "3 Potions of Cure Light Wounds", "2 Scrolls of Phase Door", "5 Rations of Food", "2 Wooden Torches (5000 turns)"],
+    pack: ["a Scroll of Word of Recall", "3 Potions of Cure Light Wounds", "2 Scrolls of Phase Door", "5 Rations of Food", "2 Wooden Torches (5000 turns)", "3 Potions of Neutralize Poison"],
     worn: ["a Wooden Torch (5000 turns)"],
   });
 }

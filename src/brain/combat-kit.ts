@@ -236,7 +236,9 @@ export function healingStatus(view: AgentView, source: PackItem | CastableSpell)
   const status = { ...view.player().status };
   if (!("handle" in source)) return status;
   const name = source.name;
-  if (/Cure Light Wounds/i.test(name)) {
+  if (/Neutralize Poison/i.test(name)) {
+    status.poisoned = 0;
+  } else if (/Cure Light Wounds/i.test(name)) {
     status.blind = 0;
     if (!view.apiVersion.startsWith("2.")) {
       status.cut = Math.max(0, status.cut - 20);
@@ -267,21 +269,29 @@ export function healingAmount(view: AgentView, source: PackItem | CastableSpell 
   const dice = fixed === null ? null : /^(?:(\d+)\+)?(\d+)d\d+$/.exec(fixed[1]!);
   const minimum = dice === null ? Number(fixed?.[1] ?? 0) : Number(dice[1] ?? 0) + Number(dice[2]);
   if (fixed !== null || fraction !== null) return Math.min(missing, Math.max(minimum, Math.floor(missing * Number(fraction?.[1] ?? fixed?.[2] ?? 0) / 100)));
-  if ("sidx" in source || !/\bPotions? of\b/i.test(source.name)) return 0;
+  if ("sidx" in source || !/\bPotions? of\b/i.test(source.name) || /Neutralize Poison/i.test(source.name)) return 0;
   const fallback = /\bLife\b|\*Healing\*/i.test(source.name) ? [1200, 0]
     : /\bHealing\b/i.test(source.name) ? [300, 35]
-      : /\bCritical\b/i.test(source.name) ? [30, 25]
-        : /\bSerious\b/i.test(source.name) ? [25, 20] : [15, 15];
+      : /\bCritical\b/i.test(source.name) ? [60, 0]
+        : /\bSerious\b/i.test(source.name) ? [40, 0] : [20, 0];
   return Math.min(missing, Math.max(fallback[0]!, Math.floor(missing * fallback[1]! / 100)));
 }
 
 export function healingPotion(view: AgentView, incoming: number): PackItem | undefined {
-  const potions = [...readPack(view).heal].sort((a, b) => a.power - b.power);
+  const antidotes = view.inventory().flatMap((item) => {
+    const name = shownName(item) ?? "";
+    return /\bPotions? of Neutralize Poison\b/i.test(name) ? [{ handle: item.handle, name, power: 0 }] : [];
+  });
+  const potions = [...readPack(view).heal, ...antidotes].sort((a, b) => a.power - b.power);
   const hp = view.player().hp;
-  return potions.find((potion) => {
+  if (view.player().status.poisoned > 0) {
+    const antidote = potions.find((potion) => healingStatus(view, potion).poisoned === 0 && hp + healingAmount(view, potion) > incoming);
+    if (antidote !== undefined) return antidote;
+  }
+  return potions.filter((potion) => potion.power > 0).find((potion) => {
     const amount = healingAmount(view, potion);
     return hp + amount > incoming && (amount >= incoming || incoming >= hp && amount > incoming / 3);
-  }) ?? potions.at(-1);
+  }) ?? potions.filter((potion) => potion.power > 0).at(-1);
 }
 
 export function healingSpell(view: AgentView, incoming: number): CastableSpell | undefined {

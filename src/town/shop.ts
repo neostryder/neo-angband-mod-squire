@@ -30,11 +30,11 @@ export interface Sale {
 
 export type { SupplyKind } from "./needs.js";
 
-const PRIORITY: readonly SupplyKind[] = ["healing", "phase", "food", "light", "escape", "recall", "oil", "ammo"];
+const PRIORITY: readonly SupplyKind[] = ["healing", "poison", "phase", "food", "light", "escape", "recall", "oil", "ammo"];
 
 /** Fixed stock categories in Angband 4.2 store.txt. */
 export function storesFor(kind: SupplyKind): readonly string[] {
-  return kind === "healing" || kind === "phase" || kind === "escape" || kind === "recall" ? ["Alchemy Shop"] : ["General Store"];
+  return kind === "healing" || kind === "poison" || kind === "phase" || kind === "escape" || kind === "recall" ? ["Alchemy Shop"] : ["General Store"];
 }
 
 /**
@@ -52,12 +52,16 @@ export function shoppingList(needs: readonly SupplyNeed[], store: StoreView, gol
     matchesSupplyName(shownName(ware) ?? "", need.name)).map((ware) => ({ need, ware })))
     .sort((a, b) => a.ware.price! - b.ware.price!);
   const boughtFor = new Map<SupplyKind, number>();
+  const stockBought = new Map<number, number>();
   for (const { need, ware } of candidates) {
-    const quantity = Math.min(need.want - need.have - (boughtFor.get(need.kind) ?? 0), ware.number, Math.floor(left / ware.price!));
+    const quantity = Math.min(need.want - need.have - (boughtFor.get(need.kind) ?? 0), ware.number - (stockBought.get(ware.index) ?? 0), Math.floor(left / ware.price!));
     if (quantity <= 0) continue;
     out.push({ index: ware.index, quantity, kind: need.kind, name: shownName(ware) ?? need.name });
     left -= quantity * ware.price!;
-    boughtFor.set(need.kind, (boughtFor.get(need.kind) ?? 0) + quantity);
+    stockBought.set(ware.index, (stockBought.get(ware.index) ?? 0) + quantity);
+    for (const covered of essential.filter((entry) => matchesSupplyName(shownName(ware) ?? "", entry.name))) {
+      boughtFor.set(covered.kind, (boughtFor.get(covered.kind) ?? 0) + quantity);
+    }
   }
   if (needs.some((need) => need.essential && need.have < need.want)) return out;
   const bought = new Set<number>();

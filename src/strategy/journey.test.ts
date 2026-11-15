@@ -69,7 +69,7 @@ describe("round 13 town and descent progress", () => {
     const journey = createJourney(w.terrain, undefined, undefined, () => time);
     for (let depth = 1; depth < 10; depth++) {
       w.setPlayer({ depth, maxDepth: depth, level: depth + 2, maxLevel: depth + 2, hp: 30 + depth * 6, maxHp: 30 + depth * 6 });
-      w.setPack(["3 Rations of Food", "5 Flasks of Oil", "a Potion of Cure Light Wounds", "a Scroll of Phase Door"]);
+      w.setPack(["3 Rations of Food", "5 Flasks of Oil", "a Potion of Cure Light Wounds", "a Scroll of Phase Door", "a Potion of Neutralize Poison"]);
       w.moveTo({ x: 2, y: 1 });
       let dive = journey.dive(w.view);
       while (!dive.take && time < 30 * 60000) {
@@ -206,7 +206,7 @@ describe("round 10 plain recovery", () => {
 });
 
 describe("stair reversal guards", () => {
-  it.each([1, 2])("permits tactical DL2 commands at the persona capacity floor at level %i", (level) => {
+  it.each([2, 3])("permits tactical DL2 commands at the persona capacity floor at level %i", (level) => {
     const w = suppliedWorld({ map: ROOM, player: { depth: 1, level, maxLevel: level, hp: 13, maxHp: 13 },
       monsters: [{ grid: { x: 5, y: 1 }, race: "Grip, Farmer Maggot's Dog", speed: 120, raceFlags: ["UNIQUE"] }] });
     const journey = createJourney(w.terrain);
@@ -635,8 +635,8 @@ describe("round 4 unfinished level exploration", () => {
 
 describe("corpus journey regressions", () => {
   it("keeps the DL5 shortcut's arrival pack above the actual journey return margin", () => {
-    const pack = ["5 Flasks of Oil", "5 Rations of Food", "2 Wooden Torches (5000 turns)", "2 Potions of Cure Light Wounds"];
-    const w = world({ map: ROOM, player: { cls: "Necromancer", classFlags: ["UNLIGHT"], depth: 4, maxDepth: 4, level: 4, maxLevel: 4, hp: 29, maxHp: 29 }, pack });
+    const pack = ["5 Flasks of Oil", "5 Rations of Food", "2 Wooden Torches (5000 turns)", "2 Potions of Cure Light Wounds", "a Potion of Neutralize Poison"];
+    const w = world({ map: ROOM, player: { cls: "Necromancer", classFlags: ["UNLIGHT"], depth: 4, maxDepth: 4, level: 5, maxLevel: 5, hp: 29, maxHp: 29 }, pack });
     const journey = createJourney(w.terrain);
     expect(journey.dive(w.view).take).toBe(false);
     w.setPack([...pack, "a Scroll of Phase Door"]);
@@ -691,7 +691,7 @@ describe("corpus journey regressions", () => {
   });
 
   it("keeps a supply return through a shallower early-dive level", () => {
-    const w = world({ map: ROOM, player: { cls: "Warrior", depth: 4, maxDepth: 4, hp: 60, maxHp: 60 }, worn: ["a Wooden Torch (5000 turns)"], pack: ["5 Flasks of Oil", "2 Rations of Food", "2 Wooden Torches (5000 turns)"] });
+    const w = world({ map: ROOM, player: { cls: "Warrior", depth: 4, maxDepth: 4, hp: 60, maxHp: 60 }, worn: ["a Wooden Torch (5000 turns)"], pack: ["5 Flasks of Oil", "2 Rations of Food", "2 Wooden Torches (5000 turns)", "a Potion of Neutralize Poison"] });
     const journey = createJourney(w.terrain);
     w.moveTo({ x: 1, y: 1 });
     expect(goals(w, journey, false, offers("leave_level"))).toEqual(["leave_level"]);
@@ -888,7 +888,7 @@ describe("journey descent clock", () => {
   it("does not log a relaxation for capacity that is already met", () => {
     let time = 0;
     const logged: string[] = [];
-    const w = suppliedWorld({ map: ROOM, player: { depth: 5, level: 5, maxLevel: 5 }, pack: ["a Scroll of Word of Recall"] });
+    const w = suppliedWorld({ map: ROOM, player: { depth: 5, level: 6, maxLevel: 6 }, pack: ["a Scroll of Word of Recall"] });
     const journey = createJourney(w.terrain, undefined, undefined, () => time, (line) => logged.push(line));
     expect(goals(w, journey)).toEqual(["descend"]);
     time += 120000;
@@ -1910,7 +1910,7 @@ it("clears an old food return when a shallow diver replenishes the trip supplies
 
 describe("shallow dive priority", () => {
   it.each([1, 2, 3, 4])("keeps only descend when a ready DL%i dive has a checked route", (depth) => {
-    const w = world({ map: ROOM, player: { cls: "Necromancer", classFlags: ["UNLIGHT"], light: 0, depth, level: 4, maxLevel: 4, hp: 32, maxHp: 40, sp: 1 }, spells: [{ name: "Nether Bolt", sidx: 0 }, { name: "Phase Door", sidx: 1, fail: 0, mana: 0 }], pack: depth === 4 ? ["4 Rations of Food", "2 Potions of Cure Light Wounds", "a Scroll of Phase Door"] : ["2 Rations of Food", "2 Potions of Cure Light Wounds"] });
+    const w = world({ map: ROOM, player: { cls: "Necromancer", classFlags: ["UNLIGHT"], light: 0, depth, level: 5, maxLevel: 5, hp: 32, maxHp: 40, sp: 1 }, spells: [{ name: "Nether Bolt", sidx: 0 }, { name: "Phase Door", sidx: 1, fail: 0, mana: 0 }], pack: depth === 4 ? ["4 Rations of Food", "2 Potions of Cure Light Wounds", "a Scroll of Phase Door", "a Potion of Neutralize Poison"] : ["2 Rations of Food", "2 Potions of Cure Light Wounds"] });
     const journey = createJourney(w.terrain);
     const out = journey.apply(offers("explore", "rest", "pick_up", "wear", "shop", "fetch", "wait", "descend"), w.view, null, new Set(), false);
     expect(out.map((offer) => offer.goal)).toEqual(["descend"]);
@@ -1947,7 +1947,7 @@ describe("early dive progress guarantee", () => {
 
   it("allows a two-ration expedition without an immediate supply return", () => {
     const w = suppliedWorld({ map: ROOM, player: { cls: "Warrior", depth: 5, level: 7, maxLevel: 7 } });
-    w.setPack(["2 Rations of Food", "a Potion of Cure Light Wounds", "a Scroll of Phase Door", "a Wooden Torch (5000 turns)"]);
+    w.setPack(["2 Rations of Food", "a Potion of Cure Light Wounds", "a Scroll of Phase Door", "a Wooden Torch (5000 turns)", "a Potion of Neutralize Poison"]);
     const journey = createJourney(w.terrain);
     expect(journey.dive(w.view).allowed).toBe(true);
     expect(goals(w, journey, false, offers("explore", "descend"))).toContain("descend");

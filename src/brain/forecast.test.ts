@@ -1,7 +1,10 @@
 import { describe, expect, it } from "vitest";
+import { readFileSync } from "node:fs";
 import { world } from "../harness.js";
-import { attackOptions, attackOutcome, healingStatus, targetHp } from "./combat-kit.js";
+import { attackOptions, attackOutcome, healingAmount, healingPotion, healingStatus, targetHp } from "./combat-kit.js";
 import { readPack } from "./pack.js";
+import { forecastExposure } from "./threat-model.js";
+import { poisonRecovery } from "../strategy/readiness.js";
 import { attackLaw, forecastFight, forecastHeal, forecastPhase, forecastWalk, stationaryTtk, tacticalFrame, tacticalKey } from "./forecast.js";
 
 const ROOM = ["############", "#..........#", "#.@........#", "#..........#", "############"];
@@ -24,6 +27,67 @@ it("charges destination retaliation when approaching a stationary melee target",
   const fight = forecastFight(frame, target, attackOptions(w.view, target, "fight")[0]!);
   expect(fight.loss.upper).toBeGreaterThan(0);
   expect(fight.viable).toBe(false);
+});
+
+describe("poison treatment contracts", () => {
+  it("matches the installed potion effects instead of treating every wound cure as an antidote", () => {
+    const content = JSON.parse(readFileSync(new URL("../../node_modules/@rpgm-tools/neo-angband-content/pack/object.json", import.meta.url), "utf8")) as {
+      records: { name: string; type: string; effect?: { eff: string; type?: string; dice?: string }[] }[];
+    };
+    const w = world({ map: ROOM, player: { hp: 1, maxHp: 1000, status: { poisoned: 20 } } });
+    for (const name of ["Cure Light Wounds", "Cure Serious Wounds", "Cure Critical Wounds", "Neutralize Poison"]) {
+      const record = content.records.find((entry) => entry.type === "potion" && entry.name === name)!;
+      const source = { handle: 1, name: `a Potion of ${name}`, power: 1 };
+      expect(healingStatus(w.view, source).poisoned === 0).toBe(record.effect!.some((effect) => effect.eff === "CURE" && effect.type === "POISONED"));
+      expect(healingAmount(w.view, source)).toBe(Number(record.effect!.find((effect) => effect.eff === "HEAL_HP")?.dice ?? 0));
+    }
+  });
+
+  it("chooses Neutralize Poison ahead of wound cures and gives it no HP healing", () => {
+    const w = world({ map: ROOM, player: { hp: 4, maxHp: 45, status: { poisoned: 10 } },
+      pack: ["a Potion of Cure Light Wounds", "a Potion of Cure Serious Wounds", "a Potion of Neutralize Poison"] });
+    const source = healingPotion(w.view, 0)!;
+    expect(source.handle).toBe(3);
+    expect(healingAmount(w.view, source)).toBe(0);
+    expect(healingStatus(w.view, source).poisoned).toBe(0);
+    w.setPlayer({ status: { poisoned: 0 } });
+    expect(healingPotion(w.view, 0)?.handle).toBe(1);
+  });
+
+  it("prices poison damage after a known attack even when the attacker dies", () => {
+    const losses = [[], ["a Potion of Cure Light Wounds"], ["a Potion of Neutralize Poison"]].map((pack) => {
+      const w = world({ map: ROOM, pack, player: { hp: 12, maxHp: 20 },
+        monsters: [{ grid: { x: 3, y: 2 }, level: 5, knownCombat: { blows: [{ method: "BITE", effect: "POISON", damage: { base: 1, dice: 0, sides: 0, mBonus: 0 } }], averageHp: 5, health: "unhurt", status: [], spellFrequency: null, innateFrequency: null } }] });
+      return forecastExposure(w.view, w.at(), 1, w.terrain).upper;
+    });
+    expect(losses[0]).toBeGreaterThanOrEqual(6);
+    expect(losses[1]).toBe(losses[0]);
+    expect(losses[2]).toBeLessThan(losses[0]!);
+  });
+
+  it("removes the consumed antidote before pricing the next poisonous fight", () => {
+    const w = world({ map: ROOM, player: { hp: 30, maxHp: 50, blows: 100, status: { poisoned: 1 } },
+      pack: ["a Potion of Neutralize Poison"], worn: ["a Dagger (1d4) (+0,+0)"],
+      monsters: [{ grid: { x: 3, y: 2 }, level: 5, knownCombat: { blows: [{ method: "BITE", effect: "POISON", damage: { base: 1, dice: 0, sides: 0, mBonus: 0 } }], averageHp: 5, health: "unhurt", status: [], spellFrequency: null, innateFrequency: null } }] });
+    const frame = tacticalFrame(w.view, { terrain: w.terrain });
+    const source = healingPotion(w.view, 0)!;
+    const status = healingStatus(w.view, source);
+    const retained = forecastHeal(frame, 0, 0, 0, status);
+    const consumed = forecastHeal(frame, 0, 0, 0, status, source.handle);
+    expect(consumed.kill).not.toBeNull();
+    expect(consumed.kill!.loss.upper).toBeGreaterThan(retained.kill!.loss.upper);
+  });
+
+  it("does not treat a poison grade's lower bound as a safe recovery timer", () => {
+    const w = world({ map: ROOM, player: { hp: 50, maxHp: 50, status: { poisoned: 1 } } });
+    Object.assign(w.view, { apiVersion: "2.0.0" });
+    expect(poisonRecovery(w.view, null)).toBe(false);
+    const frame = tacticalFrame(w.view, { terrain: w.terrain });
+    const light = { handle: 1, name: "a Potion of Cure Light Wounds", power: 1 };
+    const antidote = { handle: 2, name: "a Potion of Neutralize Poison", power: 0 };
+    expect(forecastHeal(frame, 0, 0, 0, healingStatus(w.view, light)).recovery).toBe(false);
+    expect(forecastHeal(frame, 0, 0, 0, healingStatus(w.view, antidote)).recovery).toBe(true);
+  });
 });
 
 describe("target HP intervals", () => {

@@ -662,6 +662,7 @@ export function createJourney(terrain: Terrain, unseenDanger?: (view: AgentView)
       const policy = descentPolicy(lastPersona);
       if (stock.food < policy.food || hungry(view)) return "food";
       if (!tripLight(view, lastPersona)) return "light and fuel";
+      if (player.depth + 1 >= policy.poisonDepth && stock.poison < policy.reserve) return "a poison cure";
       if (stock.cures < policy.reserve) return "healing";
       if (stock.phase + stock.escapes < policy.reserve) return "Phase Door";
       return null;
@@ -785,6 +786,7 @@ export function createJourney(terrain: Terrain, unseenDanger?: (view: AgentView)
     const replenished = stock !== null && returnStock !== null && (
       returnReason === "food" && stock.food > returnStock.food ||
       returnReason === "healing" && stock.cures > returnStock.cures ||
+      returnReason === "a poison cure" && stock.poison > returnStock.poison ||
       returnReason === "Phase Door" && stock.phase > returnStock.phase ||
       returnReason === "long escapes" && stock.escapes > returnStock.escapes ||
       returnReason === "healing and Phase Door" && (stock.cures > returnStock.cures || stock.phase > returnStock.phase) ||
@@ -815,10 +817,11 @@ export function createJourney(terrain: Terrain, unseenDanger?: (view: AgentView)
     if (prepared || shallowDiveReady(view, player.depth + 1, lastPersona)) {
       departure.end();
     }
-    const supplyReturn = ["food", "healing", "Phase Door", "healing and Phase Door"].includes(returnReason ?? returnMargin(view) ?? "");
+    const supplyReturn = ["food", "healing", "Phase Door", "healing and Phase Door", "a poison cure"].includes(returnReason ?? returnMargin(view) ?? "");
     if (player.depth > 0 && !prepared && !departure.active() && supplyReturn && !expired && !breederLevel && !chosenReturn &&
       earningCapacity(view, lastPersona) && safeDelay(view) && !(unseenDanger?.(view) ?? view.turn() <= unseenUntil) &&
       !(supplies(view).food < descentPolicy(lastPersona).food && departure.supplyAffordable(view, "food")) &&
+      !(returnMargin(view) === "a poison cure" && departure.supplyAffordable(view, "poison")) &&
       !((supplies(view).cures < descentPolicy(lastPersona).reserve || supplies(view).phase + supplies(view).escapes < descentPolicy(lastPersona).reserve) && departure.reserveAffordable(view))) {
       departure.begin(view, null, lastPersona);
       returnReason = null;
@@ -1046,7 +1049,7 @@ export function createJourney(terrain: Terrain, unseenDanger?: (view: AgentView)
     const at = playerSnapshot(view).grid;
     leashed(view, at);
     const current = leashField?.distance(at) ?? 0;
-    return { ...view, cell: (x, y) => leashed(view, { x, y }) || (leashField?.distance({ x, y }) ?? Infinity) <= current ? view.cell(x, y) : null };
+    return { ...view, cell: (x, y) => leashed(view, { x, y }) || x === at.x && y === at.y || Number.isFinite(current) && (leashField?.distance({ x, y }) ?? Infinity) <= current ? view.cell(x, y) : null };
   }
 
   function returningRefresh(view: AgentView): boolean {

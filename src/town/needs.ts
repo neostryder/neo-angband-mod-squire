@@ -5,7 +5,7 @@ import { hungry, type Pack } from "../brain/pack.js";
 import type { Persona } from "../persona/persona.js";
 import { descentPolicy } from "../strategy/readiness.js";
 
-export type SupplyKind = "healing" | "phase" | "escape" | "recall" | "oil" | "food" | "light" | "ammo";
+export type SupplyKind = "healing" | "poison" | "phase" | "escape" | "recall" | "oil" | "food" | "light" | "ammo";
 
 export interface SupplyNeed {
   readonly kind: SupplyKind;
@@ -23,8 +23,16 @@ export function shownName(item: ItemView): string | null {
   return typeof name === "string" && name.length > 0 ? name : null;
 }
 
+export const POISON_CURE = /\bPotions? of (Neutralize Poison|Cure Critical Wounds|\*?Healing\*?|Life)\b/i;
+
+export function poisonCures(view: AgentView): number {
+  return view.inventory().reduce((total, item) => total + (POISON_CURE.test(shownName(item) ?? "") ? item.number : 0), 0);
+}
+
 /** A stack may pluralize the visible item name. */
 export function matchesSupplyName(shown: string, wanted: string): boolean {
+  if (wanted === "Neutralize Poison") return POISON_CURE.test(shown);
+  if (wanted === "Cure Light Wounds") return /\bPotions? of Cure (Light|Serious|Critical) Wounds\b/i.test(shown);
   if (wanted === "Flask of Oil") return /\bFlasks? of Oil\b/i.test(shown);
   if (wanted === "Ration of Food") return /\bRations? of Food\b/i.test(shown);
   if (wanted === "Wooden Torch") return /\bWooden (Torch|Torches)\b/i.test(shown);
@@ -34,6 +42,7 @@ export function matchesSupplyName(shown: string, wanted: string): boolean {
 export function supplyName(kind: SupplyKind, level: number, lantern: boolean, launcher: string | null): string {
   switch (kind) {
     case "healing": return level >= 15 ? "Cure Serious Wounds" : "Cure Light Wounds";
+    case "poison": return "Neutralize Poison";
     case "phase": return "Phase Door";
     case "escape": return "Teleportation";
     case "recall": return "Word of Recall";
@@ -85,6 +94,7 @@ export function supplyNeeds(view: AgentView, pack: Pack, persona: Persona | null
   return [
     make("healing", healing),
     make("phase", scale(5, escapes, 2)),
+    ...(destination >= descentPolicy(persona).poisonDepth ? [make("poison", descentPolicy(persona).reserve)] : []),
     ...(destination >= 10 ? [make("escape", destination > 25 ? 6 : 2)] : []),
     make("recall", recall),
     ...(["Mage", "Necromancer"].includes(view.player().cls) && pack.attackSpell.length === 0 && pack.attackWand.length === 0 && !(pack.launcher && pack.ammo.length > 0)
@@ -96,7 +106,7 @@ export function supplyNeeds(view: AgentView, pack: Pack, persona: Persona | null
 }
 
 /** The cheapest price a shop asks for one of each supply, in gold, so a trip home is never made with too little to buy anything. */
-export const PRICE_FLOOR: Readonly<Record<SupplyKind, number>> = { healing: 20, phase: 15, escape: 40, recall: 125, oil: 3, food: 3, light: 4, ammo: 1 };
+export const PRICE_FLOOR: Readonly<Record<SupplyKind, number>> = { healing: 20, poison: 75, phase: 15, escape: 40, recall: 125, oil: 3, food: 3, light: 4, ammo: 1 };
 
 /** A recall trip is useful only if a visible recall scroll can start it. */
 export function lowOnSupplies(needs: readonly SupplyNeed[]): boolean {

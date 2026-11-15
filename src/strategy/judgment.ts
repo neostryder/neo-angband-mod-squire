@@ -20,7 +20,7 @@ import { missingEssentials, supplyMargin } from "./readiness.js";
 export type PurchaseKind = SupplyKind | "gear" | "save";
 
 /** Today's fixed buying order beyond the basket: supplies by priority, then gear. Saving is never chosen by code. */
-export const FIXED_PURCHASE_ORDER: readonly PurchaseKind[] = ["healing", "phase", "food", "light", "escape", "recall", "oil", "ammo", "gear"];
+export const FIXED_PURCHASE_ORDER: readonly PurchaseKind[] = ["healing", "poison", "phase", "food", "light", "escape", "recall", "oil", "ammo", "gear"];
 
 function unit(value: number): number {
   return Math.max(0, Math.min(1, value / 100));
@@ -43,7 +43,7 @@ function wanted(kind: SupplyKind, persona: Persona | null, pursuits: readonly Pu
 
 export function townReason(view: AgentView, persona: Persona | null, pursuits: readonly Pursuit[] = []): string | null {
   const player = view.player();
-  if (player.depth === 0 || player.dead || supplyMargin(view) !== null) return null;
+  if (player.depth === 0 || player.dead || supplyMargin(view, persona) !== null) return null;
   const recall = recallItem(view) !== null;
   if (!recall && player.depth >= RECALL_FROM_DEPTH) return null;
   const short = supplyNeeds(view, readPack(view), persona).filter((need) => need.kind !== "recall" && need.kind !== "ammo" && need.kind !== "oil" && need.have < need.want && PRICE_FLOOR[need.kind] <= player.gold && wanted(need.kind, persona, pursuits));
@@ -54,7 +54,7 @@ export function townReason(view: AgentView, persona: Persona | null, pursuits: r
 
 /** How short the pack is of what the persona wants, 0 (stocked) to 1 (empty). */
 export function shortfall(view: AgentView, persona: Persona | null, pursuits: readonly Pursuit[] = []): number {
-  const needs = supplyNeeds(view, readPack(view), persona).filter((need) => ["healing", "phase", "food", "light"].includes(need.kind) && need.want > 0 && wanted(need.kind, persona, pursuits));
+  const needs = supplyNeeds(view, readPack(view), persona).filter((need) => ["healing", "poison", "phase", "food", "light"].includes(need.kind) && need.want > 0 && wanted(need.kind, persona, pursuits));
   if (needs.length === 0) return 0;
   return needs.reduce((sum, need) => sum + clamp01((need.want - need.have) / need.want), 0) / needs.length;
 }
@@ -90,6 +90,7 @@ export function purchaseLean(kind: PurchaseKind, persona: Persona | null, pursui
   switch (kind) {
     case "gear": return clamp01(0.3 + 0.5 * w("treasure") + 0.2 * w("win") - 0.5 * (unit(s?.savings ?? 50) - 0.5));
     case "save": return clamp01(0.15 + 0.3 * w("riches") + 0.8 * (unit(s?.savings ?? 50) - 0.5));
+    case "poison":
     case "healing": return clamp01(0.45 + 0.4 * w("lineage"));
     case "phase":
     case "escape": return clamp01(0.35 + 0.5 * w("lineage") + 0.2 * unit(s?.escapes ?? 50) - 0.1);

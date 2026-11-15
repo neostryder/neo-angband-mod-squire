@@ -3,7 +3,7 @@ import { key, neighbours, steps, type Loc } from "../grid.js";
 import { isWalkable, standingOnHarm } from "../map.js";
 import type { Terrain } from "../terrain.js";
 import { deviceFail, readPack } from "./pack.js";
-import { shownName } from "../town/needs.js";
+import { poisonCures, shownName } from "../town/needs.js";
 import { turnEnergy } from "../energy.js";
 import { stateHash } from "./context.js";
 import { attackOptions, targetHp, type AttackContext, type AttackOutcome, type HpRange } from "./combat-kit.js";
@@ -245,10 +245,12 @@ export function forecastFight(frame: TacticalFrame, target: MonsterView, attack:
   const reserve = Math.max(2, view.player().maxHp * 0.1);
   const remaining = (frame.context.facts?.monsters ?? view.monsters().filter((m) => m.visible)).filter((m) => m.id !== target.id);
   const escape = forecastExposure(view, view.player().grid, 2, frame.context.terrain, pursuitFacts(frame, remaining, Math.min(4, Number.isFinite(actions) ? actions : 4)));
-  const after = view.player().hp - upper - escape.upper;
+  const untreated = view.player().status.poisoned > 0 && poisonCures(view) === 0;
+  const poisonTail = untreated ? Math.max(0, view.player().status.poisoned - horizon) : 0;
+  const after = view.player().hp - upper - escape.upper - poisonTail;
   const result: FightForecast = { action, hp, commands: { low, mean, high }, actions,
     loss: { ...loss, mean: loss.mean + meanTerminal, upper, worst: tail > 0 ? null : loss.worst }, after, reserve,
-    viable: after >= reserve && high <= limit && loss.status === 0 && !loss.unknown.includes("terrain-damage") && Number.isFinite(actions),
+    viable: !(untreated && view.apiVersion.startsWith("2.")) && after >= reserve && high <= limit && loss.status === 0 && !loss.unknown.includes("terrain-damage") && Number.isFinite(actions),
     resources: mean, limit, complete: tail === 0 && hp.high <= 512 && !distribution.approximate && unknown.length === 0, unknown };
   frame.fights.set(cacheKey, result);
   return result;
@@ -325,13 +327,14 @@ export interface HealForecast {
 }
 
 /** A cure must improve a following terminal action rather than merely survive its own turn. */
-export function forecastHeal(frame: TacticalFrame, amount: number, failure = 0, mana = 0, curedStatus = frame.view.player().status): HealForecast {
+export function forecastHeal(frame: TacticalFrame, amount: number, failure = 0, mana = 0, curedStatus = frame.view.player().status, consumedHandle?: number): HealForecast {
   const player = frame.view.player();
   const healed = Math.min(player.maxHp, player.hp + amount);
-  const curedView: AgentView = { ...frame.view, player: () => ({ ...player, status: curedStatus }) };
+  const inventory = frame.view.inventory().flatMap((item) => item.handle !== consumedHandle ? [item] : item.number > 1 ? [{ ...item, number: item.number - 1 }] : []);
+  const curedView: AgentView = { ...frame.view, inventory: () => inventory, player: () => ({ ...player, status: curedStatus }) };
   const cureExposure = forecastExposure(curedView, player.grid, 1, frame.context.terrain, frame.context.facts);
   const after = healed - cureExposure.upper;
-  const futureView: AgentView = { ...frame.view, player: () => ({ ...player, hp: Math.max(0, after), sp: Math.max(0, player.sp - mana), status: curedStatus }) };
+  const futureView: AgentView = { ...curedView, player: () => ({ ...player, hp: Math.max(0, after), sp: Math.max(0, player.sp - mana), status: curedStatus }) };
   const futureContext = { ...frame.context, facts: pursuitFacts(frame, frame.context.facts?.monsters ?? frame.view.monsters().filter((m) => m.visible), 1) };
   const future = tacticalFrame(futureView, futureContext);
   const target = frame.view.monsters().find((m) => m.visible && !m.asleep);
@@ -346,6 +349,7 @@ export function forecastHeal(frame: TacticalFrame, amount: number, failure = 0, 
   ];
   const escape = escapes.sort((a, b) => Number(b.viable) - Number(a.viable) || b.after - a.after)[0] ?? { ...forecastPhase(future, 1), viable: false };
   const recovery = forecastExposure(futureView, player.grid, 2, frame.context.terrain, { ...futureContext.facts, creaturesOnly: true });
-  return { net: healed - player.hp - cureExposure.mean, loss: cureExposure, recovery: recovery.upper === 0 && recovery.status === 0, kill, escape, after,
-    viable: after > 0 && !cureExposure.unknown.includes("terrain-damage") && (failure === 0 || player.hp > frame.one.upper) && (recovery.upper === 0 && recovery.status === 0 || kill?.viable === true || escape.viable && (readPack(futureView).phase.length > 0 || readPack(futureView).teleport.length > 0 || readPack(futureView).escapeSpell.length > 0)) };
+  const poisonSafe = curedStatus.poisoned === 0 || !frame.view.apiVersion.startsWith("2.") && after > curedStatus.poisoned;
+  return { net: healed - player.hp - cureExposure.mean, loss: cureExposure, recovery: poisonSafe && recovery.upper === 0 && recovery.status === 0, kill, escape, after,
+    viable: poisonSafe && after > 0 && !cureExposure.unknown.includes("terrain-damage") && (failure === 0 || player.hp > frame.one.upper) && (recovery.upper === 0 && recovery.status === 0 || kill?.viable === true || escape.viable && (readPack(futureView).phase.length > 0 || readPack(futureView).teleport.length > 0 || readPack(futureView).escapeSpell.length > 0)) };
 }

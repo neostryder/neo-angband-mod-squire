@@ -2,7 +2,7 @@ import { playerSnapshot, monsterSnapshot, snapshotEpoch, snapshotIdentity } from
 import type { AgentView, MonsterView, PlayerView } from "../host-adapter.js";
 import { key, neighbours, steps, type Loc } from "../grid.js";
 import type { Terrain } from "../terrain.js";
-import { shownName } from "../town/needs.js";
+import { poisonCures, shownName } from "../town/needs.js";
 import type { CastableSpell } from "./pack.js";
 import { starvationDamage } from "./pack.js";
 import { neverMoves, standingOnHarm } from "../map.js";
@@ -310,13 +310,19 @@ export function meleeMoments(view: AgentView, monster: MonsterView, quantile = 0
     let ceiling = 0;
     const outcomes = new Map<number, number>([[0, 1 - hit]]);
     for (const [x, p] of law) {
-      const damage = blow.effect === "NONE" ? 0 : blow.effect === "HURT" || blow.effect === "SHATTER" ? armorDamage(x, player.ac)
+      const direct = blow.effect === "NONE" ? 0 : blow.effect === "HURT" || blow.effect === "SHATTER" ? armorDamage(x, player.ac)
         : ["ACID", "ELEC", "FIRE", "COLD", "POISON"].includes(blow.effect)
           ? Math.max(phys === false ? 0 : armorDamage(x, player.ac + 50), resistedDamage(x, ({ ELEC: "electricity", POISON: "poison" }[blow.effect] ?? blow.effect.toLowerCase()), player, stats)) : x;
-      first += p * damage;
-      second += p * damage * damage;
-      ceiling = Math.max(ceiling, damage);
-      outcomes.set(damage, (outcomes.get(damage) ?? 0) + hit * p);
+      /* A poison blow adds 5 + randint1(rlev) turns even if its creature dies. */
+      const poisoned = blow.effect === "POISON" && resistedDamage(9, "poison", player, stats) >= 9;
+      const durations = poisoned ? poisonCures(view) > 0 ? [1] : Array.from({ length: Math.max(1, monster.level) }, (_, index) => 6 + index) : [0];
+      for (const duration of durations) {
+        const damage = direct + duration;
+        first += p * damage / durations.length;
+        second += p * damage * damage / durations.length;
+        ceiling = Math.max(ceiling, damage);
+        outcomes.set(damage, (outcomes.get(damage) ?? 0) + hit * p / durations.length);
+      }
     }
     mean += hit * first;
     variance += hit * second - (hit * first) ** 2;
@@ -386,6 +392,10 @@ function attackFacts(view: AgentView, monster: MonsterView, stats: ReturnType<No
     melee *= mix.melee;
     ranged *= mix.spell + mix.innate;
     if (spells.length === 0) ranged /= 2;
+  }
+  const poisoning = blows.some((blow) => /\bpoison\w*/i.test(blow[1]!));
+  if (!monster.raceFlags.includes("NEVER_BLOW") && poisoning && resistedDamage(9, "poison", player, stats) >= 9 && poisonCures(view) === 0 && learned === null) {
+    melee += 5 + Math.max(1, monster.level);
   }
   const flags = player.objectFlags;
   const effects = monster.knownCombat?.blows.map((b) => b.effect) ?? [];

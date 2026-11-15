@@ -73,6 +73,16 @@ describe("shop choices", () => {
     expect(shoppingList(needs, store, 38, null).map((item) => item.kind)).toEqual(["phase", "healing"]);
   });
 
+  it("counts a critical wound potion toward healing and poison protection without buying it twice", () => {
+    const needs: SupplyNeed[] = [
+      { kind: "healing", name: "Cure Light Wounds", want: 2, have: 0, essential: true },
+      { kind: "poison", name: "Neutralize Poison", want: 1, have: 0, essential: true },
+    ];
+    const store = alchemy([ware("2 Potions of Cure Critical Wounds", 0, 100, 2)]);
+    expect(shoppingList(needs, store, 300, null)).toEqual([{ index: 0, quantity: 2, kind: "healing", name: "2 Potions of Cure Critical Wounds" }]);
+    expect(shoppingList(needs, store, 100, null)).toEqual([{ index: 0, quantity: 1, kind: "healing", name: "2 Potions of Cure Critical Wounds" }]);
+  });
+
   it("sells only an unfavoured extra weapon at a high selling setting", () => {
     const w = world({ map: ["@"], pack: ["a Dagger", "a Dagger"] });
     const persona = defaultPersona();

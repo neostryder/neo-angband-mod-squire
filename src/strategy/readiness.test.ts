@@ -7,6 +7,34 @@ import { archetype, defaultPersona } from "../persona/persona.js";
 
 const ROOM = ["#####", "#<@>#", "#####"];
 
+describe("depth and poison survival contracts", () => {
+  it.each([["Warrior", 1, 1, 17], ["Mage", 6, 5, 49]] as const)("rejects the %s dive from DL%i at level %i despite supplies and an overdue schedule", (cls, depth, level, hp) => {
+    const persona = defaultPersona();
+    const w = suppliedWorld({ map: ROOM, player: { cls, depth, level, maxLevel: level, hp, maxHp: hp }, pack: ["3 Flasks of Oil"] });
+    const result = assessDescent(w.view, depth + 1, persona, { minutes: 60, turns: 36000, overdue: true, sources: {} });
+    expect(result.hard.map((gap) => gap.kind)).toContain("level");
+    expect(result.override).toBe(false);
+    expect(shallowDiveReady(w.view, depth + 1, persona)).toBe(false);
+  });
+
+  it("assesses the requested destination rather than the next level beside the player", () => {
+    const w = suppliedWorld({ map: ROOM, player: { cls: "Mage", depth: 1, level: 5, maxLevel: 5, hp: 100, maxHp: 100 }, pack: ["3 Flasks of Oil"] });
+    const result = assessDescent(w.view, 7, defaultPersona(), { minutes: 60, turns: 0, overdue: true, sources: {} });
+    expect(result.hard.map((gap) => gap.kind)).toContain("level");
+  });
+
+  it("requires a real poison cure at the persona's preparation depth", () => {
+    const persona = defaultPersona();
+    const depth = descentPolicy(persona).poisonDepth;
+    const w = world({ map: ROOM, player: { cls: "Warrior", depth: depth - 1, level: 20, maxLevel: 20, hp: 100, maxHp: 100 },
+      pack: ["3 Potions of Cure Light Wounds", "3 Scrolls of Phase Door", "5 Rations of Food", "2 Wooden Torches (5000 turns)"], worn: ["a Wooden Torch (5000 turns)"] });
+    expect(missingPreparation(w.view, depth, persona).map((gap) => gap.kind)).toEqual(["poison"]);
+    w.setPack([...w.view.inventory().map((item) => item.label), "a Potion of Neutralize Poison"]);
+    expect(missingPreparation(w.view, depth, persona)).toEqual([]);
+    expect(descentPolicy(archetype("coward")).poisonDepth).toBeLessThan(descentPolicy(archetype("diver")).poisonDepth);
+  });
+});
+
 describe("round 13 preparation evidence", () => {
   it.each(["a Wooden Torch (5000 turns)", "a Lantern (7500 turns)"])("accepts current fuel in %s without spare fuel on DL1 to DL4", (light) => {
     for (let depth = 1; depth <= 4; depth++) {
@@ -60,7 +88,7 @@ describe("arrival supply consistency", () => {
   });
 
   it.each(["Warrior", "Necromancer"])("keeps a shallow %s above the DL5 return floors", (cls) => {
-    const w = world({ map: ROOM, player: { cls, classFlags: cls === "Necromancer" ? ["UNLIGHT"] : [], depth: 4, level: 4, maxLevel: 4, hp: 40, maxHp: 40 }, worn: ["a Wooden Torch (5000 turns)"], pack: ["5 Flasks of Oil", "4 Rations of Food", "2 Wooden Torches (5000 turns)", "2 Potions of Cure Light Wounds", "a Scroll of Phase Door"] });
+    const w = world({ map: ROOM, player: { cls, classFlags: cls === "Necromancer" ? ["UNLIGHT"] : [], depth: 4, level: 5, maxLevel: 5, hp: 40, maxHp: 40 }, worn: ["a Wooden Torch (5000 turns)"], pack: ["5 Flasks of Oil", "4 Rations of Food", "2 Wooden Torches (5000 turns)", "2 Potions of Cure Light Wounds", "a Scroll of Phase Door", "a Potion of Neutralize Poison"] });
     expect(missingPreparation(w.view, 5, null, 0, true)).toEqual([]);
     w.setPlayer({ depth: 5 });
     expect(supplyMargin(w.view)).toBeNull();
@@ -76,20 +104,20 @@ describe("arrival supply consistency", () => {
 
 describe("descent pace", () => {
   it.each([
-    [2, 10, 10, 1, 1, 1], [3, 16, 15, 1, 1, 1], [4, 22, 20, 2, 2, 2],
-    [5, 28, 25, 2, 2, 2], [6, 34, 30, 3, 3, 3], [7, 40, 35, 4, 4, 4],
-    [8, 46, 40, 4, 4, 4], [9, 52, 45, 5, 5, 5], [10, 58, 50, 6, 6, 6],
-  ])("applies growing kit-based HP and level floors for DL%i", (depth, warriorHp, mageHp, warriorLevel, mageLevel, pacedLevel) => {
+    [2, 10, 10, 2, 2], [3, 16, 15, 2, 3], [4, 22, 20, 3, 4],
+    [5, 28, 25, 4, 5], [6, 34, 30, 5, 6], [7, 40, 35, 6, 7],
+    [8, 46, 40, 6, 8], [9, 52, 45, 7, 9], [10, 58, 50, 8, 10],
+  ])("applies growing kit-based HP and level floors for DL%i", (depth, warriorHp, mageHp, warriorLevel, mageLevel) => {
     const persona = defaultPersona();
     for (const [cls, hp, normal] of [["Warrior", warriorHp, warriorLevel], ["Mage", mageHp, mageLevel]] as const) {
-      const w = suppliedWorld({ map: ROOM, player: { cls, depth: depth - 1, level: pacedLevel, maxLevel: pacedLevel, hp, maxHp: hp, light: 2, objectFlags: ["SEE_INVIS"] }, pack: ["5 Flasks of Oil", "a Scroll of Word of Recall", "3 Potions of Cure Critical Wounds", "2 Scrolls of Teleportation"] });
+      const w = suppliedWorld({ map: ROOM, player: { cls, depth: depth - 1, level: normal, maxLevel: normal, hp, maxHp: hp, light: 2, objectFlags: ["SEE_INVIS"] }, pack: ["5 Flasks of Oil", "a Scroll of Word of Recall", "3 Potions of Cure Critical Wounds", "2 Scrolls of Teleportation"] });
       const wait = descentWait(persona);
       expect(missingPreparation(w.view, depth, persona, wait)).toEqual([]);
       const before = missingPreparation(w.view, depth, persona, wait - 0.01).filter((gap) => gap.kind === "level");
-      expect(before.map((gap) => gap.reason)).toEqual(normal > pacedLevel ? [`maximum character level ${String(normal)}`] : []);
+      expect(before.map((gap) => gap.reason)).toEqual([]);
       w.setPlayer({ hp: hp - 1, maxHp: hp - 1 });
       expect(descentGaps(w.view, depth, persona, wait).hard.some((gap) => gap.kind === "hp")).toBe(true);
-      w.setPlayer({ hp, maxHp: hp, maxLevel: pacedLevel - 1 });
+      w.setPlayer({ hp, maxHp: hp, maxLevel: normal - 1 });
       expect(descentGaps(w.view, depth, persona, wait).hard.map((gap) => gap.kind)).toContain("level");
     }
   });
@@ -108,8 +136,10 @@ describe("descent pace", () => {
     expect(missingPreparation(w.view, 2, null, 30).length).toBeGreaterThan(0);
   });
 
-  it("admits a level 1 character with oil, a cure and an escape without waiting on DL1", () => {
+  it("requires level 2 despite oil, cures and escapes on DL1", () => {
     const w = suppliedWorld({ map: ROOM, player: { cls: "Warrior", depth: 1, level: 1, maxLevel: 1, hp: 13, maxHp: 13 }, pack: ["5 Flasks of Oil"] });
+    expect(missingPreparation(w.view, 2).map((gap) => gap.kind)).toContain("level");
+    w.setPlayer({ level: 2, maxLevel: 2 });
     expect(missingPreparation(w.view, 2)).toEqual([]);
   });
 });
@@ -162,9 +192,9 @@ describe("prepared depths", () => {
   });
 
   it.each([
-    ["Warrior", 16, 1], ["Blackguard", 16, 1], ["Rogue", 15, 1],
-    ["Priest", 15, 1], ["Druid", 15, 1], ["Paladin", 16, 1],
-    ["Ranger", 16, 1], ["Mage", 15, 1], ["Necromancer", 15, 1],
+    ["Warrior", 16, 2], ["Blackguard", 16, 2], ["Rogue", 15, 2],
+    ["Priest", 15, 2], ["Druid", 15, 2], ["Paladin", 16, 2],
+    ["Ranger", 16, 2], ["Mage", 15, 3], ["Necromancer", 15, 3],
   ] as const)("uses the depth 3 class floor for %s", (cls, maxHp, maxLevel) => {
     const w = suppliedWorld({ map: ROOM, player: { cls, level: 1, maxLevel, maxHp, hp: maxHp }, pack: ["5 Flasks of Oil"] });
     expect(missingPreparation(w.view, 3)).toEqual([]);
@@ -175,9 +205,9 @@ describe("prepared depths", () => {
   });
 
   it.each([
-    ["Warrior", 28, 2], ["Blackguard", 28, 2], ["Rogue", 25, 2],
-    ["Priest", 25, 2], ["Druid", 25, 2], ["Paladin", 28, 2],
-    ["Ranger", 28, 2], ["Mage", 25, 2], ["Necromancer", 25, 2],
+    ["Warrior", 28, 4], ["Blackguard", 28, 4], ["Rogue", 25, 4],
+    ["Priest", 25, 4], ["Druid", 25, 4], ["Paladin", 28, 4],
+    ["Ranger", 28, 4], ["Mage", 25, 5], ["Necromancer", 25, 5],
   ] as const)("uses the dungeon depth 5 class floor for %s", (cls, maxHp, maxLevel) => {
     const w = suppliedWorld({ map: ROOM, player: { cls, depth: 4, maxLevel, maxHp, hp: maxHp }, pack: ["a Scroll of Word of Recall", "5 Flasks of Oil"] });
     expect(missingPreparation(w.view, 5)).toEqual([]);
@@ -388,7 +418,7 @@ describe("supply evidence and margins", () => {
   });
 
   it.each([[3, 0, 0], [5, 0, 0], [6, 0, 0], [10, 0, 0]] as const)("starts the return at depth %i with %i cures or %i Phase Doors", (depth, cures, phase) => {
-    const rest = ["5 Rations of Food", "3 Wooden Torches (5000 turns)", "4 Scrolls of Teleportation"];
+    const rest = ["5 Rations of Food", "3 Wooden Torches (5000 turns)", "4 Scrolls of Teleportation", "a Potion of Neutralize Poison"];
     const w = world({ map: ROOM, player: { depth }, worn: ["a Wooden Torch (5000 turns)"], pack: [`${String(cures + 1)} Potions of Cure Light Wounds`, `${String(phase + 1)} Scrolls of Phase Door`, ...rest] });
     expect(supplyMargin(w.view)).toBeNull();
     w.setPack([...(cures > 0 ? [`${String(cures)} Potions of Cure Light Wounds`] : []), `${String(phase + 1)} Scrolls of Phase Door`, ...rest]);
@@ -400,14 +430,14 @@ describe("supply evidence and margins", () => {
 
 describe("descent gaps", () => {
   it.each(["Mage", "Necromancer"])("requires an affordable ranged attack for a fragile %s", (cls) => {
-    const w = suppliedWorld({ map: ROOM, player: { cls, depth: 1, level: 1, maxLevel: 1, hp: 13, maxHp: 13 } });
+    const w = suppliedWorld({ map: ROOM, player: { cls, depth: 1, level: 2, maxLevel: 2, hp: 13, maxHp: 13 } });
     expect(descentGaps(w.view, 2).hard.map((gap) => gap.kind)).toContain("protection");
     w.setPack(["5 Flasks of Oil", "5 Rations of Food", "3 Potions of Cure Light Wounds", "a Scroll of Phase Door"]);
     expect(descentGaps(w.view, 2).hard).toEqual([]);
   });
 
   it("raises capacity with destination depth while admitting DL2 immediately", () => {
-    const w = suppliedWorld({ map: ROOM, player: { depth: 1, level: 1, maxLevel: 1, hp: 13, maxHp: 13 }, pack: ["5 Flasks of Oil"] });
+    const w = suppliedWorld({ map: ROOM, player: { depth: 1, level: 2, maxLevel: 2, hp: 13, maxHp: 13 }, pack: ["5 Flasks of Oil"] });
     expect(descentGaps(w.view, 2).hard).toEqual([]);
     expect(descentGaps(w.view, 4).hard.map((gap) => gap.kind)).toContain("level");
     expect(descentGaps(w.view, 4).hard.map((gap) => gap.kind)).toContain("hp");
@@ -420,7 +450,7 @@ describe("descent gaps", () => {
   });
 
   it("states the next depth's preparation and its improvement", () => {
-    const w = suppliedWorld({ map: ROOM, player: { depth: 1, level: 1, maxLevel: 1, hp: 30, maxHp: 30 } });
+    const w = suppliedWorld({ map: ROOM, player: { depth: 1, level: 2, maxLevel: 2, hp: 30, maxHp: 30 } });
     expect(gapFacts(w.view)).toContain("maximum character level 3");
     w.setPack(["5 Flasks of Oil", "5 Rations of Food", "a Potion of Cure Light Wounds", "a Scroll of Phase Door"]);
     expect(gapFacts(w.view)).toBe("The character is prepared for dungeon level 2 (shallow).");
@@ -439,7 +469,7 @@ describe("descent gaps", () => {
 
 describe("persona descent preparation", () => {
   it.each(["Warrior", "Blackguard", "Rogue", "Priest", "Druid", "Paladin", "Ranger", "Mage", "Necromancer"])("uses the same situation to distinguish timid, default, bold and careless %s characters", (cls) => {
-    const w = suppliedWorld({ map: ROOM, player: { cls, depth: 1, level: 1, maxLevel: 1, hp: 13, maxHp: 13 }, pack: ["5 Flasks of Oil"] });
+    const w = suppliedWorld({ map: ROOM, player: { cls, depth: 1, level: 2, maxLevel: 2, hp: 13, maxHp: 13 }, pack: ["5 Flasks of Oil"] });
     const timid = archetype("coward");
     const normal = defaultPersona();
     const bold = archetype("diver");
@@ -469,7 +499,7 @@ describe("persona descent preparation", () => {
 describe("shallow dives without gold", () => {
   it.each([1, 2, 3])("requires training and reserves at a seen staircase on DL%i", (depth) => {
     const w = world({ map: ROOM, player: { cls: "Warrior", depth, level: 1, maxLevel: 1, hp: 36, maxHp: 36 }, worn: ["a Wooden Torch (5000 turns)"], pack: ["5 Flasks of Oil", "5 Rations of Food", "a Wooden Torch (5000 turns)"] });
-    expect(missingPreparation(w.view, depth + 1, null, 0, true).some((gap) => gap.kind === "level")).toBe(depth === 3);
+    expect(missingPreparation(w.view, depth + 1, null, 0, true).some((gap) => gap.kind === "level")).toBe(true);
     w.setPlayer({ level: 4, maxLevel: 4 });
     expect(shallowDiveReady(w.view)).toBe(false);
     w.setPack(["5 Flasks of Oil", "5 Rations of Food", "a Wooden Torch (5000 turns)", "2 Potions of Cure Light Wounds", "a Scroll of Phase Door"]);

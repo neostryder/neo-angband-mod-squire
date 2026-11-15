@@ -584,7 +584,7 @@ describe("forecast decision integration", () => {
 describe("synthetic decision replay", () => {
   it.each([0, 1])("leaves the harmless town crowd behind at DL%i", (depth) => {
     const w = suppliedWorld({ map: ["############", "#..........#", "#.@.....>.,#", "#..........#", "############"],
-      player: { depth, level: 1, maxLevel: 1, hp: 13, maxHp: 13, gold: 0 }, pack: ["15 Flasks of Oil"],
+      player: { depth, level: depth === 0 ? 1 : 2, maxLevel: depth === 0 ? 1 : 2, hp: 13, maxHp: 13, gold: 0 }, pack: ["15 Flasks of Oil"],
       monsters: ["filthy street urchin", "aimless-looking merchant", "Farmer Maggot"].map((race, i) => ({ id: i + 1, race, glyph: "p", level: 0, grid: { x: i + 1, y: 1 }, raceFlags: ["NEVER_BLOW"],
         knownCombat: { blows: [], averageHp: null, health: "unhurt" as const, status: [], spellFrequency: null, innateFrequency: null } })) });
     Object.assign(w.view, { apiVersion: "2.0.0" });
