@@ -272,6 +272,21 @@ export function shallowDiveReady(view: AgentView, depth = view.player().depth + 
   return checks.ranged && checks.hpReady && missingPreparation(view, depth, persona).length === 0;
 }
 
+export function deepDescentDepth(view: AgentView): number {
+  return Math.max(view.player().depth, view.player().maxDepth) + 5;
+}
+
+export function deepDescentReady(view: AgentView, persona: Persona | null): boolean {
+  return canRead(view) && view.player().hp >= view.player().maxHp * descentPolicy(persona).hpShare &&
+    tripLight(view, persona) && missingPreparation(view, deepDescentDepth(view), persona).length === 0;
+}
+
+export function unknownScrollReady(view: AgentView, persona: Persona | null): boolean {
+  const curiosity = (persona?.sliders.curiosity ?? 50) / 100;
+  const paranoia = (persona?.sliders.paranoia ?? 50) / 100;
+  return curiosity >= paranoia / 2 + view.player().depth / 20 && deepDescentReady(view, persona);
+}
+
 /** The actual destination is checked even when the command starts in town. */
 export function missingPreparation(view: AgentView, depth: number, persona: Persona | null = null, depthMinutes = 0, earlyStair = false, stairEscape = false): Requirement[] {
   if (depth <= 1) return [];

@@ -2,7 +2,7 @@ import type { AgentView } from "@rpgm-tools/neo-angband-core";
 import { describe, expect, it } from "vitest";
 import { suppliedWorld, world } from "../harness.js";
 import { candidateAims } from "./aims.js";
-import { assessDescent, basketWants, descentPolicy, descentGaps, descentWait, gapFacts, identifyPreparation, missingEssentials, missingPreparation, readinessThreshold, supplies, supplyMargin, shallowDiveReady, tripLight } from "./readiness.js";
+import { deepDescentDepth, deepDescentReady, unknownScrollReady, assessDescent, basketWants, descentPolicy, descentGaps, descentWait, gapFacts, identifyPreparation, missingEssentials, missingPreparation, readinessThreshold, supplies, supplyMargin, shallowDiveReady, tripLight } from "./readiness.js";
 import { archetype, defaultPersona } from "../persona/persona.js";
 
 const ROOM = ["#####", "#<@>#", "#####"];
@@ -542,5 +542,31 @@ describe("shallow Necromancer preparation", () => {
   it.each(["mana", "food", "hunger", "light"])("retains the %s guard for a shallow caster", (gap) => {
     const w = world({ map: ROOM, player: { cls: "Necromancer", classFlags: gap === "light" ? [] : ["UNLIGHT"], light: 0, depth: 1, level: 4, maxLevel: 4, hp: 20, maxHp: 20, sp: gap === "mana" ? 0 : 1, maxSp: 1, status: { food: gap === "hunger" ? 1 : 5000 } }, spells: [{ name: "Nether Bolt", sidx: 0, mana: 1 }, { name: "Phase Door", sidx: 1, mana: 0, fail: 0 }], pack: ["2 Potions of Cure Light Wounds", gap === "food" ? "a Ration of Food" : "2 Rations of Food"] });
     expect(missingPreparation(w.view, 2, null, 0, true).length).toBeGreaterThan(0);
+  });
+});
+
+
+describe("scroll experimentation contracts", () => {
+  it("checks the deepest known destination and keeps unknown testing persona-driven", () => {
+    const w = suppliedWorld({ map: ROOM, player: { cls: "Warrior", depth: 1, maxDepth: 1, level: 15, maxLevel: 15, hp: 100, maxHp: 100 } });
+    const base = defaultPersona();
+    expect(deepDescentDepth(w.view)).toBe(6);
+    expect(deepDescentReady(w.view, base)).toBe(true);
+    expect(unknownScrollReady(w.view, base)).toBe(true);
+    expect(unknownScrollReady(w.view, { ...base, sliders: { ...base.sliders, curiosity: 0, paranoia: 100 } })).toBe(false);
+    w.setPlayer({ maxDepth: 10 });
+    expect(deepDescentDepth(w.view)).toBe(15);
+    expect(deepDescentReady(w.view, base)).toBe(false);
+  });
+
+  it("requires more curiosity at greater depth even with the same prepared kit", () => {
+    const w = suppliedWorld({ map: ROOM, player: { cls: "Warrior", depth: 1, maxDepth: 1, level: 50, maxLevel: 50, hp: 500, maxHp: 500, objectFlags: ["SEE_INVIS"] },
+      pack: ["3 Scrolls of Teleportation", "a Scroll of Word of Recall"] });
+    const base = defaultPersona();
+    expect(unknownScrollReady(w.view, base)).toBe(true);
+    w.setPlayer({ depth: 6, maxDepth: 6 });
+    expect(deepDescentReady(w.view, base)).toBe(true);
+    expect(unknownScrollReady(w.view, base)).toBe(false);
+    expect(unknownScrollReady(w.view, { ...base, sliders: { ...base.sliders, curiosity: 100, paranoia: 0 } })).toBe(true);
   });
 });

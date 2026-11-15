@@ -182,7 +182,7 @@ describe("round 10 plain recovery", () => {
   });
 
   it("uses Deep Descent when no route or target exists", () => {
-    const w = suppliedWorld({ map: ["###", "#@#", "###"], pack: ["a Scroll of Deep Descent"] });
+    const w = suppliedWorld({ map: ["###", "#@#", "###"], player: { cls: "Warrior", depth: 1, maxDepth: 1, level: 15, maxLevel: 15 }, pack: ["a Scroll of Deep Descent"] });
     expect(createJourney(w.terrain).emergency(w.view, w.act).code).toBe("read");
   });
 
@@ -386,7 +386,7 @@ describe("round 3 progress watchdog", () => {
 
   it("tries an unknown potion after an unknown scroll fails without consuming a turn", () => {
     let time = 0;
-    const w = suppliedWorld({ map: ["###", "#@#", "###"], player, pack: ['a Scroll titled "ABRA"', "a Blue Potion"] });
+    const w = suppliedWorld({ map: ["###", "#@#", "###"], player: { ...player, level: 15, maxLevel: 15, hp: 100, maxHp: 100 }, pack: ['a Scroll titled "ABRA"', "a Blue Potion"] });
     const journey = createJourney(w.terrain, undefined, undefined, () => time);
     journey.watchdog(w.view, true);
     time = 90000;
@@ -1997,5 +1997,25 @@ describe("restock trip value contracts", () => {
     const driven = { ...base, sliders: { ...base.sliders, towntrips: 0, ambition: 100, boldness: 100 } };
     expect(restock(50, 18, home)).toBe(true);
     expect(restock(50, 18, driven)).toBe(false);
+  });
+});
+
+
+describe("scroll destination recovery contracts", () => {
+  it.each([1, 6])("does not read Deep Descent from DL%i when the destination is unprepared", (depth) => {
+    const w = suppliedWorld({ map: ["###", "#@#", "###"], player: { cls: "Warrior", depth, maxDepth: depth, level: 3, maxLevel: 3, hp: 35, maxHp: 35 },
+      pack: ["a Scroll of Deep Descent"] });
+    expect(createJourney(w.terrain).emergency(w.view, w.act).code).not.toBe("read");
+  });
+
+  it("does not read-test an unknown scroll at level 3 after the watchdog expires", () => {
+    let time = 0;
+    const w = suppliedWorld({ map: ["###", "#@#", "###"], player: { cls: "Warrior", depth: 1, maxDepth: 1, level: 3, maxLevel: 3, hp: 35, maxHp: 35 },
+      pack: ['a Scroll titled "ABRA"'] });
+    const journey = createJourney(w.terrain, undefined, undefined, () => time);
+    journey.watchdog(w.view, true);
+    time = 90000;
+    w.advance(10);
+    expect(journey.watchdog(w.view, true)?.step(w.view, w.act)?.code).not.toBe("read");
   });
 });

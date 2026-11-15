@@ -25,7 +25,7 @@ import type { Terrain } from "../terrain.js";
 import { recallItem, RECALL_FROM_DEPTH, shownName, PRICE_FLOOR } from "../town/needs.js";
 import { createDeparture, EARNING_LEASH, EARNING_TURNS } from "../town/departure.js";
 import { createExplorationPressure, createLevelPacing, diveSchedule, stairLeash, type ExplorationPressure } from "./pacing.js";
-import { assessDescent, HEALING_POTION, type PreparationSource, type Requirement, missingPreparation as preparationAt, poisonRecovery, descentPolicy, earningCapacity, supplies, supplyMargin, tripLight, shallowDiveChecks, shallowDiveReady } from "./readiness.js";
+import { deepDescentReady, unknownScrollReady, assessDescent, HEALING_POTION, type PreparationSource, type Requirement, missingPreparation as preparationAt, poisonRecovery, descentPolicy, earningCapacity, supplies, supplyMargin, tripLight, shallowDiveChecks, shallowDiveReady } from "./readiness.js";
 import { stepsBand, turnsBand } from "../brain/bands.js";
 
 const OPTIONAL: ReadonlySet<Goal> = new Set(["explore", "fetch", "pick_up", "tunnel"]);
@@ -314,7 +314,7 @@ export function createJourney(terrain: Terrain, unseenDanger?: (view: AgentView)
         if (command !== null) return command;
       }
       if (stage >= 4 && !unexplored && recoverySafe(current, true)) {
-        const scroll = canRead(current) ? unknownFlavours(current, "scroll").find((item) => !triedFlavours.has(`${String(item.handle)}:${item.name}`)) : undefined;
+        const scroll = unknownScrollReady(current, lastPersona) ? unknownFlavours(current, "scroll").find((item) => !triedFlavours.has(`${String(item.handle)}:${item.name}`)) : undefined;
         const potion = unknownFlavours(current, "potion").find((item) => !triedFlavours.has(`${String(item.handle)}:${item.name}`));
         const item = scroll ?? potion;
         if (item !== undefined) {
@@ -476,10 +476,9 @@ export function createJourney(terrain: Terrain, unseenDanger?: (view: AgentView)
     }
     const probing = probe();
     if (probing !== null) return probing;
-    const stock = supplies(view);
     if (canRead(view)) {
       const descent = view.inventory().find((item) => /Deep Descent/i.test(shownName(item) ?? ""));
-      if (descent !== undefined && stock.workingLight) return act.read(descent.handle);
+      if (descent !== undefined && deepDescentReady(view, lastPersona) && incomingDamage(view, at, 7, terrain, { observedDamage, quantile: riskQuantile(lastPersona) }).damage <= player.hp * descentPolicy(lastPersona).risk) return act.read(descent.handle);
     }
     const command = attack();
     if (command !== null) return command;

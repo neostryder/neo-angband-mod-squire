@@ -799,14 +799,11 @@ describe("third soak survival regressions", () => {
     expect(fallback(w).step(w.view, w.act)).toEqual({ code: "read", args: { handle: 1 } });
   });
 
-  it("offers Deep Descent only while the priest has time before contact", () => {
+  it("withholds Deep Descent from an unprepared priest even before contact", () => {
     const w = world({ map: CORRIDOR, player: { cls: "Priest", level: 1, hp: 1, maxHp: 13, gold: 0 },
       monsters: [{ ...naga, grid: { x: 5, y: 1 } }], pack: ["a Scroll of Deep Descent"] });
     const { p } = planner(w);
-    expect(offered(p.ask(w.view))).toContain("deep_descent");
-    const choice = p.choose(pick("deep_descent"), asked(p.ask(w.view)).context, w.view);
-    if (!("plan" in choice)) throw new Error("expected a descent plan");
-    expect(choice.plan.step(w.view, w.act)).toEqual({ code: "read", args: { handle: 1 } });
+    expect(offered(p.ask(w.view))).not.toContain("deep_descent");
     expect(goalOfCommand({ code: "read", args: { handle: 1 } }, w.view)).toBe("deep_descent");
     w.advance(10);
     expect(offered(p.ask(w.view))).not.toContain("deep_descent");
@@ -3296,7 +3293,7 @@ describe("tactical safety", () => {
       pack: ["a Light Blue Potion", "a Scroll titled \"abra ka\""] });
     const goals = offered(planner(w).p.ask(w.view));
     expect(goals).toContain("quaff_unknown");
-    expect(goals).toContain("read_unknown");
+    expect(goals).not.toContain("read_unknown");
     expect(goals).not.toContain("leave_level");
   });
 
@@ -3468,10 +3465,10 @@ describe("tactical pack scenarios", () => {
   it("poisoned with no cure: the gambles remain available and stairs stay forbidden", () => {
     const w = world({ map: ["#########", "#.@....<#", "#########"], player: { depth: 2, hp: 8, maxHp: 30, status: { poisoned: 10 } }, pack: ["a Light Blue Potion", "a Scroll titled \"abra ka\""] });
     const q = asked(planner(w).p.ask(w.view));
-    expect(offered(q)).toEqual(["quaff_unknown", "read_unknown", "endure"]);
+    expect(offered(q)).toEqual(["quaff_unknown", "endure"]);
     expect(q.context.pack).toEqual({ pruned: [], gate: { low: 0.55, high: 0.78 } });
     const middle = answer(w, choice({ quaff_unknown: 0.6, leave_level: 0.4 }), 0.6);
-    expect(middle.pack?.gate?.allowed).toEqual(["quaff_unknown", "read_unknown"]);
+    expect(middle.pack?.gate?.allowed).toEqual(["quaff_unknown"]);
     expect(middle.goal).toBe("quaff_unknown");
     expect(answer(w, choice({ quaff_unknown: 0.6, leave_level: 0.4 }), 0.9).goal).not.toBe("leave_level");
   });
@@ -4172,7 +4169,8 @@ describe("bound prompt targets", () => {
     const known = kind === "potion" ? "a Potion of Cure Light Wounds" : "a Scroll of Phase Door";
     const goal = kind === "potion" ? "quaff_unknown" : "read_unknown";
     const code = kind === "potion" ? "quaff" : "read";
-    const w = world({ map: CORRIDOR, player: { hp: 2, maxHp: 30 }, pack: [name], monsters: [orc] });
+    const w = kind === "potion" ? world({ map: CORRIDOR, player: { hp: 2, maxHp: 30 }, pack: [name], monsters: [orc] })
+      : suppliedWorld({ map: CORRIDOR, player: { cls: "Warrior", depth: 1, maxDepth: 1, level: 15, maxLevel: 15 }, pack: [name] });
     let aware = false;
     let objectId = 17;
     const view: AgentView = { ...w.view, inventory: () => w.view.inventory().map((item) => ({ ...item, objectId, aware, kindKey: aware ? "kind:42" : "flavor:7", sval: aware ? 4 : -7, itemKey: `gear:${String(item.handle)}` })) };
@@ -4183,7 +4181,7 @@ describe("bound prompt targets", () => {
     if (!("plan" in choice)) throw new Error("expected a plan");
     const replaced = p.choose(pick(goal), q.context, view);
     if (!("plan" in replaced)) throw new Error("expected a plan");
-    w.setPack([known]);
+    w.setPack([known, ...w.view.inventory().slice(1).map((item) => item.label)]);
     aware = true;
     expect(choice.plan.step(view, w.act)).toEqual({ code, args: { handle: 1 } });
     objectId = 18;
@@ -4337,12 +4335,11 @@ describe("lab stall regressions", () => {
     expect(retry.step(w.view, w.act)).toEqual({ code: "walk", dir: 6 });
     expect(p.trigger(w.view, retry)).toContain("refused the walk command");
     if (descent) w.setPack(["5 Rations of Food", "2 Wooden Torches (5000 turns)", "3 Potions of Cure Light Wounds", "a Scroll of Phase Door", "a Scroll of Deep Descent"]);
-    const goal = descent ? "deep_descent" : "phase";
-    const escape = execute(w, p, goal);
+    const escape = execute(w, p, "phase");
     const command = escape.step(w.view, w.act);
     expect(command?.code).toBe("read");
     const item = w.view.inventory().find((item) => item.handle === command?.args?.["handle"]);
-    expect(item?.name).toContain(descent ? "Deep Descent" : "Phase Door");
+    expect(item?.name).toContain("Phase Door");
   });
 
   it("ends quiet waiting after three decisions when no route or escape exists", () => {
@@ -5067,4 +5064,20 @@ it("saves Phase Door while a free retreat step stays inside the persona's loss b
   const q = reflexed(p.rules!(w.view, "preserve escape"));
   expect(q.answers["goal"]).toMatchObject({ choice: "retreat" });
   expect(q.plan.step(w.view, w.act)?.code).toBe("walk");
+});
+
+
+it.each([1, 6])("withholds an unprepared Deep Descent escape from DL%i", (depth) => {
+  const w = suppliedWorld({ map: ["#############", "#.@........p#", "#############"],
+    player: { cls: "Warrior", depth, maxDepth: depth, level: 3, maxLevel: 3, hp: 35, maxHp: 35 },
+    pack: ["a Scroll of Deep Descent"], monsters: [{ grid: { x: 11, y: 1 }, race: "soldier", glyph: "p", level: 2 }] });
+  expect(offered(planner(w).p.ask(w.view))).not.toContain("deep_descent");
+});
+
+
+it("prices contact during the full Deep Descent delay", () => {
+  const w = suppliedWorld({ map: ["############", "#.@......p.#", "############"],
+    player: { cls: "Warrior", depth: 1, maxDepth: 1, level: 15, maxLevel: 15 }, pack: ["a Scroll of Deep Descent"],
+    monsters: [{ grid: { x: 9, y: 1 }, race: "soldier", glyph: "p", level: 2 }], monsterRecall: () => "It can hit to hurt (4d20)." });
+  expect(offered(planner(w).p.ask(w.view))).not.toContain("deep_descent");
 });

@@ -56,7 +56,7 @@ import { descentEscapes, holdDescent } from "../strategy/hold.js";
 import { drive, nudgePursuits, pursuitFacts } from "../strategy/pursuits.js";
 import type { PurchaseKind } from "../strategy/judgment.js";
 import { breedersOverwhelm, createJourney, SEARCH_HP_FRACTION } from "../strategy/journey.js";
-import { gapFacts, identifyPreparation, missingPreparation, poisonRecovery, readinessThreshold, descentPolicy, restRestoresMana, supplyMargin, shallowDiveReady, shallowDiveChecks } from "../strategy/readiness.js";
+import { deepDescentDepth, deepDescentReady, unknownScrollReady, gapFacts, identifyPreparation, missingPreparation, poisonRecovery, readinessThreshold, descentPolicy, restRestoresMana, supplyMargin, shallowDiveReady, shallowDiveChecks } from "../strategy/readiness.js";
 import { birthConstraints, createManual, type BirthOption, type BirthRule } from "./manual.js";
 import type { Aim } from "../strategy/aims.js";
 import type { StoreMemory } from "../town/memory.js";
@@ -1058,6 +1058,12 @@ function poisonEmergency(view: AgentView): boolean {
   return player.status.poisoned > 0 && (view.apiVersion.startsWith("2.") || player.hp <= player.status.poisoned + Math.max(3, Math.ceil(player.maxHp * 0.1)));
 }
 
+function deepDescentSafe(s: Situation, terrain: Terrain): boolean {
+  const waiting = damageFor(s, s.view.player().grid, 7, terrain);
+  return deepDescentReady(s.view, s.persona ?? null) && waiting.status === 0 &&
+    waiting.damage <= s.view.player().hp * descentPolicy(s.persona ?? null).risk;
+}
+
 function immediateDanger(s: Situation): boolean {
   const incoming = damageFor(s);
   return incoming.damage > 0 || incoming.status > 0;
@@ -1406,9 +1412,14 @@ export function offersFor(s: Situation, cfg: SquireCfg, terrain: Terrain, person
     const draught = unknownFlavours(view, "potion")[0];
     if (draught !== undefined) add("quaff_unknown", `Drink ${draught.name}, a potion not yet identified. It may cure ${ailing ? "the poison or bleeding" : "wounds"}, do nothing, or do harm.`, Math.max(0.05, exposure(s)) + 0.05, false, player.hp - incoming.damage, true);
     if (draught !== undefined) tag("quaff_unknown", undefined, itemSpend(view, draught.handle));
-    const scroll = canRead(view) ? unknownFlavours(view, "scroll")[0] : undefined;
+    const scroll = unknownScrollReady(view, persona) && recovery ? unknownFlavours(view, "scroll")[0] : undefined;
     if (scroll !== undefined) add("read_unknown", `Read ${scroll.name}, a scroll not yet identified. It may teleport the character, map the level, do nothing, or summon trouble.`, Math.max(0.05, exposure(s)) + 0.1, false, player.hp - incoming.damage, true);
     if (scroll !== undefined) tag("read_unknown", undefined, itemSpend(view, scroll.handle));
+  }
+  const experiment = recovery && s.awake.length === 0 && unknownScrollReady(view, persona) ? unknownFlavours(view, "scroll")[0] : undefined;
+  if (experiment !== undefined && !out.some((offer) => offer.goal === "read_unknown")) {
+    add("read_unknown", `Read ${experiment.name} to identify its flavour; the persona accepts the unknown effects and is prepared for a possible five-level descent.`, 0.1 + (persona?.sliders.paranoia ?? 50) / 500);
+    tag("read_unknown", undefined, itemSpend(view, experiment.handle));
   }
   /* Leaving goes down when it can, since going up from the first level is a trip to town and back. */
   const leaveBy = exit?.down === true ? "Walk to a known down staircase and take it" : "Walk to the nearest staircase, up or down, and take it";
@@ -1548,8 +1559,8 @@ export function offersFor(s: Situation, cfg: SquireCfg, terrain: Terrain, person
       if (i >= 0) out[i] = { ...out[i]!, criteria };
       else addLeave(criteria, 0.01);
     }
-    if (!immediateDanger(s) && s.pack.descent[0] !== undefined) {
-      add("deep_descent", `Read ${s.pack.descent[0].name} to leave this level after a delay of 4 to 7 turns (${turnsBand(7)} at most). It drops the character several levels deeper.`, exposure(s) * 0.8 + 0.2);
+    if (!immediateDanger(s) && deepDescentSafe(s, terrain) && s.pack.descent[0] !== undefined) {
+      add("deep_descent", `Read ${s.pack.descent[0].name} to leave this level after a delay of 4 to 7 turns (${turnsBand(7)} at most). It takes the character to dungeon level ${String(deepDescentDepth(view))}, whose preparation is met.`, exposure(s) * 0.8 + 0.2);
       tag("deep_descent", 0.5, itemSpend(view, s.pack.descent[0].handle, 1.5));
     }
     const flight = retreatStairs(s, terrain, widen, escapeShare(persona, player.level));
@@ -2864,7 +2875,7 @@ function createCharacterPlanner(options: GoalPlannerOptions): Planner<GoalDigest
         const kind = goal === "quaff_unknown" ? "potion" : "scroll";
         const item = unknownFlavours(view, kind)[0];
         return once(goal === "quaff_unknown" ? "drink an unknown potion" : "read an unknown scroll", view, (ctx) => {
-          if (item === undefined || kind === "scroll" && !canRead(ctx.view)) return null;
+          if (item === undefined || kind === "scroll" && (!unknownScrollReady(ctx.view, personaOf()) || !safeRecovery(situationNow(ctx.view), terrain))) return null;
           return kind === "potion" ? ctx.act.quaff(item.handle) : ctx.act.read(item.handle);
         });
       }
@@ -2918,8 +2929,11 @@ function createCharacterPlanner(options: GoalPlannerOptions): Planner<GoalDigest
       }
       case "deep_descent": {
         const scroll = pack.descent[0];
-        if (scroll !== undefined) descentRead = { turn: view.turn(), depth: view.player().depth };
-        return once("read Deep Descent", view, (ctx) => scroll === undefined ? null : ctx.act.read(scroll.handle));
+        return once("read Deep Descent", view, (ctx) => {
+          if (scroll === undefined || !deepDescentSafe(situationNow(ctx.view), terrain)) return null;
+          descentRead = { turn: ctx.view.turn(), depth: ctx.view.player().depth };
+          return ctx.act.read(scroll.handle);
+        });
       }
       case "retreat": {
         /* Fleeing heads for the way out of the level when one is known and
@@ -3613,6 +3627,8 @@ function createCharacterPlanner(options: GoalPlannerOptions): Planner<GoalDigest
         if (goal === "explore" && (player.depth === 0 ? reachableStairs(view, terrain) : !canExplore())) return "no executable exploration route";
         if ((waitCapped || quietArrival && !recalling) && (goal === "wait" || goal === "endure") || quietCapped && goal === "step_aside") return "quiet tactic limit";
         if (descending && goal === "deep_descent") return "descent already pending";
+        if (goal === "deep_descent" && !deepDescentSafe(s, terrain)) return "the Deep Descent destination is unprepared";
+        if (goal === "read_unknown" && !unknownScrollReady(view, persona)) return "the persona cannot safely test an unknown scroll";
         if (stalled.has(goal)) return "commandless on this game turn";
         if (refused.has(goal)) return `refused at this position until turn ${String(refused.get(goal)!.turn + refusalHold(view, persona))}`;
         if ((sameTurn.get(goal) ?? 0) >= SAME_TURN_PLANS) return "repeated plans on this game turn";
@@ -3662,7 +3678,7 @@ function createCharacterPlanner(options: GoalPlannerOptions): Planner<GoalDigest
       }
       let advance: Goal | null = takeDive(view, diving.take) ? "descend" : null;
       if (advance === null && cfg.descend && player.depth > 0 && player.depth < 10 && !recalling && !descending && journey.safeDelay(view) && player.hp >= player.maxHp * descentPolicy(persona).hpShare) {
-        if (s.pack.descent.length > 0 && usableGoal("deep_descent") && diving.allowed && player.maxDepth + 5 <= 10 && preparationNow(view, player.maxDepth + 5, persona).length === 0) advance = "deep_descent";
+        if (s.pack.descent.length > 0 && usableGoal("deep_descent") && diving.allowed && deepDescentDepth(view) <= 10 && deepDescentReady(view, persona)) advance = "deep_descent";
         else if (newLevel && knownDownStairs(view, terrain).length === 0 && usableGoal("detect") && /Magic Mapping/i.test(detectionSource(view)?.name ?? "")) advance = "detect";
       }
       if (advance !== null) {
