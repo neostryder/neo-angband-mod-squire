@@ -2019,3 +2019,16 @@ describe("scroll destination recovery contracts", () => {
     expect(journey.watchdog(w.view, true)?.step(w.view, w.act)?.code).not.toBe("read");
   });
 });
+
+
+it("does not log training relaxation while the character is dying and afraid", () => {
+  let time = 0;
+  const logs: string[] = [];
+  const w = suppliedWorld({ map: ROOM, player: { cls: "Warrior", depth: 2, level: 3, maxLevel: 3, hp: 3, maxHp: 16, status: { afraid: 5 } } });
+  const journey = createJourney(w.terrain, undefined, undefined, () => time, (line) => logs.push(line));
+  journey.preparation(w.view, 3, defaultPersona());
+  time = 600000;
+  w.advance(6000);
+  journey.preparation(w.view, 3, defaultPersona());
+  expect(logs.filter((line) => line.startsWith("descent gate relaxed"))).toEqual([]);
+});

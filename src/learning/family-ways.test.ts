@@ -269,7 +269,7 @@ describe("inherited class wariness", () => {
     expect(familyAfterDeath(emptyFamilyFlourishes(), run, w.view, parent()).superstitions).toEqual([potionWariness]);
   });
 
-  it("changes the chosen unknown use according to the heir's persona", () => {
+  it("keeps inherited wariness inside the scroll destination gate", () => {
     for (const curious of [false, true]) {
       const w = world({ map: MAP, player: { hp: 2, maxHp: 30 }, pack: ["a Smoky Potion", SCROLL] });
       const persona = parent();
@@ -277,10 +277,11 @@ describe("inherited class wariness", () => {
       const run = { ...emptyFlourishes(), superstitions: [potionWariness] };
       const p = createGoalPlanner({ cfg: defaultCfg(), terrain: w.terrain, log: () => {}, persona, reflex: false, flourishes: () => run });
       const q = asked(p.ask(w.view));
-      expect(q.context.offers.map((o) => o.goal)).toEqual(expect.arrayContaining(["quaff_unknown", "read_unknown"]));
+      expect(q.context.offers.map((o) => o.goal)).toContain("quaff_unknown");
+      expect(q.context.offers.map((o) => o.goal)).not.toContain("read_unknown");
       const choice = p.choose({ goal: { type: "choice", choice: "quaff_unknown", confidence: 1, probabilities: { quaff_unknown: 0.6, read_unknown: 0.4 } } }, q.context, w.view);
       if (!("plan" in choice)) throw new Error("expected an unknown use");
-      expect(choice.plan.step(w.view, w.act)?.code).toBe(curious ? "quaff" : "read");
+      expect(choice.plan.step(w.view, w.act)?.code).toBe(curious ? "quaff" : "rest");
     }
   });
 
@@ -301,7 +302,7 @@ describe("inherited class wariness", () => {
     expect(careful).toMatchObject({ heal: 0.2, phase: 0.15 });
     cautious.toggles.inheritedSuperstitions = false;
     expect(nudgeWariness(dist, run, w.view, cautious)).toEqual(dist);
-    const kit = suppliedWorld({ map: MAP, player: { hp: 10, maxHp: 60 }, monsters: [{ grid: { x: 3, y: 1 }, level: 4 }] });
+    const kit = suppliedWorld({ map: ["#####", "##@.#", "#####"], player: { hp: 10, maxHp: 60 }, monsters: [{ grid: { x: 3, y: 1 }, level: 4 }] });
     const p = createGoalPlanner({ cfg: defaultCfg(), terrain: kit.terrain, log: () => {}, persona: parent(), reflex: false, flourishes: () => run });
     const q = asked(p.ask(kit.view));
     const choice = p.choose({ goal: { type: "choice", choice: "heal", confidence: 1, probabilities: { heal: 1 } } }, q.context, kit.view);

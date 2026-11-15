@@ -199,7 +199,8 @@ export function assessDescent(view: AgentView, depth: number, persona: Persona |
   const restlessness = minutes / (1 + 4 * (1 - policy.appetite) ** 2);
   const normal = missingPreparation(view, depth, persona, context.minutes);
   const checks = shallowDiveChecks(view, persona, depth);
-  const train = checks.ranged || policy.appetite > 0.85 || context.minutes >= policy.trainMinutes;
+  const readiness = relaxationReady(view, depth, persona);
+  const train = checks.ranged || policy.appetite > 0.85 || readiness && context.minutes >= policy.trainMinutes;
   const levers = "ambition,boldness,impulsiveness,patience,selfpreservation,paranoia,escapes,levelfeel,optimism,towntrips,quirks";
   const rows = [
     { name: "level", kind: "level", value: player.maxLevel, threshold: checks.levelFloor + (train ? 0 : Math.ceil(policy.scale)) },
@@ -210,9 +211,6 @@ export function assessDescent(view: AgentView, depth: number, persona: Persona |
     { name: "escapes", kind: "phase", value: canRead(view) || reliableEscapeSpell(view) ? stock.phase + stock.escapes : 0, threshold: policy.reserve },
     { name: "ranged", kind: "protection", value: checks.ranged || !["Mage", "Necromancer"].includes(player.cls) || player.maxLevel >= 8 * policy.scale || policy.appetite > 0.85 ? 1 : 0, threshold: 1 },
   ] as const;
-  const usableEscapes = canRead(view) || reliableEscapeSpell(view) ? stock.phase + stock.escapes : 0;
-  const readiness = checks.statusReady && player.maxHp >= checks.maxHpFloor && player.maxLevel >= checks.levelFloor &&
-    checks.ranged && checks.tripLight && !checks.hungry && stock.food >= policy.food && stock.cures >= 1 && usableEscapes >= 1;
   const requirements = rows.map((row) => {
     const source = context.sources[row.kind] ?? { satisfiable: false, why: "no checked source on this level" };
     const relaxation = depth <= 10 && readiness ? context.overdue ? 1 : Math.min(1, restlessness * (source.satisfiable ? 0.35 : 1)) : 0;
@@ -265,6 +263,15 @@ export function shallowDiveChecks(view: AgentView, persona: Persona | null = nul
   };
 }
 
+function relaxationReady(view: AgentView, depth: number, persona: Persona | null): boolean {
+  const checks = shallowDiveChecks(view, persona, depth);
+  const stock = supplies(view);
+  const policy = descentPolicy(persona);
+  const usableEscapes = canRead(view) || reliableEscapeSpell(view) ? stock.phase + stock.escapes : 0;
+  return checks.statusReady && view.player().maxHp >= checks.maxHpFloor && view.player().maxLevel >= checks.levelFloor &&
+    checks.casterAttack && checks.tripLight && !checks.hungry && stock.food >= policy.food && stock.cures >= 1 && usableEscapes >= 1;
+}
+
 export function shallowDiveReady(view: AgentView, depth = view.player().depth + 1, persona: Persona | null = null): boolean {
   const player = view.player();
   if (player.depth < 1 || depth > 10 || depth !== player.depth + 1) return false;
@@ -301,7 +308,7 @@ export function missingPreparation(view: AgentView, depth: number, persona: Pers
   const pack = readPack(view);
   const ranged = pack.oil.length > 0 || pack.attackWand.length > 0 || pack.attackSpell.length > 0 || pack.launcher && pack.ammo.length > 0;
   const equipped = ranged || policy.appetite > 0.85;
-  const train = depth > 10 || equipped || depthMinutes >= policy.trainMinutes;
+  const train = depth > 10 || equipped || relaxationReady(view, depth, persona) && depthMinutes >= policy.trainMinutes;
   const hpFloor = Math.ceil(classHp * (train ? 1 : 1.25));
   const levelFloor = classLevel + (train ? 0 : Math.ceil(policy.scale));
   need("level", level >= levelFloor || level >= 50, `maximum character level ${String(levelFloor)}`, true);

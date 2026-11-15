@@ -570,3 +570,24 @@ describe("scroll experimentation contracts", () => {
     expect(unknownScrollReady(w.view, { ...base, sliders: { ...base.sliders, curiosity: 100, paranoia: 0 } })).toBe(true);
   });
 });
+
+
+describe("readiness-backed training relaxation", () => {
+  it.each([[3, 5], [3, 0], [16, 5]])("retains training floors after waiting at %i HP with fear %i", (hp, afraid) => {
+    const persona = defaultPersona();
+    const w = suppliedWorld({ map: ROOM, player: { cls: "Warrior", depth: 2, level: 3, maxLevel: 3, hp, maxHp: 16, status: { afraid } } });
+    expect(missingPreparation(w.view, 3, persona, 60)).toEqual(missingPreparation(w.view, 3, persona, 0));
+    const result = assessDescent(w.view, 3, persona, { minutes: 60, turns: 36000, overdue: true, sources: {} });
+    expect(result.hard.some((gap) => gap.kind === "hp")).toBe(true);
+    expect(result.override).toBe(false);
+    expect(result.relaxed).toBe(false);
+  });
+
+  it("relaxes training only after the same melee character recovers", () => {
+    const persona = defaultPersona();
+    const w = suppliedWorld({ map: ROOM, player: { cls: "Warrior", depth: 2, level: 3, maxLevel: 3, hp: 3, maxHp: 16, status: { afraid: 5 } } });
+    expect(missingPreparation(w.view, 3, persona, 60).some((gap) => gap.kind === "hp")).toBe(true);
+    w.setPlayer({ hp: 16, status: { afraid: 0 } });
+    expect(missingPreparation(w.view, 3, persona, 60)).toEqual([]);
+  });
+});
