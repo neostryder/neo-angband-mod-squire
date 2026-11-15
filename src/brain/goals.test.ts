@@ -708,14 +708,14 @@ describe("third soak survival regressions", () => {
     return choice.plan;
   }
 
-  it.each([110, 120])("rejects walking retreat from the dying warrior's adjacent cutpurse at speed %i", (speed) => {
+  it.each([110, 120])("checks a dying warrior's retreat from an adjacent cutpurse at speed %i", (speed) => {
     const w = world({ map: ["#########", "#.@....>#", "#########"], player: { level: 2, hp: 2, maxHp: 25, speed: 110 },
       monsters: [{ grid: { x: 3, y: 1 }, race: "cutpurse", level: 2, speed }], pack: ["a Ration of Food", "a Wooden Torch"] });
     const goals = offered(planner(w).p.ask(w.view));
     expect(goals).toContain("fight");
-    expect(goals).not.toContain("retreat");
+    expect(goals.includes("retreat")).toBe(speed === 110);
     expect(goals).not.toContain("leave_level");
-    expect(fallback(w).step(w.view, w.act)).toEqual({ code: "melee", dir: 6 });
+    expect(fallback(w).step(w.view, w.act)).toEqual(speed === 110 ? { code: "walk", dir: 4 } : { code: "melee", dir: 6 });
   });
 
   it("keeps retreat when the character can outrun the adjacent threat", () => {
@@ -1343,7 +1343,7 @@ describe("goal planner", () => {
     const w = world({ map: CORRIDOR, player: { hp: 2, maxHp: 31, sp: 5, maxSp: 9 }, pack: ["a Scroll of Phase Door"], spells: [{ name: "Magic Missile", sidx: 0 }], monsters: [{ grid: { x: 3, y: 1 }, race: "Grip, Farmer Maggot's Dog", level: 5, raceFlags: ["UNIQUE"] }] });
     const offers = asked(planner(w).p.ask(w.view)).context.offers;
     const risk = (g: string) => offers.find((o) => o.goal === g)?.risk ?? NaN;
-    expect(offers.map((o) => o.goal)).not.toContain("retreat");
+    expect(offers.map((o) => o.goal)).toContain("retreat");
     expect(risk("phase")).toBeLessThan(risk("cast_attack"));
   });
 
@@ -2026,7 +2026,7 @@ describe("fear, swarms and refused commands", () => {
     const offered = goals(w);
     expect(offered).not.toContain("fight");
     expect(offered).toContain("phase");
-    expect(offered).not.toContain("retreat");
+    expect(offered).toContain("retreat");
   });
 
   it("offers to leave when the clearing forecast exceeds the loss budget", () => {
@@ -3409,7 +3409,7 @@ describe("tactical pack scenarios", () => {
   it("corridor duel: prunes the oil the free blow beats, asks the gate beside the choice, and lets a low answer fight on", () => {
     const w = duel();
     const q = asked(planner(w).p.ask(w.view));
-    expect(offered(q)).toEqual(["fight", "heal", "phase"]);
+    expect(offered(q)).toEqual(["fight", "heal", "phase", "retreat"]);
     expect(q.context.pack).toEqual({ pruned: [{ goal: "throw_oil", by: "fight" }], gate: { low: 0.55, high: 0.78 } });
     expect(Object.keys(q.request.questions)).toEqual(["goal", "escape"]);
     expect(q.request.questions["escape"]).toMatchObject({ type: "noul", instructions: expect.stringMatching(/^The character has \d+ of \d+ hit points \([a-z ]+\) and could take up to \d+ damage \(.+\) before its next action\. Should the character break off what it is doing now and use an escape or a heal before anything else\?$/) });
@@ -3420,11 +3420,11 @@ describe("tactical pack scenarios", () => {
 
   it("corridor duel: a middle answer shrinks the choice to safe moves without picking one, and a high answer leaves only the escapes and heals", () => {
     const middle = answer(duel(), choice({ fight: 0.5, heal: 0.3, phase: 0.2 }), 0.65);
-    expect(middle.pack?.gate).toMatchObject({ band: "consider", allowed: ["heal", "phase"] });
+    expect(middle.pack?.gate).toMatchObject({ band: "consider", allowed: ["heal", "phase", "retreat"] });
     expect(middle.goal).toBe("heal");
     expect(answer(duel(), choice({ fight: 0.5, heal: 0.2, phase: 0.3 }), 0.65).goal).toBe("phase");
     const high = answer(duel(), choice({ fight: 0.5, heal: 0.4, phase: 0.1 }), 0.9);
-    expect(high.pack?.gate).toMatchObject({ band: "get_out", allowed: ["heal", "phase"] });
+    expect(high.pack?.gate).toMatchObject({ band: "get_out", allowed: ["heal", "phase", "retreat"] });
     expect(high.goal).toBe("heal");
     expect(high.logged.some((line) => /escape gate 0\.90 against 0\.55 and 0\.78 \(get_out\)/.test(line))).toBe(true);
   });
@@ -3505,7 +3505,7 @@ describe("tactical pack scenarios", () => {
 
   it("escape spell with a real fail chance against a sure scroll: both stay on offer, the spell's fail chance in its risk; a spell that never fails prunes the dearer scroll", () => {
     const q = asked(planner(mage(35)).p.ask(mage(35).view));
-    expect(offered(q)).toEqual(["fight", "heal", "phase", "cast_escape"]);
+    expect(offered(q)).toEqual(["fight", "heal", "phase", "cast_escape", "retreat"]);
     expect(q.context.pack).toEqual({ pruned: [], gate: { low: 0.55, high: 0.78 } });
     const spell = byGoal(q.context.offers, "cast_escape")!;
     const scroll = byGoal(q.context.offers, "phase")!;
@@ -3514,13 +3514,13 @@ describe("tactical pack scenarios", () => {
     expect(spell.survival!).toBeLessThan(scroll.survival!);
     expect(spell.cost!).toBeLessThan(scroll.cost!);
     const sure = asked(planner(mage(0)).p.ask(mage(0).view));
-    expect(offered(sure)).toEqual(["fight", "heal", "cast_escape"]);
+    expect(offered(sure)).toEqual(["fight", "heal", "cast_escape", "retreat"]);
     expect(sure.context.pack?.pruned).toEqual([{ goal: "phase", by: "cast_escape" }]);
     const low = answer(mage(35), choice({ fight: 0.6, cast_escape: 0.3, phase: 0.1 }), 0.2);
     expect(low.pack?.gate).toMatchObject({ band: "stay" });
     expect(low.goal).toBe("fight");
     const high = answer(mage(35), choice({ fight: 0.6, phase: 0.25, cast_escape: 0.15 }), 0.9);
-    expect(high.pack?.gate).toMatchObject({ band: "get_out", allowed: ["heal", "phase", "cast_escape"] });
+    expect(high.pack?.gate).toMatchObject({ band: "get_out", allowed: ["heal", "phase", "cast_escape", "retreat"] });
     expect(high.goal).toBe("phase");
     const w = mage(35);
     expect(answer(w, choice({ fight: 0.6, cast_escape: 0.25, phase: 0.15 }), 0.9).plan.step(w.view, w.act)).toEqual({ code: "cast", args: { spell: 2 } });
@@ -3550,11 +3550,11 @@ describe("tactical pack scenarios", () => {
 
   it("low hit points with both a cure and a teleport: both are offered side by side, neither ranked first, and the answer picks", () => {
     const q = asked(planner(dying()).p.ask(dying().view));
-    expect(offered(q)).toEqual(["fight", "heal", "phase", "teleport"]);
+    expect(offered(q)).toEqual(["fight", "heal", "phase", "teleport", "retreat"]);
     expect(q.context.pack).toEqual({ pruned: [], gate: { low: 0.55, high: 0.78 } });
     expect(answer(dying(), choice({ fight: 0.6, heal: 0.25, teleport: 0.15 }), 0.2).goal).toBe("fight");
     const teleport = answer(dying(), choice({ fight: 0.6, teleport: 0.25, heal: 0.15 }), 0.9);
-    expect(teleport.pack?.gate).toMatchObject({ band: "get_out", allowed: ["heal", "phase", "teleport"] });
+    expect(teleport.pack?.gate).toMatchObject({ band: "get_out", allowed: ["heal", "phase", "teleport", "retreat"] });
     expect(teleport.goal).toBe("teleport");
     expect(answer(dying(), choice({ fight: 0.6, heal: 0.25, teleport: 0.15 }), 0.9).goal).toBe("heal");
   });
@@ -4468,9 +4468,12 @@ describe("lab stall regressions", () => {
   it("escapes an adjacent breeder when the clearing forecast loses", () => {
     const w = suppliedWorld({ map: ["#########", "#.......#", "#,.....,#", "#.......#", "#########"], player: { cls: "Warrior", depth: 1, level: 4, hp: 45, maxHp: 45 }, monsters: [{ ...worms[0]!, grid: { x: 3, y: 2 } }, ...worms.slice(1)], monsterRecall: () => "It can crawl to hurt (1d1)." });
     w.moveTo({ x: 2, y: 2 });
-    const q = reflexed(planner(w, true).p.ask(w.view));
-    expect(q.answers["goal"]).toMatchObject({ choice: "phase" });
-    expect(q.plan.step(w.view, w.act)).toMatchObject({ code: "read" });
+    const p = planner(w).p;
+    const q = asked(p.ask(w.view));
+    expect(offered(q)).toEqual(expect.arrayContaining(["phase", "retreat"]));
+    const choice = p.choose(pick("phase"), q.context, w.view);
+    if (!("plan" in choice)) throw new Error("expected an escape plan");
+    expect(choice.plan.step(w.view, w.act)).toMatchObject({ code: "read" });
   });
 
   it("does not suppress a breeder exit as a quiet stair refresh", () => {
@@ -5028,4 +5031,29 @@ it("lets a careless town character take seen stairs before optional preparation"
   expect(q.plan.step(w.view, w.act)?.code).toBe("walk");
   const careful = createGoalPlanner({ cfg: defaultCfg(), terrain: w.terrain, persona: archetype("coward"), log: () => {} }).ask(w.view);
   expect("context" in careful ? careful.context.offers.find((offer) => offer.goal === "descend")?.criteria : "").toContain("Earn gold");
+});
+
+
+describe("wounded contact survival contracts", () => {
+  it.each([8, 4, 2, 3])("takes a safer step from a same-speed human at %i HP", (hp) => {
+    const w = world({ map: ["#########", "#.......#", "#..@....#", "#.......#", "#########"],
+      player: { depth: 2, level: 2, maxLevel: 2, hp, maxHp: 16, status: { afraid: hp === 3 ? 5 : 0 } },
+      monsters: [{ grid: { x: 4, y: 2 }, race: "soldier", glyph: "p", level: 2, speed: 110 }] });
+    const p = createGoalPlanner({ cfg: defaultCfg(), terrain: w.terrain, log: () => {}, chaos: false });
+    const q = reflexed(p.rules!(w.view, "wounded"));
+    expect(q.answers["goal"]).toMatchObject({ choice: "retreat" });
+    expect(q.plan.step(w.view, w.act)?.code).toBe("walk");
+  });
+
+  it("uses a cure that enables a winning fight when movement cannot escape", () => {
+    const w = world({ map: ["#####", "#@p##", "#####"],
+      player: { depth: 2, level: 3, maxLevel: 3, hp: 4, maxHp: 16, blows: 200, toDam: 10 },
+      worn: ["a Dagger (1d4) (+0,+0)"], pack: ["a Potion of Cure Light Wounds"],
+      monsters: [{ grid: { x: 2, y: 1 }, race: "soldier", glyph: "p", level: 2, hp: 20, maxHp: 20 }],
+      monsterRecall: () => "It can hit to hurt (1d5)." });
+    const p = createGoalPlanner({ cfg: defaultCfg(), terrain: w.terrain, log: () => {}, chaos: false });
+    const q = reflexed(p.rules!(w.view, "wounded"));
+    expect(q.answers["goal"]).toMatchObject({ choice: "heal" });
+    expect(q.plan.step(w.view, w.act)?.code).toBe("quaff");
+  });
 });

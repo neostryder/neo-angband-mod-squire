@@ -869,7 +869,8 @@ function retreatStep(s: Situation, terrain: Terrain, flight: "any" | "down" | "n
     const route = escapeRoute(s, terrain, flight === "down" ? knownDownStairs(s.view, terrain) : knownStairs(s.view, terrain));
     if (route !== null) return route;
   }
-  if (pinned(s) || s.view.player().status.confused > 0) return null;
+  if (s.view.player().status.confused > 0 || s.awake.some((monster) => steps(s.view.player().grid, monster.grid) <= 1 &&
+    monster.speed > s.view.player().speed && !neverMoves(s.view, monster) && !disables(s, monster))) return null;
   const at = s.view.player().grid;
   const threats = s.threats.filter((m) => !m.asleep).map((m) => m.grid);
   if (s.unseenHit !== undefined && s.unseenDamage > 0) threats.push(s.unseenHit.grid);
@@ -3332,7 +3333,7 @@ function createCharacterPlanner(options: GoalPlannerOptions): Planner<GoalDigest
     if (attacks.length > 0 && (damageFor(s).damage > 0 || townFight) && (!affordableFight || townFight)) {
       /* Unknown lore cannot justify a losing exchange while a survivable exit exists. */
       const escape = offers.filter((offer) => classOf(offer.goal) === "escape" && (offer.survival ?? 0) > 0 &&
-        (townFight || attacks.every((attack) => (offer.forecast?.scenarioLoss ?? Infinity) <= (attack.forecast?.scenarioLoss ?? 0))))
+        (townFight || s.target !== null && offer.forecast?.viable === true || attacks.every((attack) => (offer.forecast?.scenarioLoss ?? Infinity) <= (attack.forecast?.scenarioLoss ?? 0))))
         .sort((a, b) => compareForecasts(a, b) || a.risk - b.risk || (a.cost ?? 0) - (b.cost ?? 0))[0];
       if (escape !== undefined) return { goal: escape.goal, why: "leave a fight outside the persona's loss budget" };
     }
@@ -4007,7 +4008,7 @@ function createCharacterPlanner(options: GoalPlannerOptions): Planner<GoalDigest
             ...(stairsUnderfoot(s, terrain) ? ["leave_level", "retreat"] as const : []),
             "teleport", "teleport_level", "teleport_other", "cast_escape", "phase", "heal", "device", "cast_heal", "break_sight", "quaff_unknown", "read_unknown",
             ...(!immediateDanger(s) ? ["recall_town", "deep_descent", "leave_level"] as const : []),
-            ...(!pinned(s) ? ["retreat"] as const : []),
+            "retreat",
             "fight", "shoot", "cast_attack", "aim_wand", "throw_oil",
           ];
           /* A refusal cannot turn survival into a loot errand, even when the persona rejected every useful action. */

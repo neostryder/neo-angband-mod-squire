@@ -575,3 +575,14 @@ describe("combat sense", () => {
     expect(aimed).toEqual([{ x: 5, y: 1 }]);
   });
 });
+
+
+it("keeps an unknown low-level human above the nuisance prior", () => {
+  const w = world({ map: ["#####", "#.@.#", "#####"], player: { depth: 2, hp: 16, maxHp: 16 },
+    monsters: [{ grid: { x: 3, y: 1 }, race: "soldier", glyph: "p", level: 2 }] });
+  expect(forecastExposure(w.view).upper).toBeGreaterThanOrEqual(12);
+  w.setMonsters([{ grid: { x: 3, y: 1 }, race: "acolyte", glyph: "p", level: 2,
+    knownCombat: { blows: [{ method: "HIT", effect: "HURT", damage: { base: 0, dice: 1, sides: 5, mBonus: 0 } }],
+      averageHp: 18, health: "unhurt", status: [], spellFrequency: null, innateFrequency: null } }]);
+  expect(forecastExposure(w.view).upper).toBeLessThanOrEqual(5);
+});
