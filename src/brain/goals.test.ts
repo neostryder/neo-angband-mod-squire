@@ -5057,3 +5057,14 @@ describe("wounded contact survival contracts", () => {
     expect(q.plan.step(w.view, w.act)?.code).toBe("quaff");
   });
 });
+
+
+it("saves Phase Door while a free retreat step stays inside the persona's loss budget", () => {
+  const w = world({ map: ["###########", "#.........#", "#..@......#", "#.........#", "###########"],
+    player: { depth: 2, level: 2, maxLevel: 2, hp: 8, maxHp: 16 }, pack: ["a Scroll of Phase Door"],
+    monsters: [{ grid: { x: 4, y: 2 }, race: "soldier", glyph: "p", level: 2, speed: 110 }] });
+  const p = createGoalPlanner({ cfg: defaultCfg(), terrain: w.terrain, persona: defaultPersona(), log: () => {}, chaos: false });
+  const q = reflexed(p.rules!(w.view, "preserve escape"));
+  expect(q.answers["goal"]).toMatchObject({ choice: "retreat" });
+  expect(q.plan.step(w.view, w.act)?.code).toBe("walk");
+});

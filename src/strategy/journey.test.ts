@@ -1970,3 +1970,32 @@ it("walks to a staircase outside the stalled area when no frontier remains", () 
   expect(journey.canExplore(w.view, true)).toBe(true);
   expect(journey.explore({ view: w.view, act: w.act } as Parameters<typeof journey.explore>[0], true)).toEqual({ code: "walk", dir: 6 });
 });
+
+
+describe("restock trip value contracts", () => {
+  function restock(distance: number, gold: number, persona = defaultPersona()) {
+    const w = world({ map: ["#".repeat(distance + 5), "#<" + ".".repeat(distance - 1) + "@..#", "#".repeat(distance + 5)],
+      player: { cls: "Warrior", depth: 1, level: 10, maxLevel: 10, hp: 100, maxHp: 100, gold },
+      pack: ["5 Rations of Food", "a Potion of Cure Light Wounds", "2 Wooden Torches (5000 turns)"], worn: ["a Wooden Torch (5000 turns)"] });
+    const journey = createJourney(w.terrain);
+    const result = journey.apply(offers("explore"), w.view, persona, new Set(), false);
+    return result.some((offer) => offer.goal === "leave_level");
+  }
+
+  it("skips a Phase Door return that cannot buy a Phase Door", () => {
+    expect(restock(2, 0)).toBe(false);
+  });
+
+  it("buys a nearby missing escape and defers a longer round trip", () => {
+    expect(restock(2, 18)).toBe(true);
+    expect(restock(150, 18)).toBe(false);
+  });
+
+  it("lets town preference change the value of the same supply trip", () => {
+    const base = defaultPersona();
+    const home = { ...base, sliders: { ...base.sliders, towntrips: 100, ambition: 0, boldness: 0 } };
+    const driven = { ...base, sliders: { ...base.sliders, towntrips: 0, ambition: 100, boldness: 100 } };
+    expect(restock(50, 18, home)).toBe(true);
+    expect(restock(50, 18, driven)).toBe(false);
+  });
+});

@@ -624,12 +624,21 @@ export function createJourney(terrain: Terrain, unseenDanger?: (view: AgentView)
     townWish = returnReason;
     if (returnReason === null) return;
     const readiness = assessment(view);
-    const actionable = checkedRoute(view, upStairs(view)) !== null || canRead(view) && recallItem(view) !== null && safeDelay(view);
-    const starving = hungry(view) && supplies(view).food === 0;
+    const route = checkedRoute(view, upStairs(view));
+    const policy = descentPolicy(lastPersona);
+    const stock = supplies(view);
+    const reserveTrip = ["healing", "Phase Door", "healing and Phase Door", "the earning trip's limit or return route"].includes(returnReason);
+    const replacements = (stock.cures < policy.reserve && departure.supplyAffordable(view, "healing") ? policy.reserve - stock.cures : 0) +
+      (stock.phase + stock.escapes < policy.reserve && departure.supplyAffordable(view, "phase") ? policy.reserve - stock.phase - stock.escapes : 0);
+    const value = replacements * EARNING_TURNS * (0.25 + (lastPersona?.sliders.towntrips ?? 35) / 100) * policy.scale;
+    const cost = ((route === null ? 34 : 2 * route.length) + 20 * playerSnapshot(view).depth) * turnsPerAction(playerSnapshot(view).speed);
+    const worthwhile = !reserveTrip || chosenReturn || !recoveryHealthy(view, true) || replacements > 0 && (!earningCapacity(view, lastPersona) || value >= cost);
+    const actionable = worthwhile && (route !== null || canRead(view) && recallItem(view) !== null && safeDelay(view));
+    const starving = hungry(view) && stock.food === 0;
     const preferDive = !starving && (readiness.override || readiness.relaxed && readiness.hard.length === 0 && readiness.soft.length === 0 ||
       descentPolicy(lastPersona).appetite > 0.85);
     diagnostic("town-decision", view, { reason: returnReason, decision: !actionable ? "rank town lower; search or descend" : preferDive ? "rank town lower; preparation softened" : "return to town",
-      actionable, restlessness: Number(readiness.restlessness.toFixed(1)), requirements: readiness.requirements, persona: lastPersona?.sliders ?? null, quirks: lastPersona?.quirks ?? null });
+      actionable, restockValue: value, restockCost: cost, restlessness: Number(readiness.restlessness.toFixed(1)), requirements: readiness.requirements, persona: lastPersona?.sliders ?? null, quirks: lastPersona?.quirks ?? null });
     if (!actionable || preferDive) {
       returnReason = null;
       chosenReturn = false;

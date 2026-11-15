@@ -3329,6 +3329,9 @@ function createCharacterPlanner(options: GoalPlannerOptions): Planner<GoalDigest
     const attacks = offers.filter((offer) => classOf(offer.goal) === "attack");
     const lossBudget = s.view.player().hp * descentPolicy(persona).risk;
     const affordableFight = attacks.some((offer) => offer.forecast?.viable === true && offer.forecast.scenarioLoss <= lossBudget);
+    const freeRetreat = offers.find((offer) => offer.goal === "retreat" && (offer.survival ?? 0) > 0 &&
+      offer.forecast !== undefined && offer.forecast.scenarioLoss <= lossBudget && offer.forecast.scenarioLoss < damageFor(s).damage);
+    if (s.unseenDamage === 0 && freeRetreat !== undefined && !affordableFight) return { goal: "retreat", why: s.hpShare < escapeShare(persona, s.view.player().level) ? "below the persona's recovery line" : "leave a fight outside the persona's loss budget" };
     const townFight = s.target !== null && townErrand(persona, s.view.player().depth, s.view.player().level) && !harmlessKind(s.target, s.view);
     if (attacks.length > 0 && (damageFor(s).damage > 0 || townFight) && (!affordableFight || townFight)) {
       /* Unknown lore cannot justify a losing exchange while a survivable exit exists. */
