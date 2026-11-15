@@ -37,7 +37,7 @@ export function createDeparture() {
   const shelves = new Map<number, StoreView>();
   let previousDepth = -1;
   let lastTurn = -1;
-  let earning: { turn: number; gold: number; target: number | null; wide: boolean; limit: number } | null = null;
+  let earning: { depth: number; turn: number; gold: number; target: number | null; wide: boolean; limit: number } | null = null;
   let failedAtGold: number | null = null;
   let failedTurn = -1;
   let townPack = "";
@@ -101,7 +101,8 @@ export function createDeparture() {
       if (price === null) priced = false;
       else {
         total += price * (need.want - need.have);
-        if (price <= player.gold) affordable = true;
+        if (price <= player.gold && [...shelves.values()].some((store) => !visited.has(store.feat) && storesFor(need.kind).includes(store.featName) &&
+          store.stock.some((item) => item.number > 0 && item.price !== undefined && item.price > 0 && item.price <= player.gold && matchesSupplyName((item as { name?: string }).name ?? "", need.name)))) affordable = true;
       }
     }
     const stock = supplies(view);
@@ -130,13 +131,13 @@ export function createDeparture() {
     begin(view: AgentView, target: number | null, persona: Persona | null = null): void {
       /* A goal already met would end the trip on arrival; the soak's Rogue, with
        * 2 gold, climbed straight back 161 times. The turn limit still ends it. */
-      earning = { turn: view.turn(), gold: view.player().gold, target: target !== null && target > view.player().gold ? target : null, wide: failedAtGold !== null && view.player().gold <= failedAtGold, limit: earningTurns(persona) };
+      earning = { depth: Math.max(1, view.player().depth), turn: view.turn(), gold: view.player().gold, target: target !== null && target > view.player().gold ? target : null, wide: failedAtGold !== null && view.player().gold <= failedAtGold, limit: earningTurns(persona) };
     },
     active: () => earning !== null,
     /** True when the last earning trip came back with no more gold than it set out with. A trip under way keeps the answer it started with. */
     cameBackEmpty: (view: AgentView) => earning !== null ? earning.wide : failedAtGold !== null && view.player().gold <= failedAtGold,
     finished(view: AgentView): boolean {
-      return earning !== null && (view.player().depth > 1 || view.turn() - earning.turn >= earning.limit || earning.target !== null && view.player().gold >= earning.target);
+      return earning !== null && (view.player().depth > earning.depth || view.turn() - earning.turn >= earning.limit || earning.target !== null && view.player().gold >= earning.target);
     },
     observe,
   };

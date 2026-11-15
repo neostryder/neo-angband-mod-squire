@@ -3015,7 +3015,7 @@ function createCharacterPlanner(options: GoalPlannerOptions): Planner<GoalDigest
       case "fetch":
         return (() => {
           const saving = savingFor(view);
-          const loot = floorTarget(lootView(view), terrain, saving, personaOf());
+          const loot = floorTarget(journey.fetchView(lootView(view)), terrain, saving, personaOf());
           if (loot === null) return once("nothing to fetch", view, () => null);
           let grabbed = false;
           return travelling(stepsPlan("fetch item", view, (ctx) => {

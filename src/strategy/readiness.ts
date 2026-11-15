@@ -161,6 +161,16 @@ function classFloor(cls: string, depth: number, persona: Persona | null): readon
     Math.max(1, Math.ceil((depth - 2) * 0.65 * scale + caution * 4))];
 }
 
+/** A supply shortage permits earning only with spare capacity for this depth. */
+export function earningCapacity(view: AgentView, persona: Persona | null): boolean {
+  const player = view.player();
+  const policy = descentPolicy(persona);
+  const [hp, level] = classFloor(player.cls, Math.max(2, player.depth + 1), persona);
+  return player.maxLevel >= level + Math.ceil(policy.scale) && player.maxHp >= hp * (1 + policy.scale / 2) &&
+    player.hp >= player.maxHp * policy.recoveryShare && !hungry(view) && supplies(view).food >= 1 && tripLight(view, persona) &&
+    [player.status.poisoned, player.status.cut, player.status.blind, player.status.confused, player.status.afraid, player.status.stun].every((value) => value === 0);
+}
+
 export function descentWait(persona: Persona | null): number {
   return descentPolicy(persona).trainMinutes;
 }

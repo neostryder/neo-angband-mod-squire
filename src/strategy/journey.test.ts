@@ -1547,6 +1547,50 @@ describe("bounded exploration and earning", () => {
     expect(journey.explore({ view: w.view, act: w.act, terrain: w.terrain, cfg: defaultCfg(), progress: newProgress(1), log: () => {} })).toBeNull();
   });
 
+  it("earns on DL1 with level 4 and 54 HP, grows a reachable leash and descends after supplies arrive", () => {
+    const persona = defaultPersona();
+    const w = world({ map: ["#".repeat(42), "#<@.................................>....#", "#.....," + "#".repeat(35), "#".repeat(42)],
+      player: { cls: "Paladin", depth: 1, level: 4, maxLevel: 4, hp: 54, maxHp: 54, gold: 0 },
+      pack: ["a Ration of Food", "2 Wooden Torches (5000 turns)"], worn: ["a Wooden Torch (5000 turns)"],
+      floor: [{ x: 24, y: 1, name: "a Potion of Cure Light Wounds" }] });
+    const journey = createJourney(w.terrain);
+    const available = () => journey.apply(offers("explore", "fetch", "descend"), w.view, persona, new Set(), false).map((offer) => offer.goal);
+    expect(available()).toContain("explore");
+    expect(available()).not.toContain("leave_level");
+    expect(journey.leashed(w.view, { x: 24, y: 1 })).toBe(false);
+    w.advance(400);
+    expect(available()).toContain("fetch");
+    expect(journey.leashed(w.view, { x: 24, y: 1 })).toBe(true);
+    w.setPack(["2 Rations of Food", "2 Potions of Cure Light Wounds", "2 Scrolls of Phase Door", "2 Wooden Torches (5000 turns)"]);
+    w.advance(10);
+    expect(journey.dive(w.view, persona).take).toBe(true);
+  });
+
+  it("ends local earning when health falls below the persona's descent share", () => {
+    const persona = defaultPersona();
+    const w = world({ map: ROOM, player: { cls: "Paladin", depth: 1, level: 4, maxLevel: 4, hp: 54, maxHp: 54, gold: 0 },
+      pack: ["a Ration of Food", "2 Wooden Torches (5000 turns)"], worn: ["a Wooden Torch (5000 turns)"] });
+    const journey = createJourney(w.terrain, () => false);
+    journey.apply(offers("explore"), w.view, persona, new Set(), false);
+    w.setPlayer({ hp: 20 });
+    w.advance(10);
+    expect(journey.apply(offers("explore"), w.view, persona, new Set(), false).map((offer) => offer.goal)).toContain("leave_level");
+  });
+
+  it("routes a fetch back inside the leash after exploration walked beyond it", () => {
+    const w = suppliedWorld({ map: ["#".repeat(22), "#<.............@.....#", "#".repeat(22)],
+      player: { depth: 1, level: 1, maxLevel: 1, hp: 40, maxHp: 60 }, floor: [{ x: 10, y: 1, name: "a Potion of Cure Light Wounds" }] });
+    const journey = createJourney(w.terrain);
+    journey.apply(offers("fetch"), w.view, null, new Set(), false);
+    expect(journey.leashed(w.view, w.at())).toBe(false);
+    const plan = journey.guarded("fetch", { label: "fetch", step: (view, act) => {
+      expect(view.cell(16, 1)).toBeNull();
+      expect(view.cell(14, 1)).not.toBeNull();
+      return act.move(4);
+    } });
+    expect(plan.step(w.view, w.act)).toEqual({ code: "walk", dir: 4 });
+  });
+
   it("offers a six-step depth 1 earning trip with food and fuel when gold cannot buy the missing basket", () => {
     const w = world({ map: ROOM, player: { depth: 0, gold: 0, level: 1, maxLevel: 1, hp: 20, maxHp: 20, light: 0 }, worn: ["a Wooden Torch (5000 turns)"], pack: ["5 Rations of Food", "2 Wooden Torches (5000 turns)"] });
     const journey = createJourney(w.terrain);

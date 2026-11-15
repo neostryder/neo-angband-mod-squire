@@ -67,11 +67,12 @@ describe("the town survival basket", () => {
     expect(basket.find((need) => need.kind === "oil")).toBeUndefined();
   });
 
-  it("does not leave when an entered shop still sells an affordable missing essential", () => {
+  it("buys an affordable essential before earning and permits earning after that store is exhausted", () => {
     const w = world({ map: ["######", "#@A.>#", "######"], player: { depth: 0, gold: 20, light: 0 }, worn: ["a Wooden Torch (5000 turns)"], pack: [...PANTRY, "15 Flasks of Oil"], stores: [alchemy] });
     w.moveTo({ x: 2, y: 1 });
     const departure = createDeparture();
-    expect(departure.status(w.view, w.terrain, null, new Set([FEAT.ALCHEMY]))).toMatchObject({ ready: false, earning: false });
+    expect(departure.status(w.view, w.terrain, null, new Set())).toMatchObject({ ready: false, earning: false });
+    expect(departure.status(w.view, w.terrain, null, new Set([FEAT.ALCHEMY]))).toMatchObject({ earning: true });
     w.setPlayer({ gold: 5 });
     expect(departure.status(w.view, w.terrain, null, new Set([FEAT.ALCHEMY]))).toMatchObject({ ready: false, earning: true, target: 76 });
     departure.begin(w.view, 76);

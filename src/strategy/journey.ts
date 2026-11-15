@@ -25,7 +25,7 @@ import type { Terrain } from "../terrain.js";
 import { recallItem, RECALL_FROM_DEPTH, shownName, PRICE_FLOOR } from "../town/needs.js";
 import { createDeparture, EARNING_LEASH, EARNING_TURNS } from "../town/departure.js";
 import { createExplorationPressure, createLevelPacing, diveSchedule, stairLeash, type ExplorationPressure } from "./pacing.js";
-import { assessDescent, HEALING_POTION, type PreparationSource, type Requirement, missingPreparation as preparationAt, poisonRecovery, descentPolicy, supplies, supplyMargin, tripLight, shallowDiveChecks, shallowDiveReady } from "./readiness.js";
+import { assessDescent, HEALING_POTION, type PreparationSource, type Requirement, missingPreparation as preparationAt, poisonRecovery, descentPolicy, earningCapacity, supplies, supplyMargin, tripLight, shallowDiveChecks, shallowDiveReady } from "./readiness.js";
 import { stepsBand, turnsBand } from "../brain/bands.js";
 
 const OPTIONAL: ReadonlySet<Goal> = new Set(["explore", "fetch", "pick_up", "tunnel"]);
@@ -811,14 +811,24 @@ export function createJourney(terrain: Terrain, unseenDanger?: (view: AgentView)
     previousHp = player.hp;
     lastTurn = turn;
     departure.observe(view, terrain);
-    if (shallowDiveReady(view, player.depth + 1, lastPersona)) {
+    const prepared = player.depth > 0 && player.depth < 10 && missingPreparation(view, player.depth + 1, lastPersona).length === 0;
+    if (prepared || shallowDiveReady(view, player.depth + 1, lastPersona)) {
       departure.end();
+    }
+    const supplyReturn = ["food", "healing", "Phase Door", "healing and Phase Door"].includes(returnReason ?? returnMargin(view) ?? "");
+    if (player.depth > 0 && !prepared && !departure.active() && supplyReturn && !expired && !breederLevel && !chosenReturn &&
+      earningCapacity(view, lastPersona) && safeDelay(view) && !(unseenDanger?.(view) ?? view.turn() <= unseenUntil) &&
+      !(supplies(view).food < descentPolicy(lastPersona).food && departure.supplyAffordable(view, "food")) &&
+      !((supplies(view).cures < descentPolicy(lastPersona).reserve || supplies(view).phase + supplies(view).escapes < descentPolicy(lastPersona).reserve) && departure.reserveAffordable(view))) {
+      departure.begin(view, null, lastPersona);
+      returnReason = null;
     }
     if (player.depth > 0) {
       if (!departure.active() && !(reserveExpired(view) && recoveryHealthy(view, true) || scheduledRecovery(view))) returnReason ??= returnMargin(view);
       /* A widened trip can start with no rations and too little gold to buy one,
        * so an empty pack ends it only once the character is hungry. */
-      else if (departure.finished(view) || supplies(view).food === 0 && hungry(view) || !supplies(view).workingLight && !supplies(view).lastingLight) returnReason ??= "the earning trip's limit or return route";
+      else if (departure.finished(view) || player.hp < player.maxHp * descentPolicy(lastPersona).hpShare ||
+        player.status.poisoned > 0 || player.status.cut > 0 || supplies(view).food === 0 && hungry(view) || !supplies(view).workingLight && !supplies(view).lastingLight) returnReason ??= "the earning trip's limit or return route";
     }
     resolveTown(view);
     if (state.fresh) {
@@ -1023,12 +1033,20 @@ export function createJourney(terrain: Terrain, unseenDanger?: (view: AgentView)
     }
     const base = departure.active() ? earningLeash(view) : leashHasUp ? stairLeash(playerSnapshot(view).level, lastPersona) : 3;
     const player = playerSnapshot(view);
-    const growing = !departure.active() && player.hp >= player.maxHp * descentPolicy(lastPersona).hpShare && safeDelay(view) &&
+    const growing = (!departure.active() || earningCapacity(view, lastPersona)) && player.hp >= player.maxHp * descentPolicy(lastPersona).hpShare && safeDelay(view) &&
       [player.status.poisoned, player.status.cut, player.status.blind, player.status.confused, player.status.afraid, player.status.stun].every((value) => value === 0);
     const limit = base + (growing ? leashGrowth : 0);
     const field = leashField;
     if (view.cell(at.x, at.y)?.known === false) return DIRECTIONS.some((dir) => field.distance({ x: at.x + dir.dx, y: at.y + dir.dy }) + 1 <= limit);
     return field.distance(at) <= limit;
+  }
+
+  function fetchView(view: AgentView): AgentView {
+    if (hungry(view)) return view;
+    const at = playerSnapshot(view).grid;
+    leashed(view, at);
+    const current = leashField?.distance(at) ?? 0;
+    return { ...view, cell: (x, y) => leashed(view, { x, y }) || (leashField?.distance({ x, y }) ?? Infinity) <= current ? view.cell(x, y) : null };
   }
 
   function returningRefresh(view: AgentView): boolean {
@@ -1126,7 +1144,7 @@ export function createJourney(terrain: Terrain, unseenDanger?: (view: AgentView)
       if (OPTIONAL.has(offer.goal) && (home || expired) && offer.goal !== "fetch" && offer.goal !== "pick_up") return false;
       if (offer.goal === "explore" && player.depth > 0) return explorationStep(view, false) !== null;
       if (offer.goal === "fetch") {
-        const loot = floorTarget(view, terrain, false, lastPersona);
+        const loot = floorTarget(fetchView(view), terrain, false, lastPersona);
         return loot !== null && (leashed(view, loot.at) || hungry(view) && /Ration|Food|Waybread|Mushroom/i.test(loot.name) && checkedRoute(view, [loot.at]) !== null);
       }
       if (offer.goal === "pick_up") return leashed(view, player.grid) || hungry(view) && view.floorItems(player.grid.x, player.grid.y).some((item) => /Ration|Food|Waybread|Mushroom/i.test(shownName(item) ?? ""));
@@ -1229,16 +1247,16 @@ export function createJourney(terrain: Terrain, unseenDanger?: (view: AgentView)
       }
       if (OPTIONAL.has(goal) && goal !== "fetch" && goal !== "pick_up" && (expired || returnReason !== null || departure.finished(view))) return refuse(expired ? "the level exploration budget expired" : returnReason !== null ? `the town return needs ${returnReason}` : "the bounded earning trip finished");
       if (goal === "fetch") {
-        const loot = floorTarget(view, terrain, false, lastPersona);
+        const loot = floorTarget(fetchView(view), terrain, false, lastPersona);
         const food = loot !== null && hungry(view) && /Ration|Food|Waybread|Mushroom/i.test(loot.name) && checkedRoute(view, [loot.at]) !== null;
         if (loot === null ? !hasFloorObject(view, player.grid) || !leashed(view, player.grid) : !leashed(view, loot.at) && !food) return refuse("no unrefused floor item is reachable inside the current leash");
         /* Engine runs can cross the leash before the next planner observation. */
-        const single: AgentView = { ...view };
+        const single: AgentView = { ...fetchView(view) };
         delete single.travelPath;
         const command = plan.step(single, act);
         if (command?.code === "walk" || command?.code === "open") {
           const dir = DIRECTIONS.find((entry) => entry.key === command.dir);
-          if (dir === undefined || !food && !leashed(view, { x: player.grid.x + dir.dx, y: player.grid.y + dir.dy })) return refuse("the floor item route leaves the persona's current stair leash");
+          if (dir === undefined || !food && single.cell(player.grid.x + dir.dx, player.grid.y + dir.dy) === null) return refuse("the floor item route leaves the persona's current stair leash");
         }
         return command;
       }
@@ -1503,5 +1521,5 @@ export function createJourney(terrain: Terrain, unseenDanger?: (view: AgentView)
     lastPersona = persona;
     pressure = exploration.observe(view, persona, !recovering && playerSnapshot(view).hp >= playerSnapshot(view).maxHp * descentPolicy(persona).hpShare && safeDelay(view));
     return pressure;
-  }, apply, guarded, explore, emergency, watchdog, stairCommand, canStair, canLeave, canExplore: (view: AgentView, wide = widened) => explorationStep(view, wide) !== null, safeDelay, checkedRoute, leashed, blocked, breederExit, exitWay, searching, searchingNow, depthMinutes, schedule, firstStair, refreshReturn, dive, preparation: missingPreparation, exitFailure: () => routeFailure };
+  }, apply, guarded, explore, emergency, watchdog, stairCommand, canStair, canLeave, canExplore: (view: AgentView, wide = widened) => explorationStep(view, wide) !== null, safeDelay, checkedRoute, leashed, fetchView, blocked, breederExit, exitWay, searching, searchingNow, depthMinutes, schedule, firstStair, refreshReturn, dive, preparation: missingPreparation, exitFailure: () => routeFailure };
 }
