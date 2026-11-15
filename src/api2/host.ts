@@ -163,7 +163,12 @@ export function createBridge(mod: ModApi2): Bridge {
     },
     viewNow: () => world,
     encounterFrames: () => capture.frames(),
-    recordCommandResult: (code, ok, turnAtSubmit) => capture.event({ kind: "result", value: { code, ok, turnAtSubmit } }),
+    recordCommandResult: (code, ok, turnAtSubmit) => {
+      /* Store trades change stock and gold without spending a game turn. */
+      worldDirty = true;
+      worldVersion++;
+      capture.event({ kind: "result", value: { code, ok, turnAtSubmit } });
+    },
     readWorld: async () => {
       if (!worldDirty && world !== null && input !== null && JSON.stringify(input.token) === worldToken) return world;
       await refreshCharacter();

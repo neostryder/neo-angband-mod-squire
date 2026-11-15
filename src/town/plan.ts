@@ -17,7 +17,7 @@ import { missingEssentials } from "../strategy/readiness.js";
 import { aimPurchase, aimStores, unaimedUpgradePurchase } from "./aims-shop.js";
 import { matchesSupplyName, PRICE_FLOOR, shownName, supplyNeeds } from "./needs.js";
 import { basketNeeds } from "./departure.js";
-import { homeSpares, homeWithdrawal, saleFits, sellList, shoppingList, storesFor, STARTER_TARGETS } from "./shop.js";
+import { homeSpares, homeWithdrawal, saleFits, sellList, shoppingList, storesFor } from "./shop.js";
 import { emptyFlourishes, trophyHandles, type Flourishes } from "../learning/family-ways.js";
 import { stockConfidence, type StoreMemory } from "./memory.js";
 import { createHomeMemory, type HomeStock } from "./home.js";
@@ -88,8 +88,11 @@ export function neededEntrances(view: AgentView, terrain: Terrain, persona: Pers
   }).sort((a, b) => {
     const rank = (shop: ShopEntrance): number => {
       if (shop.name === "Home") return -1;
-      const starter = Object.entries(STARTER_TARGETS).findIndex(([kind, target]) => needs.some((need) => need.kind === kind && need.have < Math.min(need.want, target) && gold >= PRICE_FLOOR[need.kind] && storesFor(need.kind).includes(shop.name)));
-      return starter >= 0 ? starter : shop.name === "Alchemy Shop" ? 4 : shop.name === "General Store" ? 5 : shop.name === "Black Market" ? 7 : 6;
+      const prices = needs.filter((need) => need.have < need.want && need.essential && storesFor(need.kind).includes(shop.name)).map((need) => {
+        const memory = memories?.find((entry) => entry.feat === shop.feat && stockConfidence(entry, view.turn()) > 0);
+        return memory === undefined ? PRICE_FLOOR[need.kind] : Math.min(...memory.stock.filter((item) => item.count > 0 && matchesSupplyName(item.name, need.name)).map((item) => item.price));
+      });
+      return Math.min(...prices, shop.name === "Black Market" ? 10000 : 1000);
     };
     return rank(a) - rank(b);
   });
@@ -131,7 +134,8 @@ export function townTripPlan(terrain: Terrain, persona: Persona | null, visited:
       const currentAims = current?.aims ?? aims;
       const homeNow = homeMemory.current();
       const first = neededEntrances(view, terrain, persona, visited, currentAims, flourishes(), current?.storeMemory, homeNow)[0];
-      const suppliesFirst = (first?.name === "Alchemy Shop" || first?.name === "General Store") && first.feat !== cell?.feat;
+      const suppliesFirst = (first?.name === "Alchemy Shop" || first?.name === "General Store") && first.feat !== cell?.feat &&
+        !["Alchemy Shop", "General Store"].includes(terrain.shopName(cell?.feat ?? -1) ?? "");
       /* A command that moved no item and no gold will not start working on a later step. */
       const unchanged = pending !== null && cell !== null && pending.feat === cell.feat && pending.snapshot === packSnapshot(view);
       pending = null;
@@ -203,7 +207,7 @@ export function townTripPlan(terrain: Terrain, persona: Persona | null, visited:
         }
         const order = purchaseOrder?.() ?? null;
         const needs = basketNeeds(view, supplyNeeds(view, pack, persona, flourishes().darkLesson), persona);
-        const starterPending = Object.entries(STARTER_TARGETS).some(([kind, target]) => needs.some((need) => need.kind === kind && need.have < Math.min(need.want, target)));
+        const starterPending = needs.some((need) => need.essential && need.have < need.want);
         const list = shoppingList(needs, store, view.player().gold, persona, order);
         const purchase = list[0];
         /* With the supplies settled, the gold on hand can fund the top aim, unless the persona chose to keep it. */

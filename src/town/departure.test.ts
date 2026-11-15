@@ -61,10 +61,10 @@ describe("the town survival basket", () => {
     expect(departure.status(w.view, w.terrain, null, new Set()).earning).toBe(true);
   });
 
-  it("keeps fifteen oil flasks in the starter basket", () => {
+  it("keeps throwing oil out of the readiness basket", () => {
     const w = world({ map: ["@"], player: { maxSp: 2 }, worn: ["a Wooden Torch (5000 turns)"], pack: PANTRY });
     const basket = basketNeeds(w.view, supplyNeeds(w.view, readPack(w.view), null));
-    expect(basket.find((need) => need.kind === "oil")?.want).toBe(15);
+    expect(basket.find((need) => need.kind === "oil")).toBeUndefined();
   });
 
   it("does not leave when an entered shop still sells an affordable missing essential", () => {
@@ -119,10 +119,10 @@ describe("the town survival basket", () => {
     expect(shoppingList(needs, alchemy, 18, null)).toMatchObject([{ kind: "phase", quantity: 1, index: 1 }]);
   });
 
-  it("buys food, fuel and oil reserves before spending held by savings", () => {
+  it("buys the cheapest essential before optional oil or savings", () => {
     const needs: SupplyNeed[] = [
-      { kind: "food", name: "Ration of Food", have: 0, want: 5 },
-      { kind: "light", name: "Wooden Torch", have: 0, want: 2 },
+      { kind: "food", name: "Ration of Food", have: 0, want: 5, essential: true },
+      { kind: "light", name: "Wooden Torch", have: 0, want: 2, essential: true },
       { kind: "oil", name: "Flask of Oil", have: 0, want: 10 },
     ];
     const general: StoreView = { ...alchemy, feat: FEAT.GENERAL, featName: "General Store", stock: [
@@ -132,14 +132,14 @@ describe("the town survival basket", () => {
     ] };
     const persona = defaultPersona();
     persona.sliders.savings = 100;
-    expect(shoppingList(needs, general, 10, persona).map((purchase) => purchase.kind)).toEqual(["oil"]);
+    expect(shoppingList(needs, general, 10, persona).map((purchase) => purchase.kind)).toEqual(["light", "food"]);
   });
 
   it("holds optional stock across stores while food or fuel is missing", () => {
     const w = world({ map: ["@"], player: { depth: 0 }, pack: ["2 Potions of Cure Light Wounds", "2 Scrolls of Phase Door"] });
     const basket = basketNeeds(w.view, supplyNeeds(w.view, readPack(w.view), null));
     expect(shoppingList(basket, alchemy, 100, null)).toEqual([]);
-    expect(basket.find((need) => need.kind === "oil")?.want).toBe(15);
+    expect(basket.find((need) => need.kind === "oil")).toBeUndefined();
   });
 });
 

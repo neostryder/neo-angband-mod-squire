@@ -5,7 +5,7 @@ import { TV } from "../gear/compare.js";
 import { readPack } from "../brain/pack.js";
 import type { Persona } from "../persona/persona.js";
 import type { Terrain } from "../terrain.js";
-import { basketWants, missingEssentials, supplies } from "../strategy/readiness.js";
+import { essentialNeeds, missingEssentials, supplies } from "../strategy/readiness.js";
 import { matchesSupplyName, PRICE_FLOOR, supplyNeeds, type SupplyNeed } from "./needs.js";
 import { shopEntrances } from "./plan.js";
 import { storesFor } from "./shop.js";
@@ -27,16 +27,10 @@ export function earningTurns(persona: Persona | null): number {
 }
 export const EARNING_LEASH = 6;
 
-/** A small oil reserve lets a caster earn the gold for its missing survival basket. */
+/** Optional supplies wait until the readiness basket is filled. */
 export function basketNeeds(view: AgentView, needs: readonly SupplyNeed[], persona: Persona | null = null): SupplyNeed[] {
-  if (missingEssentials(view, persona).length === 0) return [...needs];
-  const stock = supplies(view);
-  const wants = basketWants(persona);
-  return needs.filter((need) => (["healing", "phase", "food", "light"].includes(need.kind) || need.kind === "oil")).map((need) => ({
-    ...need,
-    have: need.kind === "healing" ? stock.cures : need.kind === "phase" ? stock.phase : need.have,
-    want: need.kind === "oil" ? 15 : need.kind === "food" ? 5 : wants[need.kind as keyof typeof wants],
-  }));
+  const essentials = essentialNeeds(view, persona);
+  return essentials.some((need) => need.have < need.want) ? essentials : [...needs];
 }
 
 export function createDeparture() {

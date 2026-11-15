@@ -372,6 +372,25 @@ describe("viewWorld under API 2", () => {
     expect(read).toHaveBeenCalledTimes(2);
   });
 
+  it("refreshes gold and inventory after a timeless trade under the same token", async () => {
+    const w = scene();
+    let known = knownFrom(w);
+    const api = fakeApi({ world: known, records: records() }).api;
+    const mod = { ...api, meta: { log: () => {} }, view: { ...api.view, world: () => ok(known),
+      character: () => ok({ key: "hero" }), options: () => ok({ birth: {} }), player: () => ok({ autoplayed: true }) } } as unknown as ModApi2;
+    const bridge = createBridge(mod);
+    bridge.setInput({ token: known.token, phase: "store", prompt: null } as Api2InputState);
+    const first = (await bridge.readWorld())!;
+    w.setPlayer({ gold: 200 });
+    w.setPack(["2 Rations of Food"]);
+    known = knownFrom(w);
+    bridge.host.recordCommandResult!("shop-buy", true, first.turn());
+    const next = (await bridge.readWorld())!;
+    expect(next.turn()).toBe(first.turn());
+    expect(next.player().gold).toBe(200);
+    expect(next.inventory().some((item) => item.name?.includes("Rations of Food") && item.number === 2)).toBe(true);
+  });
+
   it("invalidates an unchanged input snapshot when a combat event arrives", async () => {
     const known = knownFrom(scene());
     const api = fakeApi({ world: known, records: records() }).api;

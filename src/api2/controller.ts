@@ -39,6 +39,7 @@ export function promptAnswer(prompt: Api2Prompt): Api2PromptAnswer {
 export function createTick(bridge: Bridge, decide: AgentController): Tick {
   let refusals = 0;
   let announced = false;
+  let pendingTrade: AgentCommand | null = null;
   return async (mod, input) => {
     bridge.setInput(input);
     if (input.prompt !== null) {
@@ -51,7 +52,7 @@ export function createTick(bridge: Bridge, decide: AgentController): Tick {
     const view = await bridge.readWorld();
     if (view === null) return;
     const facade = createActFacade();
-    const command = decide(view, facade.act);
+    const command = pendingTrade ?? decide(view, facade.act);
     const targets = facade.take();
     if (command === null) return;
     if (!announced) {
@@ -69,8 +70,12 @@ export function createTick(bridge: Bridge, decide: AgentController): Tick {
     }
     /* A store is open and the decision is a walk or a rest, which the game refuses until the store is left. */
     const code = (command as { code: string }).code;
-    const sent = await mod.act.submit(token, input.phase === "store" && !STORE_CODES.has(code) ? intentOf({ code: "shop-exit" } as AgentCommand) : intentOf(command));
-    bridge.host?.recordCommandResult?.(input.phase === "store" && !STORE_CODES.has(code) ? "shop-exit" : code, sent.ok, view.turn());
+    /* Standing on a shop grid does not mean its store screen is open. */
+    const opening = input.phase === "play" && (code === "shop-buy" || code === "shop-sell");
+    pendingTrade = opening ? command : null;
+    const submitted = opening ? facade.act.hold() : input.phase === "store" && !STORE_CODES.has(code) ? facade.act.shopExit() : command;
+    const sent = await mod.act.submit(token, intentOf(submitted));
+    bridge.host?.recordCommandResult?.(submitted.code, sent.ok, view.turn());
     if (sent.ok) {
       refusals = 0;
       return;

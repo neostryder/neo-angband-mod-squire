@@ -7,6 +7,7 @@ import { world } from "../harness.js";
 import { supplyNeeds, type SupplyNeed } from "./needs.js";
 import { mightBeSpecial, saleFits, sellList, shoppingList, storesFor } from "./shop.js";
 import { TV } from "../gear/compare.js";
+import { basketNeeds } from "./departure.js";
 
 function ware(name: string, index: number, price: number, number: number): StoreItemView {
   return { ...itemNamed(name, 0), index, price, number } as StoreItemView;
@@ -25,9 +26,9 @@ describe("shop choices", () => {
 
   it("buys healing and phase before recall and keeps the total within gold", () => {
     const needs: SupplyNeed[] = [
-      { kind: "healing", name: "Cure Light Wounds", want: 5, have: 0 },
+      { kind: "healing", name: "Cure Light Wounds", want: 2, have: 0, essential: true },
       { kind: "recall", name: "Word of Recall", want: 1, have: 0 },
-      { kind: "phase", name: "Phase Door", want: 5, have: 0 },
+      { kind: "phase", name: "Phase Door", want: 2, have: 0, essential: true },
     ];
     const store = alchemy([
       ware("a Potion of Cure Light Wounds", 0, 20, 8),
@@ -35,8 +36,8 @@ describe("shop choices", () => {
       ware("a Scroll of Word of Recall", 2, 40, 4),
     ]);
     const list = shoppingList(needs, store, 65, null);
-    expect(list.map((item) => item.kind)).toEqual(["healing", "phase"]);
-    expect(list[0]).toMatchObject({ kind: "healing", index: 0, quantity: 2 });
+    expect(list.map((item) => item.kind)).toEqual(["phase", "healing"]);
+    expect(list[0]).toMatchObject({ kind: "phase", index: 1, quantity: 2 });
     expect(list.reduce((sum, item) => sum + item.quantity * (store.stock[item.index]?.price ?? 0), 0)).toBeLessThanOrEqual(65);
     const saver = defaultPersona();
     saver.sliders.savings = 100;
@@ -55,21 +56,21 @@ describe("shop choices", () => {
     const store = alchemy([ware("a Potion of Cure Light Wounds", 0, 20, 10), ware("a Scroll of Phase Door", 1, 18, 10), ware("a Scroll of Word of Recall", 2, 125, 10)]);
     const needs = supplyNeeds(w.view, readPack(w.view), null);
     expect(needs.find((n) => n.kind === "healing")?.want).toBe(6);
-    const list = shoppingList(needs, store, 65, null);
-    expect(list.map((item) => item.kind)).toEqual(["healing", "phase"]);
-    expect(list.reduce((sum, item) => sum + item.quantity * store.stock[item.index]!.price!, 0)).toBe(58);
+    const list = shoppingList(basketNeeds(w.view, needs), store, 65, null);
+    expect(list.map((item) => item.kind)).toEqual(["phase", "healing"]);
+    expect(list.reduce((sum, item) => sum + item.quantity * store.stock[item.index]!.price!, 0)).toBe(56);
   });
 
   it("keeps purchases within both the gold and each displayed stock stack", () => {
     const needs: SupplyNeed[] = [
-      { kind: "healing", name: "Cure Light Wounds", want: 6, have: 0 },
-      { kind: "phase", name: "Phase Door", want: 5, have: 0 },
+      { kind: "healing", name: "Cure Light Wounds", want: 2, have: 0, essential: true },
+      { kind: "phase", name: "Phase Door", want: 2, have: 0, essential: true },
     ];
     const store = alchemy([ware("a Potion of Cure Light Wounds", 0, 20, 1), ware("a Potion of Cure Light Wounds", 1, 20, 1), ware("a Scroll of Phase Door", 2, 18, 1)]);
     const list = shoppingList(needs, store, 100, null);
-    expect(list.map((item) => item.index)).toEqual([0, 1, 2]);
-    expect(shoppingList(needs, store, 37, null).map((item) => item.kind)).toEqual(["healing"]);
-    expect(shoppingList(needs, store, 38, null).map((item) => item.kind)).toEqual(["healing", "phase"]);
+    expect(list.map((item) => item.index)).toEqual([2, 0, 1]);
+    expect(shoppingList(needs, store, 37, null).map((item) => item.kind)).toEqual(["phase"]);
+    expect(shoppingList(needs, store, 38, null).map((item) => item.kind)).toEqual(["phase", "healing"]);
   });
 
   it("sells only an unfavoured extra weapon at a high selling setting", () => {
@@ -260,5 +261,5 @@ it("counts starter oil toward lantern fuel without buying beyond fifteen flasks"
     { kind: "light", name: "Flask of Oil", want: 2, have: 0 },
   ];
   const store: StoreView = { ...alchemy([ware("40 Flasks of Oil", 0, 3, 40)]), featName: "General Store" };
-  expect(shoppingList(needs, store, 100, null)).toEqual([{ index: 0, quantity: 15, kind: "oil", name: "40 Flasks of Oil" }]);
+  expect(shoppingList(needs, store, 100, null)).toEqual([{ index: 0, quantity: 15, kind: "light", name: "40 Flasks of Oil" }]);
 });

@@ -109,6 +109,19 @@ describe("the decision tick", () => {
     expect(codes).toEqual(["shop-exit", "shop-buy", "walk"]);
   });
 
+  it("opens a shop before submitting a planned trade and decides only once", async () => {
+    const r = rig();
+    let decisions = 0;
+    const tick = createTick(bridge("view"), ((_view, act) => { decisions++; return act.shopBuy(1, 2); }) as AgentController);
+    await tick(r.mod, input());
+    await tick(r.mod, input({ phase: "store" }));
+    expect(r.submitted).toEqual([
+      { kind: "command", command: { code: "hold" } },
+      { kind: "command", command: { code: "shop-buy", args: { index: 1, quantity: 2 } } },
+    ]);
+    expect(decisions).toBe(1);
+  });
+
   it("gives the keyboard back after a run of refusals", async () => {
     const r = rig(() => false);
     const tick = createTick(bridge("view"), () => ({ code: "hold" }) as never);

@@ -3,6 +3,7 @@
 import type { AgentView, ItemView } from "../host-adapter.js";
 import { hungry, type Pack } from "../brain/pack.js";
 import type { Persona } from "../persona/persona.js";
+import { descentPolicy } from "../strategy/readiness.js";
 
 export type SupplyKind = "healing" | "phase" | "escape" | "recall" | "oil" | "food" | "light" | "ammo";
 
@@ -10,6 +11,7 @@ export interface SupplyNeed {
   readonly kind: SupplyKind;
   readonly want: number;
   readonly have: number;
+  readonly essential?: boolean;
   /** The food emergency applies only while the character is hungry. */
   readonly hungry?: boolean;
   /** Which visible ware satisfies this need. */
@@ -85,7 +87,8 @@ export function supplyNeeds(view: AgentView, pack: Pack, persona: Persona | null
     make("phase", scale(5, escapes, 2)),
     ...(destination >= 10 ? [make("escape", destination > 25 ? 6 : 2)] : []),
     make("recall", recall),
-    ...(level < 20 ? [make("oil", 15)] : []),
+    ...(["Mage", "Necromancer"].includes(view.player().cls) && pack.attackSpell.length === 0 && pack.attackWand.length === 0 && !(pack.launcher && pack.ammo.length > 0)
+      ? [make("oil", Math.ceil(3 * descentPolicy(persona).scale))] : []),
     make("food", scale(5, consumables, 5), { hungry: hungry(view) }),
     ...(!view.player().objectFlags.includes("NO_FUEL") && !view.player().classFlags.includes("UNLIGHT") ? [make("light", lightTarget)] : []),
     ...(pack.launcher && launcher !== null ? [make("ammo", scale(40, consumables, 1))] : []),

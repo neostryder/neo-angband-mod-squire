@@ -2,7 +2,7 @@
 
 import type { AgentView, ItemView } from "../host-adapter.js";
 import { canRead, detectionSources, hungry, readPack } from "../brain/pack.js";
-import { shownName } from "../town/needs.js";
+import { shownName, supplyName, type SupplyNeed } from "../town/needs.js";
 import { TV } from "../gear/compare.js";
 import type { Persona } from "../persona/persona.js";
 import { drive } from "./pursuits.js";
@@ -391,16 +391,28 @@ export function gapFacts(view: AgentView, persona: Persona | null = null, depthM
   return `For dungeon level ${String(depth)} (${depthBand(depth)}) the character still lacks: ${gaps.map((gap) => gap.reason).join("; ")}.${phase}`;
 }
 
+/** Readiness and purchasing count the same usable supplies against the same targets. */
+export function essentialNeeds(view: AgentView, persona: Persona | null = null): SupplyNeed[] {
+  const stock = supplies(view);
+  const wants = basketWants(persona);
+  const lantern = view.equipment().some((item) => item !== null && /\bLantern\b/i.test(shownName(item) ?? ""));
+  return [
+    { kind: "healing", name: "Cure Light Wounds", have: stock.cures, want: wants.healing, essential: true },
+    { kind: "phase", name: "Phase Door", have: canRead(view) ? stock.phase + stock.escapes : 0, want: wants.phase, essential: true },
+    { kind: "food", name: "Ration of Food", have: stock.food, want: wants.food, essential: true },
+    ...(!stock.lastingLight ? [{ kind: "light" as const, name: supplyName("light", view.player().level, lantern, null),
+      have: stock.workingLight ? stock.fuel : -1, want: wants.light, essential: true }] : []),
+  ];
+}
+
 /** Town preparation keeps the persona's reserve preference when the trip begins. */
 export function missingEssentials(view: AgentView, persona: Persona | null = null): Requirement[] {
-  const stock = supplies(view);
-  const { healing: cures, phase, food, light: fuel } = basketWants(persona);
-  const out: Requirement[] = [];
-  if (stock.cures < cures) out.push({ kind: "healing", reason: `${countWord(cures)} healing potion${cures === 1 ? "" : "s"}` });
-  if (phase > 0 && (stock.phase < phase || !canRead(view))) out.push({ kind: "phase", reason: `${countWord(phase)} usable Phase Door${phase === 1 ? "" : "s"}` });
-  if (stock.food < food) out.push({ kind: "food", reason: `${countWord(food)} food units` });
-  if (!stock.lastingLight && (!stock.workingLight || stock.fuel < fuel)) out.push({ kind: "light", reason: `working light and ${countWord(fuel)} fuel unit${fuel === 1 ? "" : "s"}` });
-  return out;
+  return essentialNeeds(view, persona).filter((need) => need.have < need.want).map((need) => ({
+    kind: need.kind as Requirement["kind"],
+    reason: need.kind === "healing" ? `${countWord(need.want)} healing potion${need.want === 1 ? "" : "s"}` :
+      need.kind === "phase" ? `${countWord(need.want)} usable Phase Door${need.want === 1 ? "" : "s"}` :
+      need.kind === "food" ? `${countWord(need.want)} food units` : `working light and ${countWord(need.want)} fuel unit${need.want === 1 ? "" : "s"}`,
+  }));
 }
 
 /** The default town basket asks for two of each essential; careless personas can leave with less. */
