@@ -144,7 +144,7 @@ describe("brain", () => {
     p.watchdog = (_view, decision) => { if (decision) decisions += 1; return null; };
     const brain = createBrain({ backend: JEV, planner: p, rulesOnly: true, tally: createTally({ perSessionUsd: 0, perDayUsd: 0 }), send: () => { throw new Error("unexpected request"); }, token: () => null, now: () => 0, log: () => {}, status: () => {} });
     for (let tick = 0; tick < 20; tick += 1) brain.controller(view, act);
-    expect(decisions).toBe(11);
+    expect(decisions).toBe(20);
   });
   it("leaves victory with the host and issues no further command", () => {
     const r = rig({ planner: planner(() => walks(1)), results: [], view: { player: () => ({ dead: false, winner: true }) } as AgentView });
@@ -240,7 +240,7 @@ describe("brain", () => {
     const r = rig({ planner: planner(() => walks(1)), results: [down, answered()] });
     r.tick();
     await flush();
-    expect(r.tick()).toBeNull();
+    expect(r.tick()).toEqual(WALK);
     expect(r.brain.state()).toBe("running");
     r.advance(BACKOFF_MS[0]! - 1);
     expect(r.tick()).toEqual(WALK);
@@ -450,6 +450,19 @@ describe("nothing pre-submitted", () => {
 });
 
 describe("reflexes", () => {
+  it("executes the first synchronous rule command in the decision tick and accounts for refusal", () => {
+    const ends: PlanEnd[] = [];
+    const p = planner(() => walks(1));
+    p.rules = () => ({ reflex: "routine", plan: walks(1), context: null, answers: {} });
+    const brain = createBrain({ backend: JEV, planner: p, rulesOnly: true,
+      tally: createTally({ perSessionUsd: 0, perDayUsd: 0 }), send: () => { throw new Error("unexpected request"); },
+      token: () => null, now: () => 0, log: () => {}, status: () => {},
+      gauge: () => ({ turn: 1, hp: 10, depth: 1 }), onPlanEnd: (end) => ends.push(end) });
+    expect(brain.controller(view, act)).toEqual(WALK);
+    expect(brain.controller(view, act)).toEqual(WALK);
+    expect(ends[0]).toMatchObject({ commands: 1, refused: 1 });
+  });
+
   it.each(["session", "day"])("plays under a %s spend cap and resumes when it allows requests", async (kind) => {
     const caps = { perSessionUsd: kind === "session" ? 0.001 : 0, perDayUsd: kind === "day" ? 0.001 : 0 };
     let now = new Date(2026, 8, 30, 12).getTime();
@@ -504,9 +517,8 @@ describe("reflexes", () => {
       status: () => {},
       onDecision: (record) => decisions.push(`${record.reflex ?? "asked"}: ${record.outcome}`),
     });
-    expect(brain.controller(view, act)).toBeNull();
-    expect(brain.state()).toBe("running");
     expect(brain.controller(view, act)).toEqual(WALK);
+    expect(brain.state()).toBe("running");
     expect(decisions).toEqual(["routine upkeep: walk 1"]);
   });
 });

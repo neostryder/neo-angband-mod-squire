@@ -1720,6 +1720,28 @@ describe("persona", () => {
 });
 
 describe("town goals", () => {
+  it("retains refused shop routes across interruptions in the same town visit", () => {
+    const w = world({ map: ["#######", "#>@..A#", "#######"], player: { depth: 0, gold: 100 }, pack: [] });
+    const cell = w.view.cell;
+    Object.assign(w.view, { cell: (x: number, y: number) => {
+      const square = cell(x, y);
+      return square !== null && y === 1 && x === 3 ? { ...square, known: false, inView: true } : square;
+    } });
+    const p = planner(w).p;
+    const shop = () => {
+      const q = p.ask(w.view);
+      if ("handBack" in q) throw new Error(q.handBack);
+      const choice = p.choose(pick("shop"), q.context, w.view);
+      if (!("plan" in choice)) throw new Error("expected a shop plan");
+      return choice.plan;
+    };
+    const first = shop();
+    expect(first.step(w.view, w.act)).toEqual({ code: "walk", dir: 6 });
+    w.advance(10);
+    const resumed = shop();
+    expect(resumed.step(w.view, w.act)).toBeNull();
+  });
+
   it("offers recall to town when dungeon supplies run low", () => {
     const w = world({ map: CORRIDOR, player: { depth: 6, maxDepth: 6, gold: 300 }, pack: ["a Scroll of Word of Recall"] });
     const q = asked(planner(w).p.ask(w.view));

@@ -1991,6 +1991,7 @@ function createCharacterPlanner(options: GoalPlannerOptions): Planner<GoalDigest
   /* Creatures whose grudge has been told in the log, so each is told once. */
   const grudgeNoticed = new Set<number>();
   const visitedShops = new Set<number>();
+  let shopping: Plan | null = null;
   /* Studies already tried, as "level:spell", so a study the game refused is not repeated. */
   const triedStudies = new Set<string>();
   const refusedWear = new Set<number>();
@@ -2801,7 +2802,7 @@ function createCharacterPlanner(options: GoalPlannerOptions): Planner<GoalDigest
         return watched(recallPlan(item), view);
       }
       case "shop":
-        return watched(townTripPlan(terrain, personaOf(), visitedShops, log, options.strategy?.().aims ?? [], flourishesNow, options.strategy, options.purchaseOrder, options.strategy?.().homeStock, options.strategy?.().saveHomeStock), view);
+        return watched(shopping ??= townTripPlan(terrain, personaOf(), visitedShops, log, options.strategy?.().aims ?? [], flourishesNow, options.strategy, options.purchaseOrder, options.strategy?.().homeStock, options.strategy?.().saveHomeStock), view);
       case "fight":
         return missionPlan("fight", autofight(action?.target ?? situationNow(view).target?.id), view, fightCfg);
       case "shoot": {
@@ -3530,7 +3531,10 @@ function createCharacterPlanner(options: GoalPlannerOptions): Planner<GoalDigest
       view = { ...source, player: () => player, inventory: () => inventory, equipment: () => equipment, monsters: () => monsters };
       shareSnapshot(source, view);
       observeLevel(view);
-      if (player.depth > 0) visitedShops.clear();
+      if (player.depth > 0) {
+        visitedShops.clear();
+        shopping = null;
+      }
       if (player.dead || player.winner) return { handBack: player.dead ? "The character has died." : "The character has won." };
       if (journey.refreshReturn(view)) {
         const why = "finish the depth-preserving refresh on the connected down staircase";
