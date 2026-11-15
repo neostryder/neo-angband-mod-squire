@@ -1385,6 +1385,7 @@ var MAX_PLAN_MS = 6e4;
 function createBrain(deps) {
   const { backend, planner, tally } = deps;
   let state = { kind: "idle" };
+  let prepared = false;
   let landed = null;
   let sent = 0;
   let attempt = 0;
@@ -1486,6 +1487,7 @@ function createBrain(deps) {
       });
       state = { kind: "running", plan: question.plan, run: newRun(view) };
       runningStatus(question.plan);
+      prepared = true;
       return null;
     }
     if (own) {
@@ -1493,6 +1495,7 @@ function createBrain(deps) {
       if ("handBack" in choice2) return stopWith(choice2.handBack, view);
       state = { kind: "running", plan: choice2.plan, run: newRun(view) };
       runningStatus(choice2.plan);
+      prepared = true;
       return null;
     }
     const token = deps.token();
@@ -1678,7 +1681,18 @@ function createBrain(deps) {
     return null;
   };
   const controller = (view, act) => {
-    const command = advance2(view, act);
+    prepared = false;
+    let command = advance2(view, act);
+    if (command === null && prepared && state.kind === "running") {
+      command = state.plan.step(view, act);
+      if (command !== null) {
+        emptyDecisions = 0;
+        state.run.commands += 1;
+        state.run.issuedAt = deps.gauge?.(view).turn ?? null;
+        state.run.issuedCode = command.code;
+        state.run.issuedDepth = deps.gauge?.(view).depth ?? null;
+      }
+    }
     if (command === null && state.kind !== "stopped") {
       const reason = recoveryPending ?? (state.kind === "asking" ? "the decision request is pending; the watchdog remains active" : state.kind === "running" ? "the next plan is ready to execute on the next tick" : state.kind === "waiting" ? "the retry deadline is pending; the watchdog remains active" : "the planner has no running action");
       deps.log(`controller issued no command: ${reason}.`);
@@ -2340,7 +2354,7 @@ function fitToBudget(context, budget = STATE_TOKEN_CAP) {
 // src/brain/threat-model.ts
 function meleePrior(monster) {
   if (monster.raceFlags.includes("UNIQUE")) return roundEstimate(monster.level);
-  if (monster.level === 0) return ["f", "r", "R", "c", "S", "C"].includes(monster.glyph ?? "") ? 1 : 2;
+  if (monster.level === 0) return monster.glyph === "p" ? TOWN_ROUND : ["f", "r", "R", "c", "S", "C"].includes(monster.glyph ?? "") ? 1 : 2;
   if (monster.level <= 2 && (monster.raceFlags.includes("ANIMAL") || ["f", "r", "R", "c", "S", "C"].includes(monster.glyph ?? ""))) return 1 + monster.level;
   if (monster.level <= 2) return 2 + 2 * monster.level;
   return roundEstimate(monster.level);
@@ -2372,7 +2386,7 @@ var BAND_RISK = [0.03, 0.15, 0.4, 0.75];
 function roundEstimate(level) {
   return 8 + 3 * level;
 }
-var TOWN_ROUND = 6;
+var TOWN_ROUND = 10;
 function townsperson(monster, depth2) {
   return depth2 === 0 && monster.level === 0 && !monster.raceFlags.includes("UNIQUE");
 }
@@ -3434,9 +3448,10 @@ function forecastFight(frame, target, attack) {
   const facts = { ...frame.context.facts, monsters: [...(frame.context.facts?.monsters ?? view.monsters().filter((m) => m.visible)).filter((m) => m.id !== target.id), { ...target, asleep: false }] };
   const one = target.asleep ? forecastExposure(view, view.player().grid, 1, frame.context.terrain, facts) : frame.one;
   const two = target.asleep || !frame.context.facts?.monsters?.some((m) => m.id === target.id) ? forecastExposure(view, view.player().grid, 2, frame.context.terrain, facts) : frame.two;
-  let loss = forecastExposure(view, view.player().grid, horizon, frame.context.terrain, facts);
+  const contact = approach === 0 ? view.player().grid : neighbours(target.grid).filter((grid) => frame.context.terrain === void 0 || isWalkable(view, frame.context.terrain, grid)).sort((a, b) => steps(view.player().grid, a) - steps(view.player().grid, b))[0] ?? view.player().grid;
+  let loss = forecastExposure(view, contact, horizon, frame.context.terrain, facts);
   const meanHorizon = Math.min(4, Math.max(energy, approach + mean2 * energy));
-  if (meanHorizon !== horizon) loss = { ...loss, mean: forecastExposure(view, view.player().grid, meanHorizon, frame.context.terrain, facts).mean };
+  if (meanHorizon !== horizon) loss = { ...loss, mean: forecastExposure(view, contact, meanHorizon, frame.context.terrain, facts).mean };
   if (attack.minimum !== null && attack.minimum >= hp.high && attack.failure < 1) {
     const rest = forecastExposure(
       view,
@@ -4425,7 +4440,7 @@ function descentPolicy(persona) {
     scale: 1.5 - appetite,
     hpShare: 0.95 - 0.3 * appetite,
     recoveryShare: Math.min(1, 1.25 - 0.5 * appetite),
-    reserve: Math.round(2 * (1 - appetite)),
+    reserve: Math.max(1, Math.round(2 * (1 - appetite))),
     food: Math.round(4 * (1 - appetite)),
     risk: 0.1 + 0.7 * appetite,
     trainMinutes: 4 * (1 - appetite) ** 2,
@@ -4467,10 +4482,13 @@ function assessDescent(view, depth2, persona, context) {
     { name: "escapes", kind: "phase", value: canRead(view) || reliableEscapeSpell(view) ? stock.phase + stock.escapes : 0, threshold: policy.reserve },
     { name: "ranged", kind: "protection", value: checks.ranged || !["Mage", "Necromancer"].includes(player.cls) || player.maxLevel >= 8 * policy.scale || policy.appetite > 0.85 ? 1 : 0, threshold: 1 }
   ];
+  const usableEscapes = canRead(view) || reliableEscapeSpell(view) ? stock.phase + stock.escapes : 0;
+  const readiness = checks.statusReady && player.maxHp >= checks.maxHpFloor && player.maxLevel >= checks.levelFloor && checks.ranged && checks.tripLight && !checks.hungry && stock.food >= policy.food && stock.cures >= 1 && usableEscapes >= 1;
   const requirements = rows.map((row2) => {
     const source = context.sources[row2.kind] ?? { satisfiable: false, why: "no checked source on this level" };
-    const relaxation = depth2 <= 10 ? context.overdue ? 1 : Math.min(1, restlessness * (source.satisfiable ? 0.35 : 1)) : 0;
-    const effective = row2.threshold * (1 - relaxation);
+    const relaxation = depth2 <= 10 && readiness ? context.overdue ? 1 : Math.min(1, restlessness * (source.satisfiable ? 0.35 : 1)) : 0;
+    const floor = row2.name === "level" ? checks.levelFloor : row2.name === "maxHp" ? checks.maxHpFloor : row2.name === "healing" || row2.name === "escapes" ? 1 : row2.threshold;
+    const effective = Math.max(floor, row2.threshold * (1 - relaxation));
     return { ...row2, effective, levers, ...source, met: row2.value >= row2.threshold, accepted: row2.value >= effective };
   });
   const remaining = depth2 <= 10 ? normal2.filter((gap) => {
@@ -4490,7 +4508,7 @@ function assessDescent(view, depth2, persona, context) {
     soft: remaining.filter((gap) => !hard.includes(gap)),
     requirements: [...requirements, ...immediate],
     restlessness,
-    override: depth2 <= 10 && context.overdue,
+    override: depth2 <= 10 && readiness && context.overdue,
     relaxed: requirements.some((row2) => !row2.met && row2.accepted)
   };
 }
@@ -8912,7 +8930,7 @@ function createJourney(terrain, unseenDanger, levelsPersist = () => false, now =
       const away = (grid) => breeders.some((monster) => steps(monster.grid, grid) <= 1);
       const safeGoals = goals.filter((grid) => !away(grid));
       if (safeGoals.length > 0 && !safeGoals.some((grid) => key(grid) === key(playerSnapshot(ctx.view).grid))) {
-        const route = travelTo(ctx, safeGoals, away);
+        const route = travelTo({ ...ctx, terrain, cfg: defaultCfg(), progress: newProgress(ctx.view.turn()), log }, safeGoals, away);
         if (route.kind === "step") return route.command;
       }
       const at2 = playerSnapshot(ctx.view).grid;
@@ -10116,6 +10134,8 @@ function offersFor(s, cfg, terrain, persona = null, visited = /* @__PURE__ */ ne
   const strandedMelee = s.target !== null && !s.target.asleep && melee !== void 0 && attackSpellsOutOfMana(view) && (hurtsOnTouch(view, s.target) || !killsQuickly(s.target, melee));
   const meleeDanger = strandedMelee && s.target !== null && steps(at, s.target.grid) <= 1;
   const contact = incomingDamage(s.view, at, 2, terrain, { ...combatContext(s).facts, creaturesOnly: true });
+  const meleeFight = s.target === null || melee === void 0 ? null : forecastFight(frame, s.target, melee);
+  const losingFight = meleeFight !== null && (!meleeFight.viable || meleeFight.loss.upper > player.hp * descentPolicy(persona).risk);
   const costlyContact = s.threats.length > 0 && !(s.threats.every((monster) => monster.raceFlags.includes("MULTIPLY")) && !s.swarming) && (contact.damage > player.hp * descentPolicy(persona).risk || contact.status > 0) && (s.target === null || melee === void 0 || !forecastFight(frame, s.target, melee).viable);
   if (s.breederExit === true || player.level <= 5 && s.swarming) {
     const door = closeDoorStep(s, terrain);
@@ -10279,7 +10299,7 @@ function offersFor(s, cfg, terrain, persona = null, visited = /* @__PURE__ */ ne
   if (player.depth > 0 && !recallActive && s.target === null && s.awake.length === 0 && s.unseenDamage === 0 && !reachableFrontier(view, terrain) && missingPreparation(view, player.depth + 1, persona, s.depthMinutes, s.earlyStair, stairsUnderfoot(s, terrain)).length > 0 && reachableAnyStairs(view, terrain) && !out.some((offer) => offer.goal === "leave_level")) {
     add3("leave_level", "Take a checked up staircase to refresh the level and find more creatures for experience.", exposure(s) + 0.02);
   }
-  if (nearDeath || s.unseenDamage > 0 || meleeDanger || costlyContact || fastUnique !== void 0 || s.awake.length > 0 && (widen || weakCaster || s.worst >= 1 || s.hpShare < escapeShare(persona, player.level) || incoming.damage >= player.hp * (1 - escapeShare(persona, player.level)) || player.status.afraid > 0)) {
+  if (nearDeath || s.unseenDamage > 0 || meleeDanger || losingFight && incoming.damage > 0 || costlyContact || fastUnique !== void 0 || s.awake.length > 0 && (widen || weakCaster || s.worst >= 1 || s.hpShare < escapeShare(persona, player.level) || incoming.damage >= player.hp * (1 - escapeShare(persona, player.level)) || player.status.afraid > 0)) {
     const scroll = s.pack.phase[0];
     if (scroll !== void 0) {
       add3("phase", `Read ${scroll.name}: a short random teleport that breaks contact for a moment.`, Math.max(0.1, exposure(s) * 0.4), false, player.hp, true);
@@ -10663,6 +10683,7 @@ function createCharacterPlanner(options) {
   let lastAwake = /* @__PURE__ */ new Set();
   const grudgeNoticed = /* @__PURE__ */ new Set();
   const visitedShops = /* @__PURE__ */ new Set();
+  let shopping = null;
   const triedStudies = /* @__PURE__ */ new Set();
   const refusedWear = /* @__PURE__ */ new Set();
   const refusedFloor = /* @__PURE__ */ new Set();
@@ -11325,7 +11346,7 @@ function createCharacterPlanner(options) {
         return watched(recallPlan(item), view);
       }
       case "shop":
-        return watched(townTripPlan(terrain, personaOf(), visitedShops, log, options.strategy?.().aims ?? [], flourishesNow, options.strategy, options.purchaseOrder, options.strategy?.().homeStock, options.strategy?.().saveHomeStock), view);
+        return watched(shopping ??= townTripPlan(terrain, personaOf(), visitedShops, log, options.strategy?.().aims ?? [], flourishesNow, options.strategy, options.purchaseOrder, options.strategy?.().homeStock, options.strategy?.().saveHomeStock), view);
       case "fight":
         return missionPlan("fight", autofight(action?.target ?? situationNow(view).target?.id), view, fightCfg);
       case "shoot": {
@@ -11781,6 +11802,14 @@ function createCharacterPlanner(options) {
       const escape = offers.filter((offer) => ["leave_level", "retreat", "phase", "teleport", "teleport_level", "cast_escape"].includes(offer.goal) && (offer.survival ?? 0) > 0).sort((a, b) => compareForecasts(a, b) || a.risk - b.risk || (a.cost ?? 0) - (b.cost ?? 0))[0];
       if (escape !== void 0) return { goal: escape.goal, why: "leave the fast creature before it closes in" };
     }
+    const attacks = offers.filter((offer) => classOf2(offer.goal) === "attack");
+    const lossBudget = s.view.player().hp * descentPolicy(persona).risk;
+    const affordableFight = attacks.some((offer) => offer.forecast?.viable === true && offer.forecast.scenarioLoss <= lossBudget);
+    const townFight = s.target !== null && townErrand(persona, s.view.player().depth, s.view.player().level) && !harmlessKind(s.target, s.view);
+    if (attacks.length > 0 && (damageFor(s).damage > 0 || townFight) && (!affordableFight || townFight)) {
+      const escape = offers.filter((offer) => classOf2(offer.goal) === "escape" && (offer.survival ?? 0) > 0 && (townFight || attacks.every((attack) => (offer.forecast?.scenarioLoss ?? Infinity) <= (attack.forecast?.scenarioLoss ?? 0)))).sort((a, b) => compareForecasts(a, b) || a.risk - b.risk || (a.cost ?? 0) - (b.cost ?? 0))[0];
+      if (escape !== void 0) return { goal: escape.goal, why: "leave a fight outside the persona's loss budget" };
+    }
     if (s.breederExit === true && journey.searching(s.view) && s.hpShare >= escapeShare(persona, s.view.player().level)) {
       if (s.target !== null && steps(s.view.player().grid, s.target.grid) <= 1 && s.target.raceFlags.includes("MULTIPLY") && offers.some((offer) => offer.goal === "fight" && (offer.survival ?? 0) > 0)) return { goal: "fight", why: "clear the breeder blocking the stair search" };
       const escape = offers.find((offer) => ["phase", "teleport", "cast_escape"].includes(offer.goal) && (offer.survival ?? 0) > 0);
@@ -11799,7 +11828,7 @@ function createCharacterPlanner(options) {
     }
     const rest = offers.find((offer) => offer.goal === "rest");
     if (rest !== void 0 && s.view.player().hp < s.view.player().maxHp) return { goal: "rest", why: "safe recovery before travel" };
-    const cheap = offers.filter((offer) => classOf2(offer.goal) === "attack" && offer.forecast?.viable === true && offer.forecast.actions <= 4 && offer.forecast.scenarioLoss <= s.view.player().hp * 0.25).sort((a, b) => compareForecasts(a, b) || (a.cost ?? 0) - (b.cost ?? 0))[0];
+    const cheap = offers.filter((offer) => classOf2(offer.goal) === "attack" && offer.forecast?.viable === true && offer.forecast.actions <= 4 && offer.forecast.scenarioLoss <= s.view.player().hp * descentPolicy(persona).risk).sort((a, b) => compareForecasts(a, b) || (a.cost ?? 0) - (b.cost ?? 0))[0];
     if (cheap !== void 0 && !s.swarming && !earlyFlight && s.unseenDamage === 0 && s.view.player().status.confused === 0 && s.view.player().status.blind === 0 && s.view.player().status.poisoned === 0 && s.view.player().status.cut === 0) {
       return { goal: cheap.goal, why: safeHunt(s, persona, terrain) ? "safe experience in sight" : "take the cheap survivable fight" };
     }
@@ -11956,7 +11985,10 @@ function createCharacterPlanner(options) {
       view = { ...source, player: () => player, inventory: () => inventory, equipment: () => equipment, monsters: () => monsters };
       shareSnapshot(source, view);
       observeLevel(view);
-      if (player.depth > 0) visitedShops.clear();
+      if (player.depth > 0) {
+        visitedShops.clear();
+        shopping = null;
+      }
       if (player.dead || player.winner) return { handBack: player.dead ? "The character has died." : "The character has won." };
       if (journey.refreshReturn(view)) {
         const why = "finish the depth-preserving refresh on the connected down staircase";
@@ -20462,7 +20494,19 @@ function attachSquire(ctx, rt, terrain) {
 // src/ui/order-command.ts
 var ORDER_COMMAND = "squire:order";
 var ORDER_VERB = "give an order";
-var ORDER_KEYS = ["O", "N"];
+var ORDER_KEYS = [
+  "O",
+  "N",
+  "F2",
+  "F3",
+  "F4",
+  "F6",
+  "F7",
+  "F8",
+  "F9",
+  "F10",
+  ...Array.from({ length: 94 }, (_, index) => String.fromCharCode(33 + index)).filter((key2) => !["O", "N", ...ERRAND_KEYS].includes(key2))
+];
 var ORDER_PANEL_LABEL = "Give Squire an order";
 async function registerOrderCommand(ctx, rt) {
   const { commands, panels } = ctx;

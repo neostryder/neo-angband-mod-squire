@@ -5,6 +5,7 @@
  */
 
 import type { Runtime } from "../runtime.js";
+import { ERRAND_KEYS } from "../errands/keys.js";
 import type { Api2DomPanel, Api2DomUi, Api2Manage, Api2Ui } from "@rpgm-tools/neo-angband-mod-sdk";
 import { h, STYLE } from "./dom.js";
 import { mountOrders } from "./orders.js";
@@ -12,7 +13,11 @@ import { mountOrders } from "./orders.js";
 export const ORDER_COMMAND = "squire:order";
 export const ORDER_VERB = "give an order";
 /** Single keys tried in turn; the keymap only hands out a key nobody holds. */
-export const ORDER_KEYS: readonly string[] = ["O", "N"];
+export const ORDER_KEYS: readonly string[] = [
+  "O", "N", "F2", "F3", "F4", "F6", "F7", "F8", "F9", "F10",
+  ...Array.from({ length: 94 }, (_, index) => String.fromCharCode(33 + index))
+    .filter((key) => !["O", "N", ...ERRAND_KEYS].includes(key)),
+];
 export const ORDER_PANEL_LABEL = "Give Squire an order";
 
 /** The parts of the mod object this command reads. */
