@@ -1612,11 +1612,11 @@ describe("spellcasters use study and mana", () => {
     expect(full?.risk).toBe(warrior?.risk);
   });
 
-  it("offers a mana-stuck caster an escape the warrior does not need", () => {
+  it("offers both classes an escape when the breeder fight loses", () => {
     const mage = suppliedWorld({ map: LAIR, player: { cls: "Mage", level: 5, sp: 0, maxSp: 5 }, spells: KNOWN, monsters: WORMS, monsterRecall: () => ACID });
     expect(offered(planner(mage).p.ask(mage.view))).toContain("phase");
     const warrior = suppliedWorld({ map: LAIR, player: { cls: "Warrior", level: 5, sp: 0, maxSp: 0 }, spells: [], monsters: WORMS, monsterRecall: () => ACID });
-    expect(offered(planner(warrior).p.ask(warrior.view))).not.toContain("phase");
+    expect(offered(planner(warrior).p.ask(warrior.view))).toContain("phase");
   });
 
   it("does not treat a caster that can afford its attack spell as stranded", () => {
@@ -2958,12 +2958,12 @@ describe("early experience and recovery", () => {
     expect(offered(planner(w).p.ask(w.view))).not.toContain("wait");
   });
 
-  const sleeper = { id: 1, grid: { x: 5, y: 1 }, race: "giant white centipede", level: 1, hp: 2, maxHp: 2, asleep: true };
+  const sleeper = { id: 1, grid: { x: 5, y: 1 }, race: "giant white centipede", level: 1, hp: 2, maxHp: 2, asleep: true, knownCombat: { blows: [], averageHp: 2, health: "unhurt" as const, status: [], spellFrequency: null, innateFrequency: null } };
   const weakMage = { cls: "Mage", depth: 1, level: 1, maxLevel: 1, hp: 12, maxHp: 12 };
   const lore = () => "It can bite to hurt (1d1).";
 
   it("keeps pursuing an awake weak target across decisions on an explored-out DL1", () => {
-    const w = suppliedWorld({ map: ["###########", "#<@......>#", "###########"], player: { cls: "Rogue", depth: 1, level: 1, maxLevel: 1, hp: 15, maxHp: 15 }, monsters: [{ ...sleeper, grid: { x: 8, y: 1 }, asleep: false }], monsterRecall: lore });
+    const w = suppliedWorld({ map: ["###########", "#<@......>#", "###########"], player: { cls: "Rogue", depth: 1, level: 1, maxLevel: 1, hp: 15, maxHp: 15, blows: 100 }, worn: ["a Dagger (1d4) (+0,+0)"], monsters: [{ ...sleeper, grid: { x: 8, y: 1 }, asleep: false }], monsterRecall: lore });
     const p = planner(w, true).p;
     for (let x = 2; x <= 7; x += 1) {
       const q = reflexed(p.ask(w.view));
@@ -4440,12 +4440,12 @@ describe("lab stall regressions", () => {
     expect(w.at().x + direction.dx).toBeLessThan(w.at().x);
   });
 
-  it("clears an adjacent breeder during a healthy stair search", () => {
+  it("escapes an adjacent breeder when the clearing forecast loses", () => {
     const w = suppliedWorld({ map: ["#########", "#.......#", "#,.....,#", "#.......#", "#########"], player: { cls: "Warrior", depth: 1, level: 4, hp: 45, maxHp: 45 }, monsters: [{ ...worms[0]!, grid: { x: 3, y: 2 } }, ...worms.slice(1)], monsterRecall: () => "It can crawl to hurt (1d1)." });
     w.moveTo({ x: 2, y: 2 });
     const q = reflexed(planner(w, true).p.ask(w.view));
-    expect(q.answers["goal"]).toMatchObject({ choice: "fight" });
-    expect(q.plan.step(w.view, w.act)).toMatchObject({ code: "melee", dir: 6 });
+    expect(q.answers["goal"]).toMatchObject({ choice: "phase" });
+    expect(q.plan.step(w.view, w.act)).toMatchObject({ code: "read" });
   });
 
   it("does not suppress a breeder exit as a quiet stair refresh", () => {
@@ -4569,6 +4569,41 @@ describe("lab route and poison interruptions", () => {
 });
 
 describe("early lab survival", () => {
+  it("lets persona appetite distinguish a survivable duel from an exchange to leave", () => {
+    const decisions = [archetype("coward"), archetype("diver")].map((persona) => {
+      const w = suppliedWorld({ map: ["#########", "#.......#", "#..@....#", "#.......#", "#########"],
+        player: { depth: 1, level: 5, maxLevel: 5, hp: 40, maxHp: 40, blows: 100, toDam: 2 },
+        worn: ["a Dagger (1d4) (+0,+0)"],
+        monsters: [{ grid: { x: 4, y: 2 }, race: "kobold", level: 1,
+          knownCombat: { blows: [], averageHp: 4, health: "unhurt", status: [], spellFrequency: null, innateFrequency: null } }],
+        monsterRecall: () => "It can hit to hurt (1d4)." });
+      const p = createGoalPlanner({ cfg: defaultCfg(), terrain: w.terrain, persona, log: () => {}, chaos: false });
+      const q = reflexed(p.rules!(w.view, "duel"));
+      return q.answers["goal"]?.type === "choice" ? q.answers["goal"].choice : null;
+    });
+    expect(decisions[0]).not.toBe("fight");
+    expect(decisions[1]).toBe("fight");
+  });
+
+  it.each(["mean-looking mercenary", "battle-scarred veteran"])("walks away from an adjacent %s with unknown blows on a young town errand", (race) => {
+    const w = suppliedWorld({ map: ["#########", "#.......#", "#..@....#", "#.......#", "#########"],
+      player: { depth: 0, cls: "Mage", level: 1, maxLevel: 1, hp: 12, maxHp: 12 },
+      monsters: [{ grid: { x: 4, y: 2 }, race, glyph: "p", level: 0, hp: 40, maxHp: 40 }] });
+    const q = reflexed(planner(w, true).p.ask(w.view));
+    expect(["retreat", "phase", "teleport"]).toContain(q.answers["goal"]?.type === "choice" ? q.answers["goal"].choice : null);
+  });
+
+  it.each(["Grip", "Fang"])("retains an escape from %s and its pack instead of an uncertain losing melee", (race) => {
+    const w = suppliedWorld({ map: ["#########", "#.......#", "#..@....#", "#.......#", "#########"],
+      player: { depth: 1, cls: "Warrior", level: 1, maxLevel: 1, hp: 12, maxHp: 12 },
+      monsters: [{ grid: { x: 4, y: 2 }, race, level: 2, hp: 30, maxHp: 30, speed: 120, raceFlags: ["UNIQUE"] },
+        { grid: { x: 4, y: 3 }, race: "wild dog", level: 2, hp: 20, maxHp: 20 }],
+      monsterRecall: () => "It can bite to hurt (1d4)." });
+    const q = reflexed(planner(w, true).p.ask(w.view));
+    expect(["retreat", "phase", "teleport"]).toContain(q.answers["goal"]?.type === "choice" ? q.answers["goal"].choice : null);
+  });
+
+
   it.each([
     ["metallic red centipede", 1, 2, 13], ["soldier", 4, 11, 32], ["kobold", 3, 4, 21],
     ["Fang, Farmer Maggot's Dog", 1, 3, 12], ["Grip, Farmer Maggot's Dog", 3, 7, 22],
@@ -4641,20 +4676,21 @@ describe("immediate shallow dives", () => {
     expect(q.plan.step(w.view, w.act)).toEqual({ code: "descend" });
   });
 
-  it("takes a seen staircase after game-turn restlessness without repeated widening", () => {
-    const w = world({ map: ["########", "#<@..>,#", "########"], player: { cls: "Mage", depth: 0, level: 1, maxLevel: 1, hp: 12, maxHp: 12, gold: 0 }, worn: ["a Wooden Torch (5000 turns)"], pack: ["5 Rations of Food", "2 Wooden Torches (5000 turns)"] });
+  it("requires a usable attack after game-turn restlessness before taking a seen staircase", () => {
+    const w = world({ map: ["########", "#<@..>,#", "########"], player: { cls: "Mage", depth: 1, level: 1, maxLevel: 1, hp: 12, maxHp: 12, gold: 0 }, worn: ["a Wooden Torch (5000 turns)"], pack: ["5 Rations of Food", "2 Wooden Torches (5000 turns)"] });
     const logs: string[] = [];
     const p = createGoalPlanner({ cfg: defaultCfg(), terrain: w.terrain, log: (line) => logs.push(line), reflex: true });
-    reflexed(p.ask(w.view)).plan.step(w.view, w.act);
-    w.setPlayer({ depth: 1 });
     w.setPack(["2 Potions of Cure Light Wounds", "2 Scrolls of Phase Door", "5 Rations of Food", "2 Wooden Torches (5000 turns)"]);
     p.ask(w.view);
     w.advance(2000);
     for (let i = 0; i < 5; i += 1) {
       const next = p.ask(w.view);
-      expect(offered(next)).toEqual(["descend"]);
+      expect(offered(next)).toEqual(["explore"]);
       w.advance(10);
     }
+    w.setPack(["5 Flasks of Oil", "2 Potions of Cure Light Wounds", "2 Scrolls of Phase Door", "5 Rations of Food", "2 Wooden Torches (5000 turns)"]);
+    w.setPlayer({ level: 3, maxLevel: 3, hp: 20, maxHp: 20 });
+    expect(offered(p.ask(w.view))).toEqual(["descend"]);
     expect(logs.filter((line) => line.includes("nothing to offer"))).toHaveLength(0);
     expect(logs.filter((line) => line.includes("widens its choices"))).toHaveLength(0);
   });

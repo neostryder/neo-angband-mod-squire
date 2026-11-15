@@ -25,9 +25,9 @@ describe("round 13 town and descent progress", () => {
     expect(journey.blocked(w.view) ?? "").not.toContain("no checked return");
   });
 
-  it.each(["healing", "escape", "food", "light", "level", "hp", "ranged"])("eventually takes an available down stair with unattainable %s", (gap) => {
+  it.each(["healing", "escape", "food", "light", "level", "hp", "ranged"])("retains an unattainable %s survival gap after the schedule expires", (gap) => {
     let time = 0;
-    const w = world({ map: ["######", "#.@>.#", "######"], player: { cls: gap === "ranged" ? "Mage" : "Warrior", depth: 1, level: 4, maxLevel: 4, hp: 31, maxHp: 31, gold: 0 },
+    const w = world({ map: ["######", "#.@>.#", "######"], player: { cls: gap === "ranged" ? "Mage" : "Warrior", depth: 3, level: 4, maxLevel: 4, hp: 40, maxHp: 40, gold: 0 },
       pack: ["3 Rations of Food", "a Potion of Cure Light Wounds", "a Scroll of Phase Door", ...(gap === "ranged" ? [] : ["5 Flasks of Oil"])].filter((name) =>
         !(gap === "food" && name.includes("Food") || gap === "healing" && name.includes("Potion") || gap === "escape" && name.includes("Scroll"))), worn: gap === "light" ? [] : ["a Wooden Torch (5000 turns)"] });
     if (gap === "level") w.setPlayer({ level: 1, maxLevel: 1 });
@@ -36,20 +36,15 @@ describe("round 13 town and descent progress", () => {
     journey.dive(w.view);
     time = 10 * 60000;
     w.advance(10);
-    expect(journey.dive(w.view).take).toBe(true);
+    expect(journey.dive(w.view).take).toBe(false);
     w.moveTo({ x: 3, y: 1 });
-    expect(journey.guarded("descend", { label: "down", step: (_view, act) => act.descend() }).step(w.view, w.act)?.code).toBe("descend");
+    expect(journey.guarded("descend", { label: "down", step: (_view, act) => act.descend() }).step(w.view, w.act)).toBeNull();
   });
 
-  it("softens unavailable supplies sooner for bold and careless characters", () => {
-    const careless = defaultPersona();
-    careless.sliders.impulsiveness = 100;
-    careless.sliders.selfpreservation = 0;
-    careless.sliders.patience = 0;
-    careless.quirks.forgetful = { on: true, strength: 100 };
-    const times = [archetype("coward"), defaultPersona(), archetype("diver"), careless].map((persona) => {
+  it("softens surplus reserves sooner for bold characters with evidence of readiness", () => {
+    const times = [archetype("coward"), defaultPersona(), archetype("diver")].map((persona) => {
       let time = 0;
-      const w = world({ map: ["######", "#.@>.#", "######"], player: { depth: 1, level: 4, maxLevel: 4, hp: 31, maxHp: 31, gold: 0 }, pack: ["3 Rations of Food"], worn: ["a Wooden Torch (5000 turns)"] });
+      const w = world({ map: ["######", "#.@>.#", "######"], player: { depth: 1, level: 10, maxLevel: 10, hp: 100, maxHp: 100, gold: 0 }, pack: ["4 Rations of Food", "5 Flasks of Oil", "a Potion of Cure Light Wounds", "a Scroll of Phase Door"], worn: ["a Wooden Torch (5000 turns)"] });
       const journey = createJourney(w.terrain, undefined, undefined, () => time);
       journey.dive(w.view, persona);
       for (; time <= 20 * 60000; time += 15000) if (journey.dive(w.view, persona).take) return time;
@@ -57,8 +52,7 @@ describe("round 13 town and descent progress", () => {
     });
     expect(times.every(Number.isFinite)).toBe(true);
     expect(times[0]).toBeGreaterThan(times[1]!);
-    expect(times[1]).toBeGreaterThan(times[2]!);
-    expect(times[2]).toBeGreaterThanOrEqual(times[3]!);
+    expect(times[1]).toBeGreaterThanOrEqual(times[2]!);
   });
 
   it.each(["empty", "wait", "fetch"])("lifts a preference that leaves no travel offer from %s", (goal) => {
@@ -69,12 +63,13 @@ describe("round 13 town and descent progress", () => {
     expect(journey.guarded("explore", { label: "search", step: (view, act) => journey.explore({ view, act } as Parameters<typeof journey.explore>[0]) }).step(w.view, w.act)?.code).toBe("walk");
   });
 
-  it("reaches DL10 by minute 30 in a synthetic sequence with no obtainable reserves", () => {
+  it("reaches DL10 by minute 30 in a synthetic sequence with earned capacity and usable reserves", () => {
     let time = 0;
     const w = world({ map: ["######", "#.@>.#", "######"], player: { depth: 1, maxDepth: 1, level: 4, maxLevel: 4, hp: 31, maxHp: 31, gold: 0 }, pack: ["3 Rations of Food"], worn: ["a Wooden Torch (5000 turns)"] });
     const journey = createJourney(w.terrain, undefined, undefined, () => time);
     for (let depth = 1; depth < 10; depth++) {
-      w.setPlayer({ depth, maxDepth: depth });
+      w.setPlayer({ depth, maxDepth: depth, level: depth + 2, maxLevel: depth + 2, hp: 30 + depth * 6, maxHp: 30 + depth * 6 });
+      w.setPack(["3 Rations of Food", "5 Flasks of Oil", "a Potion of Cure Light Wounds", "a Scroll of Phase Door"]);
       w.moveTo({ x: 2, y: 1 });
       let dive = journey.dive(w.view);
       while (!dive.take && time < 30 * 60000) {
@@ -775,7 +770,7 @@ describe("journey descent clock", () => {
     expect(goals(w, journey, false, offers("descend", "explore", "leave_level"))).toEqual(["descend"]);
   });
 
-  it("prefers an affordable town reserve until the schedule exceeds persona slack", () => {
+  it("retains an affordable town reserve after the schedule exceeds persona slack", () => {
     let time = 0;
     const w = world({ map: ROOM, player: { cls: "Warrior", depth: 1, maxDepth: 1, level: 5, maxLevel: 5, hp: 38, maxHp: 38, gold: 500 }, pack: ["4 Rations of Food", "2 Wooden Torches (5000 turns)"], worn: ["a Wooden Torch (5000 turns)"] });
     const journey = createJourney(w.terrain, undefined, undefined, () => time);
@@ -784,7 +779,7 @@ describe("journey descent clock", () => {
     w.advance(10);
     expect(journey.dive(w.view).allowed).toBe(false);
     time = 7 * 60000;
-    expect(journey.dive(w.view).take).toBe(true);
+    expect(journey.dive(w.view).take).toBe(false);
     w.setPack(["a Potion of Cure Light Wounds", "a Scroll of Phase Door", "4 Rations of Food", "2 Wooden Torches (5000 turns)"]);
     expect(journey.dive(w.view).take).toBe(true);
     w.moveTo({ x: 6, y: 1 });

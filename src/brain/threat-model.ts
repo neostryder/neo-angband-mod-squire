@@ -11,7 +11,7 @@ import type { Persona } from "../persona/persona.js";
 /** Missing lore warrants a population prior, not the strongest unseen attack. */
 function meleePrior(monster: MonsterView): number {
   if (monster.raceFlags.includes("UNIQUE")) return roundEstimate(monster.level);
-  if (monster.level === 0) return ["f", "r", "R", "c", "S", "C"].includes(monster.glyph ?? "") ? 1 : 2;
+  if (monster.level === 0) return monster.glyph === "p" ? TOWN_ROUND : ["f", "r", "R", "c", "S", "C"].includes(monster.glyph ?? "") ? 1 : 2;
   if (monster.level <= 2 && (monster.raceFlags.includes("ANIMAL") || ["f", "r", "R", "c", "S", "C"].includes(monster.glyph ?? ""))) return 1 + monster.level;
   if (monster.level <= 2) return 2 + 2 * monster.level;
   return roundEstimate(monster.level);
@@ -73,7 +73,7 @@ export function roundEstimate(level: number): number {
  * most townspeople beg, touch or steal, so the dungeon's level 0 figure made a
  * beggar look dangerous to a hurt priest.
  */
-export const TOWN_ROUND = 6;
+export const TOWN_ROUND = 10;
 
 /** A level 0 creature met in town, which cannot follow the character far and cannot hit hard. */
 export function townsperson(monster: Creature, depth: number): boolean {

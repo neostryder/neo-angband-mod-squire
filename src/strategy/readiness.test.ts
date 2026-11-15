@@ -26,14 +26,24 @@ describe("round 13 preparation evidence", () => {
     expect(tripLight(innate.view, archetype("coward"))).toBe(true);
   });
 
-  it("softens a reachable supply more slowly and lets schedule slack override either source", () => {
-    const w = world({ map: ROOM, player: { depth: 1, level: 4, maxLevel: 4, hp: 31, maxHp: 31, gold: 0 }, worn: ["a Wooden Torch (5000 turns)"] });
-    const assess = (satisfiable: boolean, overdue = false) => assessDescent(w.view, 2, defaultPersona(), { minutes: 2.1, turns: 0, overdue, sources: { healing: { satisfiable, why: satisfiable ? "a checked floor potion" : "no town, gold or floor potion" } } });
-    expect(assess(false).soft.some((gap) => gap.kind === "healing")).toBe(false);
-    expect(assess(true).soft.some((gap) => gap.kind === "healing")).toBe(true);
-    expect(assess(true, true).soft.some((gap) => gap.kind === "healing")).toBe(false);
-    w.setPlayer({ status: { confused: 5 } });
-    expect(assess(false, true).hard.map((gap) => gap.reason)).toContain("clear status before a planned descent");
+  it.each([archetype("coward"), defaultPersona(), archetype("diver"), archetype("berserker")])("retains survival preparation after any deadline for $name", (persona) => {
+    const w = world({ map: ROOM, player: { depth: 1, level: 1, maxLevel: 1, hp: 12, maxHp: 12 },
+      pack: ["2 Rations of Food"], worn: ["a Wooden Torch (5000 turns)"] });
+    const result = assessDescent(w.view, 2, persona, { minutes: 60, turns: 36000, overdue: true, sources: {} });
+    expect([...result.hard, ...result.soft].map((gap) => gap.kind)).toEqual(expect.arrayContaining(["healing", "phase"]));
+    expect(result.override).toBe(false);
+    expect(result.requirements.filter((row) => row.name === "healing" || row.name === "escapes").every((row) => "effective" in row && typeof row.effective === "number" && row.effective >= 1)).toBe(true);
+  });
+
+  it("softens surplus reserves only after health, experience and usable supplies support the trip", () => {
+    const w = world({ map: ROOM, player: { depth: 1, level: 10, maxLevel: 10, hp: 100, maxHp: 100 }, worn: ["a Wooden Torch (5000 turns)"],
+      pack: ["4 Rations of Food", "5 Flasks of Oil", "a Potion of Cure Light Wounds", "a Scroll of Phase Door"] });
+    const assess = (persona = archetype("coward"), minutes = 0) => assessDescent(w.view, 2, persona, { minutes, turns: 0, overdue: false, sources: {} });
+    expect(assess().soft.map((gap) => gap.kind)).toContain("healing");
+    expect(assess(archetype("diver")).soft).toEqual([]);
+    expect(assess(archetype("coward"), 20).soft).toEqual([]);
+    w.setPlayer({ hp: 10 });
+    expect(assess(archetype("coward"), 20).soft.map((gap) => gap.kind)).toContain("healing");
   });
 });
 
@@ -447,7 +457,7 @@ describe("persona descent preparation", () => {
     expect(descentPolicy(bold).risk).toBeLessThan(descentPolicy(careless).risk);
     w.setPack(["5 Flasks of Oil", "2 Rations of Food", "a Wooden Torch (5000 turns)"]);
     expect(missingPreparation(w.view, 2, normal).length).toBeGreaterThan(0);
-    expect(missingPreparation(w.view, 2, careless)).toEqual([]);
+    expect(missingPreparation(w.view, 2, careless).map((gap) => gap.kind)).toEqual(["healing", "phase"]);
   });
 
   it.each(["poison", "cut", "blind", "confused", "afraid"])("keeps %s out of planned descent for every persona", (status) => {

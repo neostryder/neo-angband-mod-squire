@@ -14,6 +14,18 @@ it("charges retaliation after attacking a sleeper without declaring it an immedi
   expect(forecastFight(frame, target, attackOptions(w.view, target, "fight")[0]!).loss.upper).toBeGreaterThan(0);
 });
 
+it("charges destination retaliation when approaching a stationary melee target", () => {
+  const w = world({ map: ROOM, player: { hp: 12, maxHp: 12, level: 1 },
+    monsters: [{ grid: { x: 6, y: 2 }, hp: 30, maxHp: 30, raceFlags: ["NEVER_MOVE"] }],
+    monsterRecall: () => "It can hit to hurt (1d4)." });
+  const target = w.view.monsters()[0]!;
+  const frame = tacticalFrame(w.view, { terrain: w.terrain });
+  expect(frame.two.upper).toBe(0);
+  const fight = forecastFight(frame, target, attackOptions(w.view, target, "fight")[0]!);
+  expect(fight.loss.upper).toBeGreaterThan(0);
+  expect(fight.viable).toBe(false);
+});
+
 describe("target HP intervals", () => {
   it.each(["somewhat", "wounded", "badly", "almost"] as const)("keeps %s HP endpoints rather than a midpoint kill", (health) => {
     const w = world({ map: ROOM, pack: ["5 Flasks of Oil"], monsters: [{ grid: { x: 5, y: 2 }, hp: 1, maxHp: 100,

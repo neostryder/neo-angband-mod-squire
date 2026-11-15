@@ -1,5 +1,5 @@
 import type { AgentView, MonsterView } from "../host-adapter.js";
-import { key, steps, type Loc } from "../grid.js";
+import { key, neighbours, steps, type Loc } from "../grid.js";
 import { isWalkable, standingOnHarm } from "../map.js";
 import type { Terrain } from "../terrain.js";
 import { deviceFail, readPack } from "./pack.js";
@@ -222,9 +222,13 @@ export function forecastFight(frame: TacticalFrame, target: MonsterView, attack:
   const facts = { ...frame.context.facts, monsters: [...(frame.context.facts?.monsters ?? view.monsters().filter((m) => m.visible)).filter((m) => m.id !== target.id), { ...target, asleep: false }] };
   const one = target.asleep ? forecastExposure(view, view.player().grid, 1, frame.context.terrain, facts) : frame.one;
   const two = target.asleep || !frame.context.facts?.monsters?.some((m) => m.id === target.id) ? forecastExposure(view, view.player().grid, 2, frame.context.terrain, facts) : frame.two;
-  let loss = forecastExposure(view, view.player().grid, horizon, frame.context.terrain, facts);
+  /* Closing to melee exposes the destination even when the target never moves. */
+  const contact = approach === 0 ? view.player().grid : neighbours(target.grid)
+    .filter((grid) => frame.context.terrain === undefined || isWalkable(view, frame.context.terrain, grid))
+    .sort((a, b) => steps(view.player().grid, a) - steps(view.player().grid, b))[0] ?? view.player().grid;
+  let loss = forecastExposure(view, contact, horizon, frame.context.terrain, facts);
   const meanHorizon = Math.min(4, Math.max(energy, approach + mean * energy));
-  if (meanHorizon !== horizon) loss = { ...loss, mean: forecastExposure(view, view.player().grid, meanHorizon, frame.context.terrain, facts).mean };
+  if (meanHorizon !== horizon) loss = { ...loss, mean: forecastExposure(view, contact, meanHorizon, frame.context.terrain, facts).mean };
   /* A hit clears this whole HP scenario; uncertainty about the population maximum remains in the forecast. */
   if (attack.minimum !== null && attack.minimum >= hp.high && attack.failure < 1) {
     const rest = forecastExposure(view, view.player().grid, Math.max(energy, Math.min(4, actions)), frame.context.terrain,

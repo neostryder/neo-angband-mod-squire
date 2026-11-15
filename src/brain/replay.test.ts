@@ -383,7 +383,7 @@ describe("round 10 command liveness", () => {
     expect(brain.stoppedBecause()).toBeNull();
   });
 
-  it.each([3, 5])("keeps a group of %i mice executable and prices the swarm through the persona", (count) => {
+  it.each([3, 5])("keeps an escape from %i mice executable and prices the swarm through the persona", (count) => {
     const decisions: string[] = [];
     const pressures: boolean[] = [];
     for (const persona of [archetype("coward"), defaultPersona(), archetype("diver")]) {
@@ -402,10 +402,10 @@ describe("round 10 command liveness", () => {
     }
     if (count === 3) {
       expect(pressures).toEqual([true, false, false]);
-      expect(decisions).toEqual(["read", "melee", "melee"]);
+      expect(decisions).toEqual(["read", "walk", "walk"]);
     } else {
       expect(pressures).toEqual([true, true, false]);
-      expect(decisions).toEqual(["read", "walk", "melee"]);
+      expect(decisions).toEqual(["read", "walk", "walk"]);
     }
   });
 });

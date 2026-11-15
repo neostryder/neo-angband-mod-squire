@@ -1396,7 +1396,7 @@ export function createJourney(terrain: Terrain, unseenDanger?: (view: AgentView)
     return goals;
   }
 
-  function explore(ctx: Pick<SquireContext, "view" | "act">, wide = widened): AgentCommand | null {
+  function explore(ctx: Pick<SquireContext, "view" | "act"> & Partial<SquireContext>, wide = widened): AgentCommand | null {
     observe(ctx.view);
     if (breederLevel && checkedRoute(ctx.view, exitTargets(ctx.view)) !== null) {
       const command = recoveryStair(ctx.view, ctx.act, exitTargets(ctx.view));

@@ -141,12 +141,12 @@ export function descentPolicy(persona: Persona | null) {
     0.001 * ((s?.towntrips ?? 35) - 35) +
     0.25 * quirk("forgetful") + 0.15 * quirk("delusional") + 0.5 * quirk("deathwish") - 0.5 * quirk("cowardice")));
   return { appetite, scale: 1.5 - appetite, hpShare: 0.95 - 0.3 * appetite, recoveryShare: Math.min(1, 1.25 - 0.5 * appetite),
-    reserve: Math.round(2 * (1 - appetite)), food: Math.round(4 * (1 - appetite)),
+    reserve: Math.max(1, Math.round(2 * (1 - appetite))), food: Math.round(4 * (1 - appetite)),
     risk: 0.1 + 0.7 * appetite, trainMinutes: 4 * (1 - appetite) ** 2,
     reversals: Math.round(1 + 4 * appetite), refreshes: Math.round(1 + 4 * (1 - appetite)) };
 }
 
-/** The default kit supports DL2 at level 1 and about 10 HP; later depths ask for growing capacity. */
+/** The kit and persona set health and experience floors that pacing cannot erase. */
 function classFloor(cls: string, depth: number, persona: Persona | null): readonly [number, number] {
   const policy = descentPolicy(persona);
   const martial = ["Warrior", "Blackguard", "Paladin", "Ranger"].includes(cls);
@@ -197,10 +197,15 @@ export function assessDescent(view: AgentView, depth: number, persona: Persona |
     { name: "escapes", kind: "phase", value: canRead(view) || reliableEscapeSpell(view) ? stock.phase + stock.escapes : 0, threshold: policy.reserve },
     { name: "ranged", kind: "protection", value: checks.ranged || !["Mage", "Necromancer"].includes(player.cls) || player.maxLevel >= 8 * policy.scale || policy.appetite > 0.85 ? 1 : 0, threshold: 1 },
   ] as const;
+  const usableEscapes = canRead(view) || reliableEscapeSpell(view) ? stock.phase + stock.escapes : 0;
+  const readiness = checks.statusReady && player.maxHp >= checks.maxHpFloor && player.maxLevel >= checks.levelFloor &&
+    checks.ranged && checks.tripLight && !checks.hungry && stock.food >= policy.food && stock.cures >= 1 && usableEscapes >= 1;
   const requirements = rows.map((row) => {
     const source = context.sources[row.kind] ?? { satisfiable: false, why: "no checked source on this level" };
-    const relaxation = depth <= 10 ? context.overdue ? 1 : Math.min(1, restlessness * (source.satisfiable ? 0.35 : 1)) : 0;
-    const effective = row.threshold * (1 - relaxation);
+    const relaxation = depth <= 10 && readiness ? context.overdue ? 1 : Math.min(1, restlessness * (source.satisfiable ? 0.35 : 1)) : 0;
+    const floor = row.name === "level" ? checks.levelFloor : row.name === "maxHp" ? checks.maxHpFloor :
+      row.name === "healing" || row.name === "escapes" ? 1 : row.threshold;
+    const effective = Math.max(floor, row.threshold * (1 - relaxation));
     return { ...row, effective, levers, ...source, met: row.value >= row.threshold, accepted: row.value >= effective };
   });
   const remaining = depth <= 10 ? normal.filter((gap) => {
@@ -216,7 +221,7 @@ export function assessDescent(view: AgentView, depth: number, persona: Persona |
     { name: "statusClear", value: Number(statusClear), threshold: 1, levers: "immediate survival", satisfiable: true, why: "recovery or a usable cure must clear harmful status", met: statusClear, accepted: statusClear },
   ];
   return { hard, soft: remaining.filter((gap) => !hard.includes(gap)), requirements: [...requirements, ...immediate], restlessness,
-    override: depth <= 10 && context.overdue, relaxed: requirements.some((row) => !row.met && row.accepted) };
+    override: depth <= 10 && readiness && context.overdue, relaxed: requirements.some((row) => !row.met && row.accepted) };
 }
 
 export function earlyDescentReady(view: AgentView, reserves = 2, hpFraction = 1): boolean {
