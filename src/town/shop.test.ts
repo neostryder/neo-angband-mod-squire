@@ -18,6 +18,16 @@ function alchemy(stock: StoreItemView[]): StoreView {
 }
 
 describe("shop choices", () => {
+  it("counts quivered arrows before budgeting the remaining stack at the shown price", () => {
+    const w = world({ map: ["###", "#@#", "###"], player: { depth: 0, gold: 17 }, worn: ["a Short Bow"] });
+    Object.assign(w.view, { quiver: () => [{ ...itemNamed("39 Arrows (1d4) (+0,+0)", 200), number: 39 }] });
+    const needs = supplyNeeds(w.view, readPack(w.view), defaultPersona()).filter((need) => need.kind === "ammo");
+    const store = { ...alchemy([ware("40 Arrows (1d4) (+0,+0)", 0, 2, 40)]), featName: "General Store" };
+    expect(shoppingList(needs, store, 17, defaultPersona())).toEqual([
+      { index: 0, quantity: 1, kind: "ammo", name: "40 Arrows (1d4) (+0,+0)" },
+    ]);
+  });
+
   it("follows the real general and alchemy stock categories", () => {
     expect(storesFor("food")).toEqual(["General Store"]);
     expect(storesFor("healing")).toEqual(["Alchemy Shop"]);

@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { world, itemNamed, FEAT } from "../harness.js";
 import type { Api2InputState, ModApi2 } from "@rpgm-tools/neo-angband-mod-sdk";
 import type { AgentController } from "@rpgm-tools/neo-angband-core";
 import type { Bridge } from "./host.js";
@@ -33,7 +34,10 @@ function rig(accept: () => boolean = () => true): Rig {
 }
 
 function bridge(world: "view" | null): Bridge {
-  return { setInput: () => {}, readWorld: () => Promise.resolve(world === null ? null : ({} as never)) } as unknown as Bridge;
+  const view = { player: () => ({ grid: { x: 1, y: 1 }, gold: 100 }), cell: () => ({ feat: FEAT.GENERAL }), stores: () => [
+    { feat: FEAT.GENERAL, isHome: false, stock: [0, 1, 2].map((index) => ({ index, price: 1, number: 40 })) },
+  ] };
+  return { setInput: () => {}, readWorld: () => Promise.resolve(world === null ? null : view) } as unknown as Bridge;
 }
 
 const input = (over: Partial<Api2InputState> = {}): Api2InputState => ({ token: "t", phase: "play", prompt: null, driver: null, ...over }) as unknown as Api2InputState;
@@ -49,6 +53,43 @@ describe("promptAnswer", () => {
 });
 
 describe("the decision tick", () => {
+  it.each(["world", "submit", "prompt"])("hands back when the %s call never settles", async (call) => {
+    vi.useFakeTimers();
+    try {
+      const r = rig();
+      const b = bridge("view");
+      const stalled = () => new Promise<never>(() => {});
+      if (call === "world") Object.assign(b, { readWorld: stalled });
+      if (call === "submit") Object.assign(r.mod.act, { submit: stalled });
+      if (call === "prompt") Object.assign(r.mod.act, { answer: stalled });
+      const tick = createTick(b, () => ({ code: "hold" }) as never);
+      const done = tick(r.mod, input(call === "prompt" ? { prompt: { kind: "ack", promptId: 3, label: "-more-", tag: "more" } } : {}));
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(r.released).toHaveLength(1);
+      expect(r.logged.some((line) => line.includes("timed out"))).toBe(true);
+      await done;
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("reprices a pending purchase after opening and ends a refused purchase", async () => {
+    const r = rig();
+    const w = world({ map: ["#####", "#@G.#", "#####"], player: { depth: 0, gold: 21 }, stores: [
+      { feat: FEAT.GENERAL, featName: "General Store", isHome: false, owner: { name: "Bert", purse: 1000 }, stock: [
+        { ...itemNamed("40 Arrows (1d4) (+0,+0)", 0), index: 0, number: 40, price: 2 },
+      ] },
+    ] });
+    w.moveTo({ x: 2, y: 1 });
+    const b = { ...bridge("view"), readWorld: async () => w.view };
+    const tick = createTick(b, ((_view, act) => act.shopBuy(0, 40)) as AgentController);
+    await tick(r.mod, input());
+    w.setPlayer({ gold: 17 });
+    Object.assign(r.mod.act, { submit: (_token: unknown, intent: unknown) => { r.submitted.push(intent); return refused("unaffordable"); } });
+    await tick(r.mod, input({ phase: "store" }));
+    expect(r.submitted.at(-1)).toMatchObject({ command: { code: "shop-buy", args: { quantity: 8 } } });
+    await tick(r.mod, input({ phase: "store" }));
+    expect(r.submitted.at(-1)).toMatchObject({ command: { code: "shop-exit" } });
+  });
+
   it("answers an open prompt and decides nothing", async () => {
     const r = rig();
     const tick = createTick(bridge("view"), () => ({ code: "hold" }) as never);

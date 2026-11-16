@@ -18,6 +18,8 @@ import { createActFacade, intentOf } from "./act.js";
 /** Consecutive refusals after which the errand ends and the keyboard goes back. */
 export const REFUSALS_BEFORE_RELEASE = 25;
 
+const CALL_TIMEOUT_MS = 5000;
+
 /** The only command codes the game accepts while a store is open. */
 const STORE_CODES: ReadonlySet<string> = new Set(["shop-buy", "shop-sell", "shop-exit"]);
 
@@ -40,19 +42,29 @@ export function createTick(bridge: Bridge, decide: AgentController): Tick {
   let refusals = 0;
   let announced = false;
   let pendingTrade: AgentCommand | null = null;
-  return async (mod, input) => {
+  let refusedTrade = false;
+  const bounded = async <T,>(call: Promise<T>, label: string): Promise<T> => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([call, new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => reject(new Error(`Squire's ${label} timed out; the keyboard goes back.`)), CALL_TIMEOUT_MS);
+      })]);
+    } finally { clearTimeout(timer); }
+  };
+  const tick: Tick = async (mod, input) => {
     bridge.setInput(input);
     if (input.prompt !== null) {
       const answer = promptAnswer(input.prompt);
-      const result = await mod.act.answer(input.prompt.promptId, answer);
+      const result = await bounded(mod.act.answer(input.prompt.promptId, answer), "prompt answer");
       if (!result.ok) mod.meta.log(`Squire's answer to a ${input.prompt.kind} prompt was refused: ${result.message}`);
       return;
     }
     if (input.phase !== "play" && input.phase !== "store") return;
-    const view = await bridge.readWorld();
+    const view = await bounded(bridge.readWorld(), "world read");
     if (view === null) return;
     const facade = createActFacade();
-    const command = pendingTrade ?? decide(view, facade.act);
+    const command = refusedTrade && input.phase === "store" ? facade.act.shopExit() : pendingTrade ?? decide(view, facade.act);
+    refusedTrade = false;
     const targets = facade.take();
     if (command === null) return;
     if (!announced) {
@@ -61,11 +73,11 @@ export function createTick(bridge: Bridge, decide: AgentController): Tick {
     }
     let token = input.token;
     for (const target of targets) {
-      const result = await mod.act.submit(token, target);
+      const result = await bounded(mod.act.submit(token, target), "target submission");
       if (!result.ok) mod.meta.log(`Squire's target was refused: ${result.message}`);
     }
     if (targets.length > 0) {
-      const fresh = await mod.view.input();
+      const fresh = await bounded(mod.view.input(), "input read");
       if (fresh.ok) token = fresh.value.token;
     }
     /* A store is open and the decision is a walk or a rest, which the game refuses until the store is left. */
@@ -73,18 +85,44 @@ export function createTick(bridge: Bridge, decide: AgentController): Tick {
     /* Standing on a shop grid does not mean its store screen is open. */
     const opening = input.phase === "play" && (code === "shop-buy" || code === "shop-sell");
     pendingTrade = opening ? command : null;
-    const submitted = opening ? facade.act.hold() : input.phase === "store" && !STORE_CODES.has(code) ? facade.act.shopExit() : command;
-    const sent = await mod.act.submit(token, intentOf(submitted));
+    let submitted = opening ? facade.act.hold() : input.phase === "store" && !STORE_CODES.has(code) ? facade.act.shopExit() : command;
+    if (!opening && code === "shop-buy") {
+      const at = view.player().grid;
+      const store = view.stores().find((entry) => entry.feat === view.cell(at.x, at.y)?.feat);
+      const ware = store?.stock.find((entry) => entry.index === command.args?.["index"]);
+      const price = ware?.price;
+      const quantity = Math.min(Number(command.args?.["quantity"] ?? 1), ware?.number ?? 0,
+        store?.isHome === true ? Infinity : price !== undefined && price > 0 ? Math.floor(view.player().gold / price) : 0);
+      /* Opening the store can change the gold and stock behind a pending trade. */
+      if (quantity > 0) submitted = facade.act.shopBuy(Number(command.args?.["index"]), quantity);
+      else {
+        mod.meta.log("Squire ended the purchase because the shown price or stock no longer permits it.");
+        submitted = facade.act.shopExit();
+      }
+    }
+    const sent = await bounded(mod.act.submit(token, intentOf(submitted)), "command submission");
     bridge.host?.recordCommandResult?.(submitted.code, sent.ok, view.turn());
     if (sent.ok) {
       refusals = 0;
       return;
     }
     refusals += 1;
+    refusedTrade = submitted.code === "shop-buy" || submitted.code === "shop-sell";
     if (refusals === 1 || refusals % 10 === 0) mod.meta.log(`Squire's ${(command as { code: string }).code} was refused: ${sent.message}`);
     if (refusals >= REFUSALS_BEFORE_RELEASE) {
       refusals = 0;
-      await mod.act.controller.release("The game kept refusing Squire's commands.");
+      await bounded(mod.act.controller.release("The game kept refusing Squire's commands."), "keyboard release");
+    }
+  };
+  return async (mod, input) => {
+    try { await tick(mod, input); }
+    catch (error: unknown) {
+      pendingTrade = null;
+      refusedTrade = false;
+      const reason = error instanceof Error ? error.message : "Squire's input step failed; the keyboard goes back.";
+      mod.meta.log(reason);
+      try { await bounded(mod.act.controller.release(reason), "keyboard release"); }
+      catch { mod.meta.log("Squire could not confirm the keyboard release."); }
     }
   };
 }

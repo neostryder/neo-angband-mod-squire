@@ -70,7 +70,7 @@ function scale(base: number, slider: number, minimum: number): number {
 
 /** Targets change with level, equipped light and launcher, and persona habits. */
 export function supplyNeeds(view: AgentView, pack: Pack, persona: Persona | null, darkLesson = false): SupplyNeed[] {
-  const items = view.inventory();
+  const items = [...view.inventory(), ...(view.quiver?.() ?? [])];
   const worn = view.equipment().map((item) => item === null ? null : shownName(item));
   const lantern = worn.some((name) => name !== null && /\bLantern\b/i.test(name));
   const launcher = worn.find((name) => name !== null && /\b(Sling|Short Bow|Long Bow|Light Crossbow|Heavy Crossbow)\b/i.test(name)) ?? null;
