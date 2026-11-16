@@ -3951,7 +3951,7 @@ function scale(base, slider, minimum) {
   return Math.max(minimum, Math.round(base * (0.5 + slider / 100)));
 }
 function supplyNeeds(view, pack, persona, darkLesson = false) {
-  const items = view.inventory();
+  const items = [...view.inventory(), ...view.quiver?.() ?? []];
   const worn = view.equipment().map((item) => item === null ? null : shownName2(item));
   const lantern = worn.some((name) => name !== null && /\bLantern\b/i.test(name));
   const launcher = worn.find((name) => name !== null && /\b(Sling|Short Bow|Long Bow|Light Crossbow|Heavy Crossbow)\b/i.test(name)) ?? null;
@@ -7770,6 +7770,7 @@ function createJourney(terrain, unseenDanger, levelsPersist = () => false, now =
   const diagnostics = /* @__PURE__ */ new Map();
   let returnStock = null;
   let returnDepth = -1;
+  let returnCommitted = false;
   let chosenReturn = false;
   let previousHp = null;
   let unseenUntil = -1;
@@ -7790,6 +7791,7 @@ function createJourney(terrain, unseenDanger, levelsPersist = () => false, now =
   let leashGrowth = 0;
   let dangerousFeeling = false;
   let breederLevel = false;
+  const breederCounts = [];
   let breederDepth = -1;
   let breederLevelId;
   let breederTurn = -1;
@@ -8225,9 +8227,12 @@ function createJourney(terrain, unseenDanger, levelsPersist = () => false, now =
     if ((event === "descent-decision" || event === "town-decision") && Array.isArray(data.requirements)) {
       const rows = data.requirements;
       const sources = [...new Set(rows.map((row2) => row2.why))];
-      const { requirements: _requirements, persona: _persona, quirks: _quirks, ...decision2 } = data;
+      const { requirements: _requirements, persona: _persona, quirks: _quirks, blockers, ...decision2 } = data;
       data = {
-        unmet: rows.filter((row2) => !row2.accepted).map((row2) => ({ name: row2.name, value: row2.value, threshold: "effective" in row2 ? row2.effective : row2.threshold })),
+        unmet: [
+          ...rows.filter((row2) => !row2.accepted).map((row2) => ({ name: row2.name, value: row2.value, threshold: "effective" in row2 ? row2.effective : row2.threshold })),
+          ...Array.isArray(blockers) ? blockers.map((name) => ({ name, value: 0, threshold: 1 })) : []
+        ],
         ...decision2,
         appetite: descentPolicy(lastPersona).appetite,
         requirements: rows.map((row2) => ({
@@ -8295,6 +8300,19 @@ function createJourney(terrain, unseenDanger, levelsPersist = () => false, now =
     assessmentCache.set(view, { stamp: resultStamp, value });
     return value;
   }
+  function restockTrip(view, reason, routeLength) {
+    const policy = descentPolicy(lastPersona);
+    const stock = supplies(view);
+    const reserveTrip = ["healing", "Phase Door", "healing and Phase Door", "the earning trip's limit or return route"].includes(reason);
+    const replacements = (stock.cures < policy.reserve && departure.supplyAffordable(view, "healing") ? policy.reserve - stock.cures : 0) + (stock.phase + stock.escapes < policy.reserve && departure.supplyAffordable(view, "phase") ? policy.reserve - stock.phase - stock.escapes : 0);
+    const value = replacements * EARNING_TURNS * (0.25 + (lastPersona?.sliders.towntrips ?? 35) / 100) * policy.scale;
+    const cost = (2 * routeLength + 20 * playerSnapshot(view).depth) * turnsPerAction(playerSnapshot(view).speed);
+    const player = playerSnapshot(view);
+    const needsRecovery = player.hp < player.maxHp * policy.hpShare || [player.status.poisoned, player.status.cut, player.status.blind, player.status.confused, player.status.afraid, player.status.stun].some((status) => status > 0);
+    const recovered = { ...view, player: () => ({ ...player, hp: player.maxHp }) };
+    const worthwhile = !reserveTrip || chosenReturn || needsRecovery || replacements > 0 && (!earningCapacity(recovered, lastPersona) || value >= cost);
+    return { value, cost, worthwhile };
+  }
   function resolveTown(view) {
     townWish = returnReason;
     if (returnReason === null) return;
@@ -8302,20 +8320,13 @@ function createJourney(terrain, unseenDanger, levelsPersist = () => false, now =
     const route = checkedRoute(view, upStairs(view));
     const policy = descentPolicy(lastPersona);
     const stock = supplies(view);
-    const reserveTrip = ["healing", "Phase Door", "healing and Phase Door", "the earning trip's limit or return route"].includes(returnReason);
-    const replacements = (stock.cures < policy.reserve && departure.supplyAffordable(view, "healing") ? policy.reserve - stock.cures : 0) + (stock.phase + stock.escapes < policy.reserve && departure.supplyAffordable(view, "phase") ? policy.reserve - stock.phase - stock.escapes : 0);
-    const value = replacements * EARNING_TURNS * (0.25 + (lastPersona?.sliders.towntrips ?? 35) / 100) * policy.scale;
-    const cost = ((route === null ? 34 : 2 * route.length) + 20 * playerSnapshot(view).depth) * turnsPerAction(playerSnapshot(view).speed);
-    const player = playerSnapshot(view);
-    const needsRecovery = player.hp < player.maxHp * policy.hpShare || [player.status.poisoned, player.status.cut, player.status.blind, player.status.confused, player.status.afraid, player.status.stun].some((status) => status > 0);
-    const recovered = { ...view, player: () => ({ ...player, hp: player.maxHp }) };
-    const worthwhile = !reserveTrip || chosenReturn || needsRecovery || replacements > 0 && (!earningCapacity(recovered, lastPersona) || value >= cost);
+    const { value, cost, worthwhile } = restockTrip(view, returnReason, route?.length ?? 17);
     const actionable = worthwhile && (route !== null || canRead(view) && recallItem(view) !== null && safeDelay(view));
     const starving = hungry(view) && stock.food === 0;
-    const preferDive = !starving && (readiness.override || readiness.relaxed && readiness.hard.length === 0 && readiness.soft.length === 0 || descentPolicy(lastPersona).appetite > 0.85);
+    const preferDive = !returnCommitted && !starving && (returnMargin(view) === null && (readiness.override || readiness.relaxed && readiness.hard.length === 0 && readiness.soft.length === 0) || policy.appetite > 0.85);
     diagnostic("town-decision", view, {
       reason: returnReason,
-      decision: !actionable ? "rank town lower; search or descend" : preferDive ? "rank town lower; preparation softened" : "return to town",
+      decision: returnCommitted ? "continue the committed town return" : !actionable ? "rank town lower; search or descend" : preferDive ? "rank town lower; preparation softened" : "return to town",
       actionable,
       restockValue: value,
       restockCost: cost,
@@ -8324,11 +8335,12 @@ function createJourney(terrain, unseenDanger, levelsPersist = () => false, now =
       persona: lastPersona?.sliders ?? null,
       quirks: lastPersona?.quirks ?? null
     });
-    if (!actionable || preferDive) {
+    if ((!actionable || preferDive) && !returnCommitted) {
       returnReason = null;
       chosenReturn = false;
       departure.end();
     }
+    if (actionable && !preferDive) returnCommitted = true;
   }
   function breederExit(view, persona = lastPersona) {
     lastPersona = persona;
@@ -8337,12 +8349,22 @@ function createJourney(terrain, unseenDanger, levelsPersist = () => false, now =
     const levelId = view.knownLevel?.()?.levelId;
     if (breederDepth !== player.depth || breederLevelId !== levelId || view.turn() < breederTurn || arrival !== null && arrival !== breederArrival) {
       breederLevel = false;
+      breederCounts.length = 0;
       exitTarget = null;
     }
     breederDepth = player.depth;
     breederLevelId = levelId;
     breederTurn = view.turn();
     breederArrival = arrival;
+    const patience = (persona?.sliders.patience ?? 50) / 100;
+    const boldness = (persona?.sliders.boldness ?? 50) / 100;
+    const actionTurns = turnsPerAction(player.speed);
+    const window2 = actionTurns * (6 + 12 * patience);
+    while (breederCounts.length > 0 && view.turn() - breederCounts[0].turn > window2) breederCounts.shift();
+    const count2 = monsterSnapshot(view).filter((monster) => monster.visible && !monster.asleep && monster.raceFlags.includes("MULTIPLY")).length;
+    const growing = breederCounts.some((sample) => sample.count > 0 && count2 - sample.count >= Math.ceil(1 + 2 * boldness + patience) && view.turn() - sample.turn >= actionTurns * (1 + 4 * patience));
+    if (breederCounts.at(-1)?.turn !== view.turn()) breederCounts.push({ turn: view.turn(), count: count2 });
+    if (player.depth > 0 && growing) breederLevel = true;
     if (player.depth > 0 && breedersOverwhelm(view, terrain, lastPersona, observedDamage)) breederLevel = true;
     return breederLevel;
   }
@@ -8435,6 +8457,7 @@ function createJourney(terrain, unseenDanger, levelsPersist = () => false, now =
       explorationAt = null;
       if (turn < lastTurn) {
         returnReason = null;
+        returnCommitted = false;
         chosenReturn = false;
       }
       previousHp = null;
@@ -8467,15 +8490,18 @@ function createJourney(terrain, unseenDanger, levelsPersist = () => false, now =
     }
     if (player.depth === 0) {
       returnReason = null;
+      returnCommitted = false;
       chosenReturn = false;
     }
     const stock = returnReason === null ? null : supplies(view);
     const replenished = stock !== null && returnStock !== null && (returnReason === "food" && stock.food > returnStock.food || returnReason === "healing" && stock.cures > returnStock.cures || returnReason === "a poison cure" && stock.poison > returnStock.poison || returnReason === "Phase Door" && stock.phase > returnStock.phase || returnReason === "long escapes" && stock.escapes > returnStock.escapes || returnReason === "healing and Phase Door" && (stock.cures > returnStock.cures || stock.phase > returnStock.phase) || returnReason === "light and fuel" && (stock.fuel > returnStock.fuel || stock.workingLight && !returnStock.workingLight || stock.lastingLight && !returnStock.lastingLight));
-    if ((chosenReturn || replenished || returnReason === "healing and Phase Door" && player.depth === returnDepth) && returnMargin(view) === null) {
+    const originView = returnCommitted && returnDepth > 0 ? { ...view, player: () => ({ ...player, depth: returnDepth }) } : view;
+    if ((returnCommitted || chosenReturn || replenished || returnReason === "healing and Phase Door" && player.depth === returnDepth) && returnMargin(originView) === null) {
       returnReason = null;
+      returnCommitted = false;
       chosenReturn = false;
     }
-    if ((reserveExpired(view) && recoveryHealthy(view, true) || scheduledRecovery(view)) && ["healing", "Phase Door", "healing and Phase Door", "the earning trip's limit or return route"].includes(returnReason ?? "")) {
+    if (!returnCommitted && (reserveExpired(view) && recoveryHealthy(view, true) || scheduledRecovery(view)) && ["healing", "Phase Door", "healing and Phase Door", "the earning trip's limit or return route"].includes(returnReason ?? "")) {
       returnReason = null;
       chosenReturn = false;
       departure.end();
@@ -8498,7 +8524,7 @@ function createJourney(terrain, unseenDanger, levelsPersist = () => false, now =
       departure.end();
     }
     const supplyReturn = ["food", "healing", "Phase Door", "healing and Phase Door", "a poison cure"].includes(returnReason ?? returnMargin(view) ?? "");
-    if (player.depth > 0 && !prepared && !departure.active() && supplyReturn && !expired && !breederLevel && !chosenReturn && earningCapacity(view, lastPersona) && safeDelay(view) && !(unseenDanger?.(view) ?? view.turn() <= unseenUntil) && !(supplies(view).food < descentPolicy(lastPersona).food && departure.supplyAffordable(view, "food")) && !(returnMargin(view) === "a poison cure" && departure.supplyAffordable(view, "poison")) && !((supplies(view).cures < descentPolicy(lastPersona).reserve || supplies(view).phase + supplies(view).escapes < descentPolicy(lastPersona).reserve) && departure.reserveAffordable(view))) {
+    if (player.depth > 0 && !prepared && !departure.active() && supplyReturn && !expired && !breederLevel && !chosenReturn && !returnCommitted && earningCapacity(view, lastPersona) && safeDelay(view) && !(unseenDanger?.(view) ?? view.turn() <= unseenUntil) && !(supplies(view).food < descentPolicy(lastPersona).food && departure.supplyAffordable(view, "food")) && !(returnMargin(view) === "a poison cure" && departure.supplyAffordable(view, "poison")) && !((supplies(view).cures < descentPolicy(lastPersona).reserve || supplies(view).phase + supplies(view).escapes < descentPolicy(lastPersona).reserve) && departure.reserveAffordable(view))) {
       departure.begin(view, null, lastPersona);
       returnReason = null;
     }
@@ -8519,6 +8545,7 @@ function createJourney(terrain, unseenDanger, levelsPersist = () => false, now =
     expired = state.expired;
     anchor = state.anchor;
     if (returnReason === null) {
+      returnCommitted = false;
       returnStock = null;
       returnDepth = -1;
     } else if (returnStock === null) {
@@ -8558,7 +8585,23 @@ function createJourney(terrain, unseenDanger, levelsPersist = () => false, now =
     const expiredReserve = reserveExpired(view) && recoveryHealthy(view, true);
     const behind = scheduledRecovery(view);
     const policy = descentPolicy(persona);
-    const allowed = (player.depth > 0 || policy.appetite > 0.85 && town.ready) && !player.dead && !recalling && returnReason === null && !departure.active() && !breederLevel && stairAllowed(view, true) && gaps.hard.length === 0 && (player.depth >= 10 || gaps.soft.length === 0);
+    const destination = { ...view, player: () => ({ ...player, depth: player.depth + 1 }) };
+    const arrivalNeed = player.depth > 0 && player.depth < 10 && policy.appetite <= 0.85 ? returnMargin(destination) : null;
+    const arrivalKind = arrivalNeed === "a poison cure" ? "poison" : arrivalNeed === "Phase Door" ? "phase" : arrivalNeed === "light and fuel" ? "light" : arrivalNeed === "food" ? "food" : "healing";
+    const arrivalReturn = arrivalNeed !== null && departure.supplyAffordable(view, arrivalKind) && restockTrip(destination, arrivalNeed, 0).worthwhile;
+    const checks = {
+      townDeparture: player.depth > 0 || policy.appetite > 0.85 && town.ready,
+      alive: !player.dead,
+      recallFinished: !recalling,
+      townReturnFinished: returnReason === null,
+      earningTripFinished: !departure.active(),
+      destinationSupplies: !arrivalReturn,
+      breederDeparture: !breederLevel,
+      stairPermission: stairAllowed(view, true),
+      hardPreparation: gaps.hard.length === 0,
+      softPreparation: player.depth >= 10 || gaps.soft.length === 0
+    };
+    const allowed = Object.values(checks).every(Boolean);
     const route = allowed ? checkedRoute(view, knownDownStairs(view, terrain)) : null;
     const ready = route !== null && !standingOnHarm(view, terrain, player.grid) && !(unseenDanger?.(view) ?? view.turn() <= unseenUntil) && safeDelay(view) && player.hp >= player.maxHp * descentPolicy(lastPersona).hpShare && [player.status.poisoned, player.status.cut, player.status.blind, player.status.confused, player.status.afraid, player.status.stun].every((value) => value === 0);
     if (!ready) diveSince = null;
@@ -8567,17 +8610,26 @@ function createJourney(terrain, unseenDanger, levelsPersist = () => false, now =
     const due = ready && diveSince !== null && (now() - diveSince.time >= delay || view.turn() - diveSince.turn >= 100 * policy.scale);
     const take = ready && player.depth < 10 && (shallowDiveReady(view, player.depth + 1, persona) || expiredReserve && policy.appetite > 0.7 || immediateDive && gaps.soft.length === 0 || due && gaps.soft.length === 0);
     const readiness = assessment(view, persona);
+    const finalAllowed = allowed && (schedule(view).stage < 2 || ready);
+    const blockers = Object.entries(checks).filter(([name, passed]) => !passed && (!name.endsWith("Preparation") || !readiness.requirements.some((row2) => !row2.accepted))).map(([name]) => name);
+    if (allowed && !finalAllowed) {
+      if (route === null) blockers.push("checkedDownRoute");
+      if (standingOnHarm(view, terrain, player.grid)) blockers.push("safeGround");
+      if (unseenDanger?.(view) ?? view.turn() <= unseenUntil) blockers.push("unseenDangerClear");
+      if (!safeDelay(view)) blockers.push("safeDelay");
+    }
     diagnostic("descent-decision", view, {
-      decision: take ? "descend" : allowed ? "rank descent below preparation" : "explore, recover or return",
-      allowed,
+      decision: take ? "descend" : finalAllowed ? "rank descent below preparation" : "explore, recover or return",
+      allowed: finalAllowed,
       routeChecked: route !== null,
+      blockers,
       reason: readiness.override ? "schedule exceeded persona slack; preparation gates softened" : readiness.relaxed ? "restlessness softened preparation" : "persona preparation and immediate survival checks",
       restlessness: Number(readiness.restlessness.toFixed(1)),
       requirements: readiness.requirements,
       persona: persona?.sliders ?? null,
       quirks: persona?.quirks ?? null
     });
-    return { allowed: allowed && (schedule(view).stage < 2 || ready), take, route, due };
+    return { allowed: finalAllowed, take, route, due };
   }
   function gazeReach(view, grid) {
     return besideStationaryThreat(view, grid) || besideParalysingGazer(view, grid) || !playerSnapshot(view).objectFlags.includes("FREE_ACT") && [...gazers.values()].some((monster) => steps(grid, monster.grid) <= 1);
@@ -8840,7 +8892,7 @@ function createJourney(terrain, unseenDanger, levelsPersist = () => false, now =
       if (goal === "descend" && refreshReturn(view)) return act.descend();
       if (wide && goal === "explore" || goal === "explore" && searching(view)) return plan.step(view, act);
       if (breederLevel && goal === "explore") return explore({ view, act }, true);
-      if (breederLevel && (goal === "rest" || goal === "descend" || goal !== null && OPTIONAL.has(goal))) return refuse("the breeder clearing forecast exceeds the persona's loss budget; take the exit route");
+      if (breederLevel && (goal === "rest" || goal === "descend" || goal !== null && OPTIONAL.has(goal))) return refuse("breeder growth or the clearing forecast requires the exit route");
       if (breederLevel && goal !== null && ["fight", "shoot", "throw_oil", "cast_attack", "aim_wand"].includes(goal)) {
         const target = pickTarget(monsterSnapshot(view), player.grid, { wakeSleepers: true, reach: AUTOFIGHT_REACH });
         if (target === null || goal === "fight" && steps(target.grid, player.grid) > 1) return refuse("the breeder exit permits melee only against an adjacent blocker");
@@ -11957,8 +12009,12 @@ function createCharacterPlanner(options) {
     if (offer.goal !== "leave_level" || view.player().depth === 0 || s.awake.length > 0 || s.unseenDamage > 0 || s.hpShare < escapeShare(persona, view.player().level) || view.player().status.afraid > 0 || supplyMargin(view, persona) !== null || badFeeling !== null && !lootOnlyFeeling(badFeeling)) return false;
     return s.target !== null || reachableFrontier(view, terrain) || !decisionMemory.canRefresh(view, persona);
   }
-  function reflexFor(offers, persona, situation, turn, passes, s) {
-    if (options.reflex === false && !byRules) return null;
+  function reflexFor(offers, persona, situation, turn, passes, s, safetyOnly = false) {
+    if (options.reflex === false && !byRules && !safetyOnly) return null;
+    const woundedBreederContact = s.hpShare < escapeShare(persona, s.view.player().level) && s.awake.some((monster) => monster.raceFlags.includes("MULTIPLY") && steps(monster.grid, s.view.player().grid) <= 1);
+    const stock = woundedBreederContact ? supplies(s.view) : null;
+    const emptyBreederContact = stock !== null && stock.cures + stock.phase + stock.escapes === 0;
+    if (safetyOnly && !emptyBreederContact) return null;
     if (s.view.player().status.confused > 0 && offers.some((offer) => offer.goal === "retreat" && offer.uncertain === true) && !offers.some((offer) => offer.goal === "heal" && offer.forecast?.viable === true)) return { goal: "retreat", why: "try to leave losing contact while confused" };
     if (s.view.player().status.confused > 0 && offers.some((offer) => offer.goal === "heal" && (offer.survival ?? 0) > 0)) return { goal: "heal", why: "cure confusion before attempting a safe step" };
     if (offers.some((offer) => offer.goal === "step_aside") && disablingStep(s, terrain) !== null) return { goal: "step_aside", why: "leave the creature's reach immediately" };
@@ -11969,6 +12025,10 @@ function createCharacterPlanner(options) {
       return { goal: "heal", why: "treat poison before travel" };
     }
     if (stairsUnderfoot(s, terrain) && offers.some((offer) => offer.goal === "leave_level") && s.awake.length > 0 && (s.hpShare < 0.6 || s.awake.some((monster) => fleeUnique(monster, s.view.player(), persona, s.view)))) return { goal: "leave_level", why: "take the staircase underfoot before another blow" };
+    if (emptyBreederContact) {
+      const escape = offers.filter((offer) => ["leave_level", "retreat", "step_aside"].includes(offer.goal) && (offer.survival ?? 0) > 0).sort((a, b) => compareForecasts(a, b) || a.risk - b.risk)[0];
+      if (escape !== void 0) return { goal: escape.goal, why: "leave breeder contact below the persona's recovery line without reserves" };
+    }
     const earlyFlight = s.view.player().level <= 4 && s.awake.some((monster) => fleeUnique(monster, s.view.player(), persona, s.view));
     if (earlyFlight) {
       const escape = offers.filter((offer) => ["leave_level", "retreat", "phase", "teleport", "teleport_level", "cast_escape"].includes(offer.goal) && (offer.survival ?? 0) > 0).sort((a, b) => compareForecasts(a, b) || a.risk - b.risk || (a.cost ?? 0) - (b.cost ?? 0))[0];
@@ -11991,10 +12051,11 @@ function createCharacterPlanner(options) {
       if (offers.some((offer) => offer.goal === "explore")) return { goal: "explore", why: "find a staircase away from the breeders" };
     }
     if (s.breederExit === true && offers.some((offer) => offer.goal === "leave_level") && journey.exitWay(s.view) !== null) return { goal: "leave_level", why: "follow the checked breeder exit" };
-    if (takeDive(s.view) && offers.some((offer) => offer.goal === "descend")) return { goal: "descend", why: "take the checked down staircase before optional detours" };
+    if (!safetyOnly && takeDive(s.view) && offers.some((offer) => offer.goal === "descend")) return { goal: "descend", why: "take the checked down staircase before optional detours" };
     const incoming = damageFor(s).damage;
     const viable = offers.filter((offer) => SURVIVAL_GOALS.has(offer.goal) && (offer.survival ?? 0) > 0 && !(offer.goal === "retreat" && stairsUnderfoot(s, terrain) && offers.some((other) => other.goal === "leave_level")));
     if (incoming > 0 && incoming >= s.view.player().hp && viable.length === 1) return { goal: viable[0].goal, why: viable[0].uncertain === true ? "the only feasible immediate escape" : "the only immediate survival option" };
+    if (safetyOnly) return null;
     const routine = ROUTINE.map((goal) => offers.find((o) => o.goal === goal && o.routine === true)).find((o) => o !== void 0);
     if (routine !== void 0 && !(explorationPressure > 0 && ["wait", "endure", "step_aside", "rest", "pick_up"].includes(routine.goal))) {
       if (routine.goal !== "wait" || byRules || persona === null || !waitCompetes(offers)) return { goal: routine.goal, why: "routine upkeep" };
@@ -12565,7 +12626,10 @@ function createCharacterPlanner(options) {
       if (answer2?.type !== "choice") return ownChoice(digest, view);
       const failed = settleLoop(digest);
       const gate = digest.pack?.gate;
-      let allowed = null;
+      const safety = reflexFor(digest.offers, personaOf(), digest.situation ?? "", view.turn(), options.orders?.passes(view) ?? /* @__PURE__ */ new Set(), situationNow(view), true);
+      const survivalAllowed = safety === null ? null : new Set(digest.offers.filter((offer2) => offer2.goal === safety.goal || classOf2(safety.goal) === "escape" && classOf2(offer2.goal) === "escape" && offer2.forecast?.viable === true && (offer2.survival ?? 0) > 0).map((offer2) => offer2.goal));
+      if (safety !== null) log(`goal: survival gate for ${safety.why}; choosing among ${[...survivalAllowed].join(", ")}`);
+      let allowed = survivalAllowed;
       if (gate !== void 0) {
         const escape = answers["escape"];
         gate.p = escape?.type === "noul" ? escape.p : null;
@@ -12581,7 +12645,11 @@ function createCharacterPlanner(options) {
         }
         if (gate.p !== null) {
           gate.band = bandOf(gate.p, gate);
-          allowed = allowedGoals(gate.band, digest.offers);
+          const ranked2 = allowedGoals(gate.band, digest.offers);
+          if (ranked2 !== null) {
+            const intersection = survivalAllowed === null ? ranked2 : new Set([...ranked2].filter((goal) => survivalAllowed.has(goal)));
+            allowed = intersection.size > 0 ? intersection : survivalAllowed;
+          }
           if (allowed !== null) gate.allowed = [...allowed].filter((goal) => goal !== "none_of_these");
           log(`goal: escape gate ${gate.p.toFixed(2)} against ${gate.low.toFixed(2)} and ${gate.high.toFixed(2)} (${gate.band})${gate.allowed === void 0 ? "" : `, choosing among ${gate.allowed.join(", ")}`}`);
         }
@@ -12595,8 +12663,8 @@ function createCharacterPlanner(options) {
         options.orders?.decided(offer2.goal, view);
         return { plan: noteStalls(offer2.goal, build(offer2.goal, view, offer2.action), view) };
       }
-      const calm = (gate?.band === void 0 || gate.band === "stay") && !(gate !== void 0 && answer2.confidence < confidenceFloor2);
-      const pick2 = decide(answer2, answers["in_character"], digest, answers, view, allowed, calm && unsure === null, failed);
+      const calm = survivalAllowed === null && (gate?.band === void 0 || gate.band === "stay") && !(gate !== void 0 && answer2.confidence < confidenceFloor2);
+      let pick2 = decide(answer2, answers["in_character"], digest, answers, view, allowed, calm && unsure === null, failed);
       if (failed !== null && pick2 === failed) {
         log(`goal: ${pick2} again after the loop, so Squire picks without it`);
         return ownChoice(digest, view, failed);
@@ -12629,7 +12697,7 @@ function createCharacterPlanner(options) {
             "throw_oil"
           ];
           const fresh = offersFor(s, cfg, terrain, personaOf(), visitedShops, triedStudies, false, recallPending(p, recallRead, view.turn()), offeredWiden, false, null, options.strategy?.().aims ?? [], [], flourishesNow(), options.strategy?.().storeMemory, options.strategy?.().homeStock);
-          const offered = fresh.filter((offer2) => priority2.includes(offer2.goal) && digest.offers.some((old) => old.goal === offer2.goal));
+          const offered = fresh.filter((offer2) => priority2.includes(offer2.goal) && (allowed === null || allowed.has(offer2.goal)) && digest.offers.some((old) => old.goal === offer2.goal));
           const working = offered.filter((offer2) => !failingFallback(offer2.goal));
           const candidates = working.length > 0 ? working : offered;
           const fallbackOffer = candidates.sort((a, b) => {
@@ -12659,6 +12727,21 @@ function createCharacterPlanner(options) {
         if (price.unsure) log(`goal: ${pick2} asked ${price.need.toFixed(2)} for ${price.regret.toFixed(2)} more risk than ${price.safest} and the answer gave ${price.confidence.toFixed(2)}${acted ? `, so ${price.safest}` : " (shadow, followed)"}`);
         if (acted && safer !== void 0) offer = safer;
       }
+      if (survivalAllowed !== null && !survivalAllowed.has(offer.goal) && safety !== null) {
+        offer = digest.offers.find((candidate2) => candidate2.goal === safety.goal);
+        log(`goal: the survival gate requires ${offer.goal}: ${safety.why}`);
+      }
+      if (offer.forecast?.blocker !== void 0) {
+        const safer = digest.offers.filter((candidate2) => candidate2.forecast?.viable === true && (allowed === null || allowed.has(candidate2.goal))).sort((a, b) => compareForecasts(a, b) || a.risk - b.risk)[0];
+        if (safer !== void 0) {
+          log(`goal: ${offer.goal} loses its forecasted exchange; taking ${safer.goal}`);
+          offer = safer;
+        }
+      }
+      if (pick2 !== offer.goal) {
+        pick2 = offer.goal;
+        if (digest.trace !== void 0) digest.trace = { ...digest.trace, pick: pick2 };
+      }
       options.orders?.decided(offer.goal, view);
       if (digest.situation !== void 0) lastAnswer = { situation: digest.situation, turn: view.turn(), pick: offer.goal, model: answeredBy ?? latestModel, packVersion: QUESTION_PACK_VERSION, policyVersion: GOAL_POLICY_VERSION };
       const trace = digest.trace;
@@ -12675,7 +12758,7 @@ function createCharacterPlanner(options) {
       situationNow(view, false, true);
       if (["explore", "rest", "fetch"].includes(plan.label) && takeDive(view)) return "A down staircase has a checked route and the dive policy calls for descent.";
       const exiting = journey.breederExit(view);
-      if (exiting && !(plan.label === "explore" && journey.searchingNow(view)) && ["explore", "rest", "fetch"].includes(plan.label)) return "The breeder clearing forecast exceeded the persona's loss budget and marked this level for departure.";
+      if (exiting && !(plan.label === "explore" && journey.searchingNow(view)) && ["explore", "rest", "fetch"].includes(plan.label)) return "Breeder growth or the clearing forecast marked this level for departure.";
       const watched2 = plan;
       watched2.settle?.(view);
       const lost = watched2.lostActions?.(view) ?? 0;
@@ -21562,6 +21645,7 @@ function intentOf(command) {
 
 // src/api2/controller.ts
 var REFUSALS_BEFORE_RELEASE = 25;
+var CALL_TIMEOUT_MS = 5e3;
 var STORE_CODES = /* @__PURE__ */ new Set(["shop-buy", "shop-sell", "shop-exit"]);
 function promptAnswer(prompt) {
   switch (prompt.kind) {
@@ -21581,19 +21665,31 @@ function createTick(bridge2, decide) {
   let refusals = 0;
   let announced = false;
   let pendingTrade = null;
-  return async (mod, input) => {
+  let refusedTrade = false;
+  const bounded2 = async (call, label) => {
+    let timer;
+    try {
+      return await Promise.race([call, new Promise((_resolve, reject) => {
+        timer = setTimeout(() => reject(new Error(`Squire's ${label} timed out; the keyboard goes back.`)), CALL_TIMEOUT_MS);
+      })]);
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+  const tick = async (mod, input) => {
     bridge2.setInput(input);
     if (input.prompt !== null) {
       const answer2 = promptAnswer(input.prompt);
-      const result = await mod.act.answer(input.prompt.promptId, answer2);
+      const result = await bounded2(mod.act.answer(input.prompt.promptId, answer2), "prompt answer");
       if (!result.ok) mod.meta.log(`Squire's answer to a ${input.prompt.kind} prompt was refused: ${result.message}`);
       return;
     }
     if (input.phase !== "play" && input.phase !== "store") return;
-    const view = await bridge2.readWorld();
+    const view = await bounded2(bridge2.readWorld(), "world read");
     if (view === null) return;
     const facade = createActFacade();
-    const command = pendingTrade ?? decide(view, facade.act);
+    const command = refusedTrade && input.phase === "store" ? facade.act.shopExit() : pendingTrade ?? decide(view, facade.act);
+    refusedTrade = false;
     const targets = facade.take();
     if (command === null) return;
     if (!announced) {
@@ -21602,28 +21698,60 @@ function createTick(bridge2, decide) {
     }
     let token = input.token;
     for (const target of targets) {
-      const result = await mod.act.submit(token, target);
+      const result = await bounded2(mod.act.submit(token, target), "target submission");
       if (!result.ok) mod.meta.log(`Squire's target was refused: ${result.message}`);
     }
     if (targets.length > 0) {
-      const fresh = await mod.view.input();
+      const fresh = await bounded2(mod.view.input(), "input read");
       if (fresh.ok) token = fresh.value.token;
     }
     const code = command.code;
     const opening = input.phase === "play" && (code === "shop-buy" || code === "shop-sell");
     pendingTrade = opening ? command : null;
-    const submitted = opening ? facade.act.hold() : input.phase === "store" && !STORE_CODES.has(code) ? facade.act.shopExit() : command;
-    const sent = await mod.act.submit(token, intentOf(submitted));
+    let submitted = opening ? facade.act.hold() : input.phase === "store" && !STORE_CODES.has(code) ? facade.act.shopExit() : command;
+    if (!opening && code === "shop-buy") {
+      const at = view.player().grid;
+      const store = view.stores().find((entry) => entry.feat === view.cell(at.x, at.y)?.feat);
+      const ware = store?.stock.find((entry) => entry.index === command.args?.["index"]);
+      const price = ware?.price;
+      const quantity = Math.min(
+        Number(command.args?.["quantity"] ?? 1),
+        ware?.number ?? 0,
+        store?.isHome === true ? Infinity : price !== void 0 && price > 0 ? Math.floor(view.player().gold / price) : 0
+      );
+      if (quantity > 0) submitted = facade.act.shopBuy(Number(command.args?.["index"]), quantity);
+      else {
+        mod.meta.log("Squire ended the purchase because the shown price or stock no longer permits it.");
+        submitted = facade.act.shopExit();
+      }
+    }
+    const sent = await bounded2(mod.act.submit(token, intentOf(submitted)), "command submission");
     bridge2.host?.recordCommandResult?.(submitted.code, sent.ok, view.turn());
     if (sent.ok) {
       refusals = 0;
       return;
     }
     refusals += 1;
+    refusedTrade = submitted.code === "shop-buy" || submitted.code === "shop-sell";
     if (refusals === 1 || refusals % 10 === 0) mod.meta.log(`Squire's ${command.code} was refused: ${sent.message}`);
     if (refusals >= REFUSALS_BEFORE_RELEASE) {
       refusals = 0;
-      await mod.act.controller.release("The game kept refusing Squire's commands.");
+      await bounded2(mod.act.controller.release("The game kept refusing Squire's commands."), "keyboard release");
+    }
+  };
+  return async (mod, input) => {
+    try {
+      await tick(mod, input);
+    } catch (error) {
+      pendingTrade = null;
+      refusedTrade = false;
+      const reason = error instanceof Error ? error.message : "Squire's input step failed; the keyboard goes back.";
+      mod.meta.log(reason);
+      try {
+        await bounded2(mod.act.controller.release(reason), "keyboard release");
+      } catch {
+        mod.meta.log("Squire could not confirm the keyboard release.");
+      }
     }
   };
 }

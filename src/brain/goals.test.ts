@@ -5189,3 +5189,24 @@ it.each(["giant white mouse", "apprentice", "giant yellow centipede"])("walks aw
   expect(["retreat", "leave_level", "step_aside"]).toContain((q.answers["goal"] as { choice: string }).choice);
   expect(q.plan.step(w.view, w.act)?.code).toBe("walk");
 });
+
+it.each(["goal", "in_character", "chaos", "refusal"])("keeps a Jev-ranked %s behind the same recovery gate as rules play", (path) => {
+  const w = world({ map: ["#########", "#.......#", "#..@....#", "#.......#", "#########"],
+    player: { cls: "Warrior", depth: 1, level: 2, maxLevel: 2, hp: 7, maxHp: 20, blows: 100 }, worn: ["a Dagger (1d4) (+0,+0)"],
+    monsters: [{ grid: { x: 4, y: 2 }, race: "giant white mouse", level: 1, hp: 5, maxHp: 5, raceFlags: ["MULTIPLY"] }],
+    monsterRecall: () => "It can bite to hurt (1d2)." });
+  const persona = defaultPersona();
+  persona.sliders.strength = 100;
+  persona.sliders.lawchaos = 100;
+  const p = createGoalPlanner({ cfg: defaultCfg(), terrain: w.terrain, persona, reflex: false, chaos: path === "chaos", rng: () => 0.99, log: () => {} });
+  const q = p.ask(w.view);
+  if (!("context" in q)) throw new Error("The recovery decision needs offers.");
+  expect(q.context.offers.map((offer) => offer.goal)).toContain("retreat");
+  const choice = p.choose({ ...pick(path === "refusal" ? "none_of_these" : path === "goal" ? "fight" : "retreat"),
+    in_character: { type: "choice", choice: "fight", confidence: 1, probabilities: { fight: 1 } }, escape: { type: "noul", p: 0 } }, q.context, w.view, "Jev");
+  if (!("plan" in choice)) throw new Error(choice.handBack);
+  expect(choice.plan.label).toBe("back away");
+  expect(choice.plan.step(w.view, w.act)).toMatchObject({ code: "walk" });
+  const rules = createGoalPlanner({ cfg: defaultCfg(), terrain: w.terrain, persona, log: () => {} });
+  expect(reflexed(rules.rules!(w.view, "empty breeder reserves")).plan.label).toBe("back away");
+});
