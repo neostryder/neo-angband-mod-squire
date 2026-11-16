@@ -90,6 +90,7 @@ export function createJourney(terrain: Terrain, unseenDanger?: (view: AgentView)
   const diagnostics = new Map<string, { signature: string; at: number; turn: number; repeats: number }>();
   let returnStock: ReturnType<typeof supplies> | null = null;
   let returnDepth = -1;
+  let returnCommitted = false;
   /* Set when the persona chose the trip home; the margin did not force it. */
   let chosenReturn = false;
   let previousHp: number | null = null;
@@ -629,6 +630,22 @@ export function createJourney(terrain: Terrain, unseenDanger?: (view: AgentView)
     return value;
   }
 
+  function restockTrip(view: AgentView, reason: string, routeLength: number) {
+    const policy = descentPolicy(lastPersona);
+    const stock = supplies(view);
+    const reserveTrip = ["healing", "Phase Door", "healing and Phase Door", "the earning trip's limit or return route"].includes(reason);
+    const replacements = (stock.cures < policy.reserve && departure.supplyAffordable(view, "healing") ? policy.reserve - stock.cures : 0) +
+      (stock.phase + stock.escapes < policy.reserve && departure.supplyAffordable(view, "phase") ? policy.reserve - stock.phase - stock.escapes : 0);
+    const value = replacements * EARNING_TURNS * (0.25 + (lastPersona?.sliders.towntrips ?? 35) / 100) * policy.scale;
+    const cost = (2 * routeLength + 20 * playerSnapshot(view).depth) * turnsPerAction(playerSnapshot(view).speed);
+    const player = playerSnapshot(view);
+    const needsRecovery = player.hp < player.maxHp * policy.hpShare ||
+      [player.status.poisoned, player.status.cut, player.status.blind, player.status.confused, player.status.afraid, player.status.stun].some((status) => status > 0);
+    const recovered: AgentView = { ...view, player: () => ({ ...player, hp: player.maxHp }) };
+    const worthwhile = !reserveTrip || chosenReturn || needsRecovery || replacements > 0 && (!earningCapacity(recovered, lastPersona) || value >= cost);
+    return { value, cost, worthwhile };
+  }
+
   function resolveTown(view: AgentView): void {
     townWish = returnReason;
     if (returnReason === null) return;
@@ -636,27 +653,19 @@ export function createJourney(terrain: Terrain, unseenDanger?: (view: AgentView)
     const route = checkedRoute(view, upStairs(view));
     const policy = descentPolicy(lastPersona);
     const stock = supplies(view);
-    const reserveTrip = ["healing", "Phase Door", "healing and Phase Door", "the earning trip's limit or return route"].includes(returnReason);
-    const replacements = (stock.cures < policy.reserve && departure.supplyAffordable(view, "healing") ? policy.reserve - stock.cures : 0) +
-      (stock.phase + stock.escapes < policy.reserve && departure.supplyAffordable(view, "phase") ? policy.reserve - stock.phase - stock.escapes : 0);
-    const value = replacements * EARNING_TURNS * (0.25 + (lastPersona?.sliders.towntrips ?? 35) / 100) * policy.scale;
-    const cost = ((route === null ? 34 : 2 * route.length) + 20 * playerSnapshot(view).depth) * turnsPerAction(playerSnapshot(view).speed);
-    const player = playerSnapshot(view);
-    const needsRecovery = player.hp < player.maxHp * policy.hpShare ||
-      [player.status.poisoned, player.status.cut, player.status.blind, player.status.confused, player.status.afraid, player.status.stun].some((status) => status > 0);
-    const recovered: AgentView = { ...view, player: () => ({ ...player, hp: player.maxHp }) };
-    const worthwhile = !reserveTrip || chosenReturn || needsRecovery || replacements > 0 && (!earningCapacity(recovered, lastPersona) || value >= cost);
+    const { value, cost, worthwhile } = restockTrip(view, returnReason, route?.length ?? 17);
     const actionable = worthwhile && (route !== null || canRead(view) && recallItem(view) !== null && safeDelay(view));
     const starving = hungry(view) && stock.food === 0;
-    const preferDive = !starving && (readiness.override || readiness.relaxed && readiness.hard.length === 0 && readiness.soft.length === 0 ||
-      descentPolicy(lastPersona).appetite > 0.85);
-    diagnostic("town-decision", view, { reason: returnReason, decision: !actionable ? "rank town lower; search or descend" : preferDive ? "rank town lower; preparation softened" : "return to town",
+    const preferDive = !returnCommitted && !starving && (returnMargin(view) === null && (readiness.override || readiness.relaxed && readiness.hard.length === 0 && readiness.soft.length === 0) ||
+      policy.appetite > 0.85);
+    diagnostic("town-decision", view, { reason: returnReason, decision: returnCommitted ? "continue the committed town return" : !actionable ? "rank town lower; search or descend" : preferDive ? "rank town lower; preparation softened" : "return to town",
       actionable, restockValue: value, restockCost: cost, restlessness: Number(readiness.restlessness.toFixed(1)), requirements: readiness.requirements, persona: lastPersona?.sliders ?? null, quirks: lastPersona?.quirks ?? null });
-    if (!actionable || preferDive) {
+    if ((!actionable || preferDive) && !returnCommitted) {
       returnReason = null;
       chosenReturn = false;
       departure.end();
     }
+    if (actionable && !preferDive) returnCommitted = true;
   }
 
   function breederExit(view: AgentView, persona = lastPersona): boolean {
@@ -767,6 +776,7 @@ export function createJourney(terrain: Terrain, unseenDanger?: (view: AgentView)
       explorationAt = null;
       if (turn < lastTurn) {
         returnReason = null;
+        returnCommitted = false;
         chosenReturn = false;
       }
       previousHp = null;
@@ -802,6 +812,7 @@ export function createJourney(terrain: Terrain, unseenDanger?: (view: AgentView)
     /* The trip is over the moment the character stands in town, whatever brought it there. */
     if (player.depth === 0) {
       returnReason = null;
+      returnCommitted = false;
       chosenReturn = false;
     }
     const stock = returnReason === null ? null : supplies(view);
@@ -813,11 +824,13 @@ export function createJourney(terrain: Terrain, unseenDanger?: (view: AgentView)
       returnReason === "long escapes" && stock.escapes > returnStock.escapes ||
       returnReason === "healing and Phase Door" && (stock.cures > returnStock.cures || stock.phase > returnStock.phase) ||
       returnReason === "light and fuel" && (stock.fuel > returnStock.fuel || stock.workingLight && !returnStock.workingLight || stock.lastingLight && !returnStock.lastingLight));
-    if ((chosenReturn || replenished || returnReason === "healing and Phase Door" && player.depth === returnDepth) && returnMargin(view) === null) {
+    const originView: AgentView = returnCommitted && returnDepth > 0 ? { ...view, player: () => ({ ...player, depth: returnDepth }) } : view;
+    if ((returnCommitted || chosenReturn || replenished || returnReason === "healing and Phase Door" && player.depth === returnDepth) && returnMargin(originView) === null) {
       returnReason = null;
+      returnCommitted = false;
       chosenReturn = false;
     }
-    if ((reserveExpired(view) && recoveryHealthy(view, true) || scheduledRecovery(view)) && ["healing", "Phase Door", "healing and Phase Door", "the earning trip's limit or return route"].includes(returnReason ?? "")) {
+    if (!returnCommitted && (reserveExpired(view) && recoveryHealthy(view, true) || scheduledRecovery(view)) && ["healing", "Phase Door", "healing and Phase Door", "the earning trip's limit or return route"].includes(returnReason ?? "")) {
       returnReason = null;
       chosenReturn = false;
       departure.end();
@@ -840,7 +853,7 @@ export function createJourney(terrain: Terrain, unseenDanger?: (view: AgentView)
       departure.end();
     }
     const supplyReturn = ["food", "healing", "Phase Door", "healing and Phase Door", "a poison cure"].includes(returnReason ?? returnMargin(view) ?? "");
-    if (player.depth > 0 && !prepared && !departure.active() && supplyReturn && !expired && !breederLevel && !chosenReturn &&
+    if (player.depth > 0 && !prepared && !departure.active() && supplyReturn && !expired && !breederLevel && !chosenReturn && !returnCommitted &&
       earningCapacity(view, lastPersona) && safeDelay(view) && !(unseenDanger?.(view) ?? view.turn() <= unseenUntil) &&
       !(supplies(view).food < descentPolicy(lastPersona).food && departure.supplyAffordable(view, "food")) &&
       !(returnMargin(view) === "a poison cure" && departure.supplyAffordable(view, "poison")) &&
@@ -868,6 +881,7 @@ export function createJourney(terrain: Terrain, unseenDanger?: (view: AgentView)
     expired = state.expired;
     anchor = state.anchor;
     if (returnReason === null) {
+      returnCommitted = false;
       returnStock = null;
       returnDepth = -1;
     } else if (returnStock === null) {
@@ -913,8 +927,12 @@ export function createJourney(terrain: Terrain, unseenDanger?: (view: AgentView)
     const expiredReserve = reserveExpired(view) && recoveryHealthy(view, true);
     const behind = scheduledRecovery(view);
     const policy = descentPolicy(persona);
+    const destination: AgentView = { ...view, player: () => ({ ...player, depth: player.depth + 1 }) };
+    const arrivalNeed = player.depth > 0 && player.depth < 10 && policy.appetite <= 0.85 ? returnMargin(destination) : null;
+    const arrivalKind = arrivalNeed === "a poison cure" ? "poison" : arrivalNeed === "Phase Door" ? "phase" : arrivalNeed === "light and fuel" ? "light" : arrivalNeed === "food" ? "food" : "healing";
+    const arrivalReturn = arrivalNeed !== null && departure.supplyAffordable(view, arrivalKind) && restockTrip(destination, arrivalNeed, 0).worthwhile;
     const allowed = (player.depth > 0 || policy.appetite > 0.85 && town.ready) && !player.dead && !recalling && returnReason === null && !departure.active() &&
-      !breederLevel && stairAllowed(view, true) && gaps.hard.length === 0 && (player.depth >= 10 || gaps.soft.length === 0);
+      !arrivalReturn && !breederLevel && stairAllowed(view, true) && gaps.hard.length === 0 && (player.depth >= 10 || gaps.soft.length === 0);
     const route = allowed ? checkedRoute(view, knownDownStairs(view, terrain)) : null;
     const ready = route !== null && !standingOnHarm(view, terrain, player.grid) && !(unseenDanger?.(view) ?? view.turn() <= unseenUntil) &&
       safeDelay(view) && player.hp >= player.maxHp * descentPolicy(lastPersona).hpShare &&

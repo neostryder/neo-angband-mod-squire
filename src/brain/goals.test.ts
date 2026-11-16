@@ -4741,7 +4741,7 @@ describe("shallow dive regressions", () => {
 
   it.each([1, 2, 3, 4])("dives on DL%i before learning a spell with reflexes disabled", (depth) => {
     const w = necromancer(depth);
-    if (depth === 4) w.setPack(["4 Rations of Food", "2 Potions of Cure Light Wounds", "a Scroll of Phase Door", "Magic for Beginners", "a Potion of Neutralize Poison"]);
+    if (depth >= 3) w.setPack(["4 Rations of Food", "2 Potions of Cure Light Wounds", "a Scroll of Phase Door", "Magic for Beginners", "a Potion of Neutralize Poison"]);
     const logs: string[] = [];
     const p = createGoalPlanner({ cfg: defaultCfg(), terrain: w.terrain, reflex: false, log: (line) => logs.push(line) });
     const q = reflexed(p.ask(w.view));
@@ -5094,6 +5094,17 @@ it("executes an actionable healing return before exploring more of DL2", () => {
   w.moveTo({ x: 1, y: 1 });
   w.advance(20);
   expect(q.plan.step(w.view, w.act)?.code).toBe("ascend");
+});
+
+it("uses carried Recall for a committed return with a long walk to the up stairs", () => {
+  const row = "#<" + ".".repeat(50) + "@..,#";
+  const w = world({ map: ["#".repeat(row.length), row, "#".repeat(row.length)],
+    player: { cls: "Priest", depth: 2, level: 6, maxLevel: 6, hp: 60, maxHp: 60, gold: 300 },
+    pack: ["5 Rations of Food", "a Scroll of Word of Recall"], worn: ["a Wooden Torch (5000 turns)"] });
+  const p = createGoalPlanner({ cfg: defaultCfg(), terrain: w.terrain, persona: defaultPersona(), log: () => {}, chaos: false });
+  const q = reflexed(p.rules!(w.view, "restock"));
+  expect(q.answers["goal"]).toMatchObject({ choice: "recall_town" });
+  expect(q.plan.step(w.view, w.act)?.code).toBe("read");
 });
 
 

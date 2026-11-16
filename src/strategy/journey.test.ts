@@ -1932,7 +1932,7 @@ it("clears an old food return when a shallow diver replenishes the trip supplies
 
 describe("shallow dive priority", () => {
   it.each([1, 2, 3, 4])("keeps only descend when a ready DL%i dive has a checked route", (depth) => {
-    const w = world({ map: ROOM, player: { cls: "Necromancer", classFlags: ["UNLIGHT"], light: 0, depth, level: 5, maxLevel: 5, hp: 32, maxHp: 40, sp: 1 }, spells: [{ name: "Nether Bolt", sidx: 0 }, { name: "Phase Door", sidx: 1, fail: 0, mana: 0 }], pack: depth === 4 ? ["4 Rations of Food", "2 Potions of Cure Light Wounds", "a Scroll of Phase Door", "a Potion of Neutralize Poison"] : ["2 Rations of Food", "2 Potions of Cure Light Wounds"] });
+    const w = world({ map: ROOM, player: { cls: "Necromancer", classFlags: ["UNLIGHT"], light: 0, depth, level: 5, maxLevel: 5, hp: 32, maxHp: 40, sp: 1 }, spells: [{ name: "Nether Bolt", sidx: 0 }, { name: "Phase Door", sidx: 1, fail: 0, mana: 0 }], pack: depth >= 3 ? ["4 Rations of Food", "2 Potions of Cure Light Wounds", "a Scroll of Phase Door", "a Potion of Neutralize Poison"] : ["2 Rations of Food", "2 Potions of Cure Light Wounds"] });
     const journey = createJourney(w.terrain);
     const out = journey.apply(offers("explore", "rest", "pick_up", "wear", "shop", "fetch", "wait", "descend"), w.view, null, new Set(), false);
     expect(out.map((offer) => offer.goal)).toEqual(["descend"]);
@@ -2057,6 +2057,41 @@ it("does not log training relaxation while the character is dying and afraid", (
 
 
 describe("fresh character reserve returns", () => {
+  it("keeps a DL2 restock commitment across DL1 until town or the original need is met", () => {
+    const w = world({ map: ["#########", "#<.@..>,#", "#########"],
+      player: { cls: "Mage", depth: 2, level: 7, maxLevel: 7, hp: 58, maxHp: 58, gold: 589 },
+      pack: ["5 Rations of Food", "5 Flasks of Oil"], worn: ["a Wooden Torch (5000 turns)"] });
+    const journey = createJourney(w.terrain);
+    journey.apply(offers("explore", "leave_level", "descend"), w.view, defaultPersona(), new Set(), false);
+    expect(journey.returning()).toBe(true);
+    const cell = w.view.cell;
+    Object.assign(w.view, { cell: (x: number, y: number) => {
+      const square = cell(x, y);
+      return w.view.player().depth === 1 && square?.feat === FEAT.UP_STAIR ? { ...square, feat: FEAT.FLOOR } : square;
+    } });
+    w.setPlayer({ depth: 1 });
+    w.advance(10);
+    const out = journey.apply(offers("explore", "leave_level", "descend"), w.view, defaultPersona(), new Set(), false);
+    expect(journey.returning()).toBe(true);
+    expect(out.map((offer) => offer.goal)).not.toContain("descend");
+    w.setPack(["5 Rations of Food", "5 Flasks of Oil", "3 Potions of Cure Light Wounds", "3 Scrolls of Phase Door"]);
+    w.advance(10);
+    journey.apply(offers("explore", "leave_level", "descend"), w.view, defaultPersona(), new Set(), false);
+    expect(journey.returning()).toBe(false);
+  });
+
+  it("does not soften descent into an immediately worthwhile destination restock", () => {
+    let time = 0;
+    const w = world({ map: ["#########", "#<.@..>,#", "#########"],
+      player: { cls: "Mage", depth: 1, level: 7, maxLevel: 7, hp: 58, maxHp: 58, gold: 589 },
+      pack: ["5 Rations of Food", "5 Flasks of Oil"], worn: ["a Wooden Torch (5000 turns)"] });
+    const journey = createJourney(w.terrain, undefined, undefined, () => time);
+    journey.dive(w.view, defaultPersona());
+    time = 30 * 60000;
+    w.advance(100);
+    expect(journey.dive(w.view, defaultPersona()).allowed).toBe(false);
+  });
+
   it.each([17, 15])("does not send a level 1 character home at %i HP when town cannot replace its escape", (hp) => {
     const logs: string[] = [];
     const w = world({ map: ["#########", "#<.@...,#", "#########"],
