@@ -1417,7 +1417,7 @@ export function offersFor(s: Situation, cfg: SquireCfg, terrain: Terrain, person
     const healed = healingAmount(view, potion);
     const after = Math.min(player.maxHp, player.hp + healed);
     if (after - player.hp > incoming.damage || incoming.damage >= player.hp || treatsStatus) {
-      add("heal", `Drink ${potion.name} to restore hit points.${cutBad ? " It also closes the bleeding wound." : ""} The cure reaches at least ${String(after)} HP (${healthBand(after, player.maxHp)}) before up to ${String(incoming.damage)} incoming damage (${hpShare(incoming.damage, after)}).`, damageRisk(incoming.damage, after), false, after - incoming.damage);
+      add("heal", `Drink ${potion.name} to ${player.status.poisoned > 0 && healingStatus(view, potion).poisoned === 0 ? "cure poison" : "restore hit points"}.${cutBad ? " It also closes the bleeding wound." : ""} The cure reaches at least ${String(after)} HP (${healthBand(after, player.maxHp)}) before up to ${String(incoming.damage)} incoming damage (${hpShare(incoming.damage, after)}).`, damageRisk(incoming.damage, after), false, after - incoming.damage);
       tag("heal", (after - player.hp) / Math.max(1, player.maxHp - player.hp), itemSpend(view, potion.handle));
     }
   }
@@ -3361,7 +3361,14 @@ function createCharacterPlanner(options: GoalPlannerOptions): Planner<GoalDigest
       !offers.some((offer) => offer.goal === "heal" && offer.forecast?.viable === true)) return { goal: "retreat", why: "try to leave losing contact while confused" };
     if (s.view.player().status.confused > 0 && offers.some((offer) => offer.goal === "heal" && (offer.survival ?? 0) > 0)) return { goal: "heal", why: "cure confusion before attempting a safe step" };
     if (offers.some((offer) => offer.goal === "step_aside") && disablingStep(s, terrain) !== null) return { goal: "step_aside", why: "leave the creature's reach immediately" };
-    if (poisonEmergency(s.view) && offers.some((offer) => offer.goal === "heal")) return { goal: "heal", why: "treat poison before travel" };
+    if (poisonEmergency(s.view) && offers.some((offer) => offer.goal === "heal")) {
+      const potion = healingPotion(s.view, damageFor(s).damage);
+      const step = poisonStep(s, terrain);
+      if (potion !== undefined && healingStatus(s.view, potion).poisoned > 0 && step !== null &&
+        creatureDamageFor(s, s.view.player().grid, terrain) > s.view.player().hp * descentPolicy(persona).risk &&
+        damageFor(s, step, 1, terrain).damage < s.view.player().hp && offers.some((offer) => offer.goal === "step_aside")) return { goal: "step_aside", why: "leave poisonous contact before another wound cure" };
+      return { goal: "heal", why: "treat poison before travel" };
+    }
     if (stairsUnderfoot(s, terrain) && offers.some((offer) => offer.goal === "leave_level") && s.awake.length > 0 &&
       (s.hpShare < 0.6 || s.awake.some((monster) => fleeUnique(monster, s.view.player(), persona, s.view)))) return { goal: "leave_level", why: "take the staircase underfoot before another blow" };
     const earlyFlight = s.view.player().level <= 4 && s.awake.some((monster) => fleeUnique(monster, s.view.player(), persona, s.view));

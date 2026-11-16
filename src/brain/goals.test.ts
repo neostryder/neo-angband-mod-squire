@@ -5145,3 +5145,25 @@ describe("confusing mushroom contact", () => {
     expect(q.plan.step(w.view, w.act)?.code).toBe("walk");
   });
 });
+
+
+it("breaks poisonous worm contact before spending another non-antidote wound cure", () => {
+  const w = world({ map: ["#########", "#.......#", "#..@....#", "#.......#", "#########"],
+    player: { cls: "Necromancer", depth: 1, level: 1, maxLevel: 1, hp: 8, maxHp: 12, status: { poisoned: 1 } },
+    pack: ["3 Potions of Cure Serious Wounds"],
+    monsters: [{ grid: { x: 4, y: 2 }, race: "white worm mass", level: 1, speed: 100, raceFlags: ["MULTIPLY"] }],
+    monsterRecall: () => "It can crawl to poison (1d2)." });
+  Object.assign(w.view, { apiVersion: "2.0.0" });
+  const q = reflexed(planner(w).p.rules!(w.view, "poisonous contact"));
+  expect(["retreat", "step_aside"]).toContain((q.answers["goal"] as { choice: string }).choice);
+  expect(q.plan.step(w.view, w.act)?.code).toBe("walk");
+});
+
+it("drinks the carried Resist Poison as an antidote at level 1", () => {
+  const w = world({ map: ["######", "#.@..#", "######"],
+    player: { depth: 1, level: 1, maxLevel: 1, hp: 4, maxHp: 12, status: { poisoned: 1 } }, pack: ["a Potion of Resist Poison"] });
+  Object.assign(w.view, { apiVersion: "2.0.0" });
+  const q = reflexed(planner(w).p.rules!(w.view, "poison antidote"));
+  expect(q.answers["goal"]).toMatchObject({ choice: "heal" });
+  expect(q.plan.step(w.view, w.act)).toEqual({ code: "quaff", args: { handle: 1 } });
+});

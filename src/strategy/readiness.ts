@@ -220,6 +220,7 @@ export function assessDescent(view: AgentView, depth: number, persona: Persona |
     { name: "light", kind: "light", value: stock.lastingLight || stock.workingLight && stock.fuel >= policy.reserve ? lightBudget(persona) : stock.lightTurns, threshold: lightBudget(persona) },
     { name: "food", kind: "food", value: hungry(view) ? 0 : stock.food, threshold: policy.food },
     { name: "healing", kind: "healing", value: stock.cures, threshold: reserve },
+    { name: "poison", kind: "poison", value: stock.poison, threshold: depth >= policy.poisonDepth ? policy.reserve : 0 },
     { name: "escapes", kind: "phase", value: canRead(view) || reliableEscapeSpell(view) ? stock.phase + stock.escapes : 0, threshold: reserve },
     { name: "ranged", kind: "protection", value: checks.ranged || !["Mage", "Necromancer"].includes(player.cls) || player.maxLevel >= 8 * policy.scale || policy.appetite > 0.85 ? 1 : 0, threshold: 1 },
   ] as const;

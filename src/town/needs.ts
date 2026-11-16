@@ -23,7 +23,7 @@ export function shownName(item: ItemView): string | null {
   return typeof name === "string" && name.length > 0 ? name : null;
 }
 
-export const POISON_CURE = /\bPotions? of (Neutralize Poison|Cure Critical Wounds|\*?Healing\*?|Life)\b/i;
+export const POISON_CURE = /\bPotions? of (Neutralize Poison|Resist Poison|Cure Critical Wounds|\*?Healing\*?|Life)\b/i;
 
 export function poisonCures(view: AgentView): number {
   return view.inventory().reduce((total, item) => total + (POISON_CURE.test(shownName(item) ?? "") ? item.number : 0), 0);

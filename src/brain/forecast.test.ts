@@ -35,7 +35,7 @@ describe("poison treatment contracts", () => {
       records: { name: string; type: string; effect?: { eff: string; type?: string; dice?: string }[] }[];
     };
     const w = world({ map: ROOM, player: { hp: 1, maxHp: 1000, status: { poisoned: 20 } } });
-    for (const name of ["Cure Light Wounds", "Cure Serious Wounds", "Cure Critical Wounds", "Neutralize Poison"]) {
+    for (const name of ["Cure Light Wounds", "Cure Serious Wounds", "Cure Critical Wounds", "Neutralize Poison", "Resist Poison"]) {
       const record = content.records.find((entry) => entry.type === "potion" && entry.name === name)!;
       const source = { handle: 1, name: `a Potion of ${name}`, power: 1 };
       expect(healingStatus(w.view, source).poisoned === 0).toBe(record.effect!.some((effect) => effect.eff === "CURE" && effect.type === "POISONED"));

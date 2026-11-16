@@ -601,7 +601,7 @@ export function createJourney(terrain: Terrain, unseenDanger?: (view: AgentView)
     if (cached?.stamp !== stamp) {
       const sources: Partial<Record<Requirement["kind"], PreparationSource>> = {};
       const townRoute = checkedRoute(view, upStairs(view)) !== null || canRead(view) && recallItem(view) !== null && safeDelay(view);
-      const patterns = { food: /Ration|Food|Waybread|Mushroom/i, healing: HEALING_POTION, phase: /Phase Door|Teleport/i, light: /Torch|Torches|Lantern|Oil/i, protection: /Flask.*Oil|Wand|Bow|Sling|Crossbow|Arrow|Bolt|Shot|Book/i };
+      const patterns = { food: /Ration|Food|Waybread|Mushroom/i, healing: HEALING_POTION, poison: /Neutralize Poison|Resist Poison|Cure Critical Wounds|Healing|Life/i, phase: /Phase Door|Teleport/i, light: /Torch|Torches|Lantern|Oil/i, protection: /Flask.*Oil|Wand|Bow|Sling|Crossbow|Arrow|Bolt|Shot|Book/i };
       const field = flowFrom({ goals: [playerSnapshot(view).grid], canEnter: (grid) => isRoutable(view, terrain, grid) && !gazeReach(view, grid) });
       const available = new Set<string>();
       const bounds = view.mapBounds();
@@ -610,7 +610,7 @@ export function createJourney(terrain: Terrain, unseenDanger?: (view: AgentView)
         const names = [...view.floorItems(x, y).map((item) => shownName(item) ?? ""), ...(view.knownFloorItems?.(x, y) ?? []).map((entry) => entry.item?.name ?? "")];
         for (const [kind, pattern] of Object.entries(patterns)) if (names.some((name) => pattern.test(name)) && checkedRoute(view, [{ x, y }]) !== null) available.add(kind);
       }
-      for (const kind of ["food", "healing", "phase", "light", "protection"] as const) {
+      for (const kind of ["food", "healing", "poison", "phase", "light", "protection"] as const) {
         const price = kind === "protection" ? PRICE_FLOOR.oil : PRICE_FLOOR[kind];
         const buy = townRoute && playerSnapshot(view).gold >= price && departure.supplyAffordable(view, kind === "protection" ? "oil" : kind);
         sources[kind] = { satisfiable: available.has(kind) || buy, why: available.has(kind) ? "a matching floor item has a checked route" : buy ? "a town route and purchase gold exist; entered stock permits buying or stock is unverified" : !townRoute ? "no checked town route, safe Recall or matching floor item" : "gold or entered stock cannot supply this requirement and no matching floor item is reachable" };

@@ -92,7 +92,7 @@ describe("round 13 town and descent progress", () => {
     for (let i = 0; i < 10; i++) journey.dive(w.view, defaultPersona());
     const events = () => logs.filter((line) => line.startsWith("{")).map((line) => JSON.parse(line));
     expect(events().filter((event) => event.event === "descent-decision")).toHaveLength(1);
-    expect(events().find((event) => event.event === "level-arrival").requirements).toHaveLength(9);
+    expect(events().find((event) => event.event === "level-arrival").requirements).toHaveLength(10);
     expect(events().find((event) => event.event === "descent-decision").requirements).toEqual(expect.arrayContaining([expect.objectContaining({ name: "healing", value: 0, threshold: 1, satisfiable: false })]));
     for (const event of ["descent-decision"]) {
       const line = logs.find((entry) => entry.includes(`"event":"${event}"`));
