@@ -2057,6 +2057,15 @@ it("does not log training relaxation while the character is dying and afraid", (
 
 
 describe("fresh character reserve returns", () => {
+  it.each(["town", "recall"])("names the %s check when preparation requirements are all met", (cause) => {
+    const logs: string[] = [];
+    const w = suppliedWorld({ map: ROOM, player: { depth: cause === "town" ? 0 : 1, level: 10, maxLevel: 10, hp: 100, maxHp: 100, gold: 0 } });
+    const journey = createJourney(w.terrain, undefined, undefined, () => 0, (line) => logs.push(line));
+    expect(journey.dive(w.view, defaultPersona(), cause === "recall").allowed).toBe(false);
+    const event = logs.filter((line) => line.startsWith("{")).map((line) => JSON.parse(line)).find((entry) => entry.event === "descent-decision");
+    expect(event.unmet.map((row: { name: string }) => row.name)).toContain(cause === "town" ? "townDeparture" : "recallFinished");
+  });
+
   it("leaves a breeder population that grows despite a cheap clearing forecast", () => {
     const mouse = (id: number, x: number) => ({ id, grid: { x, y: 2 }, race: "giant white mouse", level: 1, speed: 110, hp: 1, maxHp: 1, raceFlags: ["MULTIPLY"] });
     const w = suppliedWorld({ map: ["#############", "#<..........#", "#.@.........#", "#...........#", "#############"],
@@ -2111,14 +2120,17 @@ describe("fresh character reserve returns", () => {
 
   it("does not soften descent into an immediately worthwhile destination restock", () => {
     let time = 0;
+    const logs: string[] = [];
     const w = world({ map: ["#########", "#<.@..>,#", "#########"],
       player: { cls: "Mage", depth: 1, level: 7, maxLevel: 7, hp: 58, maxHp: 58, gold: 589 },
       pack: ["5 Rations of Food", "5 Flasks of Oil"], worn: ["a Wooden Torch (5000 turns)"] });
-    const journey = createJourney(w.terrain, undefined, undefined, () => time);
+    const journey = createJourney(w.terrain, undefined, undefined, () => time, (line) => logs.push(line));
     journey.dive(w.view, defaultPersona());
     time = 30 * 60000;
     w.advance(100);
     expect(journey.dive(w.view, defaultPersona()).allowed).toBe(false);
+    const event = logs.filter((line) => line.includes('"event":"descent-decision"')).map((line) => JSON.parse(line)).at(-1);
+    expect(event.unmet.map((row: { name: string }) => row.name)).toContain("destinationSupplies");
   });
 
   it.each([17, 15])("does not send a level 1 character home at %i HP when town cannot replace its escape", (hp) => {

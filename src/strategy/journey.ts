@@ -578,8 +578,9 @@ export function createJourney(terrain: Terrain, unseenDanger?: (view: AgentView)
     if ((event === "descent-decision" || event === "town-decision") && Array.isArray(data.requirements)) {
       const rows = data.requirements as ReturnType<typeof assessDescent>["requirements"];
       const sources = [...new Set(rows.map((row) => row.why))];
-      const { requirements: _requirements, persona: _persona, quirks: _quirks, ...decision } = data;
-      data = { unmet: rows.filter((row) => !row.accepted).map((row) => ({ name: row.name, value: row.value, threshold: "effective" in row ? row.effective : row.threshold })),
+      const { requirements: _requirements, persona: _persona, quirks: _quirks, blockers, ...decision } = data;
+      data = { unmet: [...rows.filter((row) => !row.accepted).map((row) => ({ name: row.name, value: row.value, threshold: "effective" in row ? row.effective : row.threshold })),
+        ...(Array.isArray(blockers) ? blockers.map((name: string) => ({ name, value: 0, threshold: 1 })) : [])],
         ...decision, appetite: descentPolicy(lastPersona).appetite,
         requirements: rows.map((row) => ({ name: row.name, value: row.value, threshold: row.threshold,
           ...("effective" in row && row.effective !== row.threshold ? { effective: row.effective } : {}),
@@ -944,8 +945,13 @@ export function createJourney(terrain: Terrain, unseenDanger?: (view: AgentView)
     const arrivalNeed = player.depth > 0 && player.depth < 10 && policy.appetite <= 0.85 ? returnMargin(destination) : null;
     const arrivalKind = arrivalNeed === "a poison cure" ? "poison" : arrivalNeed === "Phase Door" ? "phase" : arrivalNeed === "light and fuel" ? "light" : arrivalNeed === "food" ? "food" : "healing";
     const arrivalReturn = arrivalNeed !== null && departure.supplyAffordable(view, arrivalKind) && restockTrip(destination, arrivalNeed, 0).worthwhile;
-    const allowed = (player.depth > 0 || policy.appetite > 0.85 && town.ready) && !player.dead && !recalling && returnReason === null && !departure.active() &&
-      !arrivalReturn && !breederLevel && stairAllowed(view, true) && gaps.hard.length === 0 && (player.depth >= 10 || gaps.soft.length === 0);
+    const checks = {
+      townDeparture: player.depth > 0 || policy.appetite > 0.85 && town.ready,
+      alive: !player.dead, recallFinished: !recalling, townReturnFinished: returnReason === null,
+      earningTripFinished: !departure.active(), destinationSupplies: !arrivalReturn, breederDeparture: !breederLevel,
+      stairPermission: stairAllowed(view, true), hardPreparation: gaps.hard.length === 0, softPreparation: player.depth >= 10 || gaps.soft.length === 0,
+    };
+    const allowed = Object.values(checks).every(Boolean);
     const route = allowed ? checkedRoute(view, knownDownStairs(view, terrain)) : null;
     const ready = route !== null && !standingOnHarm(view, terrain, player.grid) && !(unseenDanger?.(view) ?? view.turn() <= unseenUntil) &&
       safeDelay(view) && player.hp >= player.maxHp * descentPolicy(lastPersona).hpShare &&
@@ -956,10 +962,19 @@ export function createJourney(terrain: Terrain, unseenDanger?: (view: AgentView)
     const due = ready && diveSince !== null && (now() - diveSince.time >= delay || view.turn() - diveSince.turn >= 100 * policy.scale);
     const take = ready && player.depth < 10 && (shallowDiveReady(view, player.depth + 1, persona) || expiredReserve && policy.appetite > 0.7 || immediateDive && gaps.soft.length === 0 || due && gaps.soft.length === 0);
     const readiness = assessment(view, persona);
-    diagnostic("descent-decision", view, { decision: take ? "descend" : allowed ? "rank descent below preparation" : "explore, recover or return", allowed, routeChecked: route !== null,
+    const finalAllowed = allowed && (schedule(view).stage < 2 || ready);
+    const blockers = Object.entries(checks).filter(([name, passed]) => !passed &&
+      (!name.endsWith("Preparation") || !readiness.requirements.some((row) => !row.accepted))).map(([name]) => name);
+    if (allowed && !finalAllowed) {
+      if (route === null) blockers.push("checkedDownRoute");
+      if (standingOnHarm(view, terrain, player.grid)) blockers.push("safeGround");
+      if (unseenDanger?.(view) ?? view.turn() <= unseenUntil) blockers.push("unseenDangerClear");
+      if (!safeDelay(view)) blockers.push("safeDelay");
+    }
+    diagnostic("descent-decision", view, { decision: take ? "descend" : finalAllowed ? "rank descent below preparation" : "explore, recover or return", allowed: finalAllowed, routeChecked: route !== null, blockers,
       reason: readiness.override ? "schedule exceeded persona slack; preparation gates softened" : readiness.relaxed ? "restlessness softened preparation" : "persona preparation and immediate survival checks",
       restlessness: Number(readiness.restlessness.toFixed(1)), requirements: readiness.requirements, persona: persona?.sliders ?? null, quirks: persona?.quirks ?? null });
-    return { allowed: allowed && (schedule(view).stage < 2 || ready), take, route, due };
+    return { allowed: finalAllowed, take, route, due };
   }
 
   function gazeReach(view: AgentView, grid: Loc): boolean {
