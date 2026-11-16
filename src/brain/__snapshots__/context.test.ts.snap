@@ -630,13 +630,14 @@ exports[`decision context > compiles a unique in view into layers and the same s
     "turnsWithoutExperience": 0,
     "untried": [
       "fight",
+      "phase",
       "retreat",
     ],
   },
   "tactical": {
     "alternatives": [
       "fight:m1/- a~unknown loss~unknown/unknown after~unknown viable=no",
-      "retreat a~1 loss~0/0 after~60 viable=no",
+      "phase:m-/i2 a~1 loss~71.3/132 after~-72 viable=no",
     ],
     "blocker": "maximum character level 6",
     "interpretation": "a=100 energy; scenario uses the persona's damage quantile; unknown capabilities leave the absolute worst case unknown",

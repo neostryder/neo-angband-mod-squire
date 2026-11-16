@@ -402,10 +402,10 @@ describe("round 10 command liveness", () => {
     }
     if (count === 3) {
       expect(pressures).toEqual([true, false, false]);
-      expect(decisions).toEqual(["walk", "walk", "walk"]);
+      expect(decisions).toEqual(["read", "walk", "walk"]);
     } else {
       expect(pressures).toEqual([true, true, false]);
-      expect(decisions).toEqual(["walk", "walk", "walk"]);
+      expect(decisions).toEqual(["read", "walk", "walk"]);
     }
   });
 });

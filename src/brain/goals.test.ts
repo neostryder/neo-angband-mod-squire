@@ -5070,14 +5070,27 @@ describe("wounded contact survival contracts", () => {
 });
 
 
-it("saves Phase Door while a free retreat step stays inside the persona's loss budget", () => {
+it("uses Phase Door before repeating an exposed retreat against a pursuer", () => {
   const w = world({ map: ["###########", "#.........#", "#..@......#", "#.........#", "###########"],
     player: { depth: 2, level: 2, maxLevel: 2, hp: 8, maxHp: 16 }, pack: ["a Scroll of Phase Door"],
     monsters: [{ grid: { x: 4, y: 2 }, race: "soldier", glyph: "p", level: 2, speed: 110 }] });
   const p = createGoalPlanner({ cfg: defaultCfg(), terrain: w.terrain, persona: defaultPersona(), log: () => {}, chaos: false });
   const q = reflexed(p.rules!(w.view, "preserve escape"));
-  expect(q.answers["goal"]).toMatchObject({ choice: "retreat" });
-  expect(q.plan.step(w.view, w.act)?.code).toBe("walk");
+  expect(q.answers["goal"]).toMatchObject({ choice: "phase" });
+  expect(q.plan.step(w.view, w.act)?.code).toBe("read");
+});
+
+it("executes an offered poisoned stair retreat away from a stationary attacker", () => {
+  const w = suppliedWorld({ map: ["######", "#<...#", "######"], player: { depth: 2, level: 4, hp: 20, maxHp: 30, status: { poisoned: 1 } },
+    monsters: [{ grid: { x: 2, y: 1 }, race: "yellow jelly", raceFlags: ["NEVER_MOVE"], level: 2 }], monsterRecall: () => "It can touch to hurt (1d4)." });
+  w.moveTo({ x: 1, y: 1 });
+  Object.assign(w.view, { apiVersion: "2.0.0" });
+  const { p } = planner(w);
+  const q = asked(p.ask(w.view));
+  expect(offered(q)).toContain("retreat");
+  const choice = p.choose(pick("retreat"), q.context, w.view);
+  if (!("plan" in choice)) throw new Error(choice.handBack);
+  expect(choice.plan.step(w.view, w.act)).toEqual({ code: "ascend" });
 });
 
 

@@ -5,9 +5,40 @@ import { attackOptions, attackOutcome, healingAmount, healingPotion, healingStat
 import { readPack } from "./pack.js";
 import { forecastExposure } from "./threat-model.js";
 import { poisonRecovery } from "../strategy/readiness.js";
-import { attackLaw, forecastFight, forecastHeal, forecastPhase, forecastWalk, stationaryTtk, tacticalFrame, tacticalKey } from "./forecast.js";
+import { attackLaw, escapeAlternative, forecastFight, forecastHeal, forecastPhase, forecastRetreat, forecastWalk, stationaryTtk, tacticalFrame, tacticalKey } from "./forecast.js";
 
 const ROOM = ["############", "#..........#", "#.@........#", "#..........#", "############"];
+
+it("retains pursuit and completion through a retreat continuation", () => {
+  const w = world({ map: ["########", "#<.@...#", "########"], monsters: [{ grid: { x: 4, y: 1 }, speed: 110 }], monsterRecall: () => "It can bite to hurt (1d4)." });
+  const frame = tacticalFrame(w.view, { terrain: w.terrain });
+  const exposed = escapeAlternative(forecastWalk(frame, [{ x: 2, y: 1 }]));
+  expect(exposed).toMatchObject({ escaped: false, complete: false, endpoint: "position:2,1" });
+  expect(exposed.recontact).toBeGreaterThan(0);
+  const continued = forecastRetreat(frame, { x: 2, y: 1 });
+  expect(continued).toMatchObject({ actions: 3, forecast: { escaped: true, endpoint: "stair:1,1", recontact: 0 } });
+});
+
+it("prices carried poison after a stair without pricing the old attacker after departure", () => {
+  const w = world({ map: ["#####", "#<..#", "#####"], player: { depth: 2, hp: 30, maxHp: 30, status: { poisoned: 4 } } });
+  w.moveTo({ x: 1, y: 1 });
+  const forecast = forecastWalk(tacticalFrame(w.view, { terrain: w.terrain }), [], true);
+  expect(forecast.escaped).toBe(true);
+  expect(forecast.loss.upper).toBeGreaterThan(0);
+  expect(forecast.after).toBeLessThan(30);
+});
+
+it("prices an unknown HP scenario with the same persona quantile as retaliation", () => {
+  const w = world({ map: ROOM, player: { blows: 100 }, worn: ["a Dagger (1d4) (+0,+0)"], monsters: [{ grid: { x: 3, y: 2 }, level: 2,
+    knownCombat: { averageHp: null, health: "unhurt", blows: [], status: [], spellFrequency: null, innateFrequency: null } }] });
+  const target = w.view.monsters()[0]!;
+  const attack = attackOptions(w.view, target, "fight")[0]!;
+  const bold = forecastFight(tacticalFrame(w.view, { terrain: w.terrain, facts: { quantile: 0.55 } }), target, attack);
+  const cautious = forecastFight(tacticalFrame(w.view, { terrain: w.terrain, facts: { quantile: 0.95 } }), target, attack);
+  expect(bold.hp).toEqual(cautious.hp);
+  expect(bold.commands.high).toBeLessThan(cautious.commands.high);
+  expect(bold.hp.high).toBe(77);
+});
 
 it("funds a shallow physical fight with usable cures and charges their retaliation", () => {
   const w = world({ map: ROOM, player: { hp: 36, maxHp: 36, level: 2, depth: 1, blows: 100 },

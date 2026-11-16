@@ -28,7 +28,7 @@ import { newProgress, type Progress } from "../progress.js";
 import { awakeInSight, inSight, pickTarget } from "../threat.js";
 import { travelTo } from "../travel.js";
 import { engineTravel } from "../travel-engine.js";
-import { forecastContext, bindAttack, escapeAlternative, fightAlternative, forecastFight, forecastHeal, forecastPhase, forecastWalk, tacticalFrame, tacticalKey, type ActionBinding, type TacticalAlternative, type TacticalFrame } from "./forecast.js";
+import { forecastContext, bindAttack, escapeAlternative, fightAlternative, forecastFight, forecastHeal, forecastPhase, forecastRetreat, forecastWalk, tacticalFrame, tacticalKey, type ActionBinding, type TacticalAlternative, type TacticalFrame } from "./forecast.js";
 import { volleyAvailable, volleySteps, type RangedGoal } from "./volley.js";
 import { AUTOFIGHT_REACH, autofight } from "../missions/autofight.js";
 import { autoexplore } from "../missions/autoexplore.js";
@@ -1733,14 +1733,16 @@ export function offersFor(s: Situation, cfg: SquireCfg, terrain: Terrain, person
         after: healed.after - following.scenarioLoss, actions: 1 + following.actions, viable: healed.viable };
       action = { frame: frame.key, goal: offer.goal, target: null, source: "sidx" in source ? { sidx: source.sidx } : { handle: source.handle }, aim: null };
     } else if (offer.goal === "leave_level" && exit !== null && exit.route !== undefined) {
-      if (exit.route.length === 0) evaluated = { meanLoss: 0, scenarioLoss: 0, after: player.hp, actions: 1, viable: true, unknown: [] };
-      else if (exit.route.length <= 4) evaluated = escapeAlternative(forecastWalk(frame, exit.route, true), exit.route.length + 1);
+      if (exit.route.length <= 4) evaluated = escapeAlternative(forecastWalk(frame, exit.route, true), exit.route.length + 1);
     } else if (offer.goal === "break_sight") {
       const hide = sightBreakOffer(s, terrain, melee);
       if (hide !== null) evaluated = escapeAlternative(forecastWalk(frame, hide.route.route), hide.route.route.length);
     } else if (offer.goal === "retreat") {
       const step = retreatStep(s, terrain, retreatStairs(s, terrain, widen, escapeShare(persona, player.level)));
-      if (step !== null && key(step.at) !== key(at)) evaluated = step.confused ?? escapeAlternative(forecastWalk(frame, [step.at]));
+      if (step !== null) {
+        const continuation = forecastRetreat(frame, step.at);
+        evaluated = step.confused ?? escapeAlternative(key(step.at) === key(at) ? forecastWalk(frame, [], true) : continuation.forecast, continuation.actions);
+      }
     }
     if (evaluated !== undefined) out[i] = { ...offer, forecast: evaluated, ...(action === undefined ? {} : { action }),
       risk: Math.min(["phase", "cast_escape", "teleport"].includes(offer.goal) && evaluated.unknown.includes("landing") ? 0.95 : 1, damageRisk(Math.max(0, evaluated.scenarioLoss), Math.max(1, player.hp + (offer.goal === "heal" && potion !== undefined ? healingAmount(view, potion) : 0)))),
@@ -1764,7 +1766,7 @@ export function offersFor(s: Situation, cfg: SquireCfg, terrain: Terrain, person
   }
   const kept = out.filter((offer) => {
     if (forecastSafe && offer.forecast?.viable === false && offer.forecast.unknown.length === 0) return false;
-    if (poisonEmergency(view) && ["fight", "shoot", "throw_oil", "cast_attack", "aim_wand", "descend", "leave_level", "explore", "rest"].includes(offer.goal)) return false;
+    if (poisonEmergency(view) && ["fight", "shoot", "throw_oil", "cast_attack", "aim_wand", "descend", "explore", "rest"].includes(offer.goal)) return false;
     if (offer.goal === "leave_level" && hunt) return false;
     if (unseenLethal && !SURVIVAL_GOALS.has(offer.goal)) return false;
     if (offer.goal === "fight" && offer.forecast?.viable !== true && player.level <= 5 && (s.hpShare < 0.6 || fastUnique !== undefined) &&
@@ -2506,7 +2508,7 @@ function createCharacterPlanner(options: GoalPlannerOptions): Planner<GoalDigest
   function unsafeStep(goal: Goal, command: AgentCommand, v: AgentView): string | null {
     if (WALKS.has(goal) && walksIntoDeath(situationNow(v), terrain, goal)) return "recover or break contact before travel.";
     if (poisonEmergency(v) && (classOf(goal) === "attack" || goal === "explore")) return "the poison must be treated before fighting or exploring.";
-    if (poisonEmergency(v) && (command.code === "ascend" || command.code === "descend" || command.code === "rest")) return "the poison must be treated before changing level or resting.";
+    if (poisonEmergency(v) && command.code === "rest") return "the poison must be treated before resting.";
     if (command.code !== "walk" && command.code !== "melee" || command.dir === undefined) return null;
     const p = v.player();
     const dir = DIRECTIONS.find((d) => d.key === command.dir);
@@ -3404,7 +3406,7 @@ function createCharacterPlanner(options: GoalPlannerOptions): Planner<GoalDigest
       cure.forecast.scenarioLoss - (cure.forecast.healing ?? 0) * cureShare <= lossBudget + healingAmount(s.view, potion);
     if ((affordableFight || curableFight) && attacks.every((offer) => (offer.forecast?.scenarioLoss ?? Infinity) > lossBudget) && cure !== undefined && s.hpShare < escapeShare(persona, s.view.player().level)) return { goal: "heal", why: "spend a cure to finish the affordable fight" };
     const freeRetreat = offers.find((offer) => offer.goal === "retreat" && (offer.survival ?? 0) > 0 &&
-      offer.forecast !== undefined && offer.forecast.scenarioLoss <= lossBudget && offer.forecast.scenarioLoss < damageFor(s).damage);
+      offer.forecast?.escaped === true && offer.forecast.complete === true && offer.forecast.scenarioLoss <= lossBudget && offer.forecast.scenarioLoss < damageFor(s).damage);
     if (s.unseenDamage === 0 && freeRetreat !== undefined && !affordableFight) return { goal: "retreat", why: s.hpShare < escapeShare(persona, s.view.player().level) ? "below the persona's recovery line" : "leave a fight outside the persona's loss budget" };
     const townFight = s.target !== null && townErrand(persona, s.view.player().depth, s.view.player().level) && !harmlessKind(s.target, s.view);
     if (attacks.length > 0 && (damageFor(s).damage > 0 || townFight) && (!affordableFight || townFight)) {

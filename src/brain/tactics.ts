@@ -147,6 +147,8 @@ const PRUNABLE: ReadonlySet<ActionClass> = new Set(["attack", "escape", "heal"])
  */
 function dominates(a: Offer, b: Offer, targetAdjacent: boolean): boolean {
   if (classOf(a.goal) !== classOf(b.goal)) return false;
+  if (classOf(a.goal) === "escape" && ["retreat", "break_sight"].includes(a.goal) &&
+    (a.forecast?.escaped !== true || a.forecast.complete !== true || (a.forecast.recontact ?? Infinity) > 0)) return false;
   if (b.forecast?.viable === true && a.forecast?.viable !== true) return false;
   if (a.forecast !== undefined && b.forecast !== undefined && (a.forecast.scenarioLoss > b.forecast.scenarioLoss || classOf(a.goal) === "attack" && a.forecast.actions > b.forecast.actions)) return false;
   if (a.progress === undefined || b.progress === undefined || a.cost === undefined || b.cost === undefined) return false;
