@@ -2054,3 +2054,26 @@ it("does not log training relaxation while the character is dying and afraid", (
   journey.preparation(w.view, 3, defaultPersona());
   expect(logs.filter((line) => line.startsWith("descent gate relaxed"))).toEqual([]);
 });
+
+
+describe("fresh character reserve returns", () => {
+  it.each([17, 15])("does not send a level 1 character home at %i HP when town cannot replace its escape", (hp) => {
+    const logs: string[] = [];
+    const w = world({ map: ["#########", "#<.@...,#", "#########"],
+      player: { depth: 1, level: 1, maxLevel: 1, hp, maxHp: 17, gold: 0 },
+      pack: ["2 Rations of Food", "a Potion of Cure Light Wounds"], worn: ["a Wooden Torch (5000 turns)"] });
+    const journey = createJourney(w.terrain, undefined, undefined, () => 0, (line) => logs.push(line));
+    const result = journey.apply(offers("explore", "rest"), w.view, defaultPersona(), new Set(), false);
+    expect(result.some((offer) => offer.goal === "leave_level")).toBe(false);
+    const event = logs.filter((line) => line.startsWith("{")).map((line) => JSON.parse(line)).find((entry) => entry.event === "town-decision");
+    expect(event).toMatchObject({ reason: "Phase Door", actionable: false, restockValue: 0 });
+  });
+
+  it("rests a small injury locally instead of taking a low-value distant reserve trip", () => {
+    const w = world({ map: ["#".repeat(156), "#<" + ".".repeat(148) + "@....#", "#".repeat(156)],
+      player: { depth: 1, level: 6, maxLevel: 6, hp: 59, maxHp: 60, gold: 18 },
+      pack: ["5 Rations of Food", "a Potion of Cure Light Wounds"], worn: ["a Wooden Torch (5000 turns)"] });
+    const journey = createJourney(w.terrain);
+    expect(journey.apply(offers("rest", "explore"), w.view, defaultPersona(), new Set(), false).some((offer) => offer.goal === "leave_level")).toBe(false);
+  });
+});

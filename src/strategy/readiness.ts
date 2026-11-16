@@ -168,7 +168,8 @@ function classFloor(cls: string, depth: number, persona: Persona | null): readon
 function descentReserve(view: AgentView, depth: number, persona: Persona | null): number {
   const policy = descentPolicy(persona);
   const player = view.player();
-  if (depth >= policy.poisonDepth || player.hp < player.maxHp * policy.hpShare ||
+  view = { ...view, player: () => player };
+  if (depth >= policy.poisonDepth || player.hp < player.maxHp * policy.hpShare || hungry(view) || !tripLight(view, persona) || supplies(view).food < policy.food ||
     [player.status.poisoned, player.status.cut, player.status.blind, player.status.confused, player.status.afraid, player.status.stun].some((value) => value > 0)) return policy.reserve;
   const [hp, level] = classFloor(player.cls, depth, persona);
   const spare = Math.max(0, Math.min(player.maxLevel - level, player.maxHp / hp - 1));

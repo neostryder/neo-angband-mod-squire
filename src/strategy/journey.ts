@@ -641,7 +641,11 @@ export function createJourney(terrain: Terrain, unseenDanger?: (view: AgentView)
       (stock.phase + stock.escapes < policy.reserve && departure.supplyAffordable(view, "phase") ? policy.reserve - stock.phase - stock.escapes : 0);
     const value = replacements * EARNING_TURNS * (0.25 + (lastPersona?.sliders.towntrips ?? 35) / 100) * policy.scale;
     const cost = ((route === null ? 34 : 2 * route.length) + 20 * playerSnapshot(view).depth) * turnsPerAction(playerSnapshot(view).speed);
-    const worthwhile = !reserveTrip || chosenReturn || !recoveryHealthy(view, true) || replacements > 0 && (!earningCapacity(view, lastPersona) || value >= cost);
+    const player = playerSnapshot(view);
+    const needsRecovery = player.hp < player.maxHp * policy.hpShare ||
+      [player.status.poisoned, player.status.cut, player.status.blind, player.status.confused, player.status.afraid, player.status.stun].some((status) => status > 0);
+    const recovered: AgentView = { ...view, player: () => ({ ...player, hp: player.maxHp }) };
+    const worthwhile = !reserveTrip || chosenReturn || needsRecovery || replacements > 0 && (!earningCapacity(recovered, lastPersona) || value >= cost);
     const actionable = worthwhile && (route !== null || canRead(view) && recallItem(view) !== null && safeDelay(view));
     const starving = hungry(view) && stock.food === 0;
     const preferDive = !starving && (readiness.override || readiness.relaxed && readiness.hard.length === 0 && readiness.soft.length === 0 ||
