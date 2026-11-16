@@ -259,8 +259,9 @@ export function forecastFight(frame: TacticalFrame, target: MonsterView, attack:
       const restored = Math.min(healingAmount(cureView, potion), Math.max(0, player.maxHp - one.upper - reserve));
       return sum + count * Math.max(0, restored - one.upper);
     }, 0) : 0;
-  const spent = Math.min(healing, Math.max(0, upper + escape.upper + poisonTail + reserve - player.hp));
-  const after = player.hp + spent - upper - escape.upper - poisonTail;
+  const required = Math.max(0, upper + escape.upper + poisonTail + reserve - player.hp);
+  const spent = Math.min(healing, required);
+  const after = required > 0 && spent === required ? reserve : player.hp + spent - upper - escape.upper - poisonTail;
   const result: FightForecast = { action, hp, healing, commands: { low, mean, high }, actions,
     loss: { ...loss, mean: loss.mean + meanTerminal, upper, worst: tail > 0 ? null : loss.worst }, after, reserve,
     viable: !(untreated && view.apiVersion.startsWith("2.")) && after >= reserve && high <= limit && loss.status === 0 && !loss.unknown.includes("terrain-damage") && Number.isFinite(actions),

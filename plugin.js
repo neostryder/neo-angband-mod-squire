@@ -4534,8 +4534,9 @@ function forecastFight(frame, target, attack) {
     const restored = Math.min(healingAmount(cureView, potion), Math.max(0, player.maxHp - one.upper - reserve));
     return sum + count2 * Math.max(0, restored - one.upper);
   }, 0) : 0;
-  const spent = Math.min(healing, Math.max(0, upper + escape.upper + poisonTail + reserve - player.hp));
-  const after = player.hp + spent - upper - escape.upper - poisonTail;
+  const required = Math.max(0, upper + escape.upper + poisonTail + reserve - player.hp);
+  const spent = Math.min(healing, required);
+  const after = required > 0 && spent === required ? reserve : player.hp + spent - upper - escape.upper - poisonTail;
   const result = {
     action,
     hp,

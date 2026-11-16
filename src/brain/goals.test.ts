@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { readFileSync } from "node:fs";
 import { FEAT, itemNamed, suppliedWorld, world, type WorldSpec } from "../harness.js";
 import { defaultCfg } from "../settings.js";
 import type { Answer, ChoiceQuestion } from "./systemone.js";
@@ -5288,4 +5289,28 @@ it.each([false, true])("leaves a visible fast spider pack by the checked stairs 
   if (!("plan" in choice)) throw new Error(choice.handBack);
   expect(choice.plan.label).toBe("take the stairs up");
   expect(choice.plan.step(w.view, w.act)).toEqual({ code: "walk", dir: 4 });
+});
+
+
+it.each(["giant yellow centipede", "giant white centipede"])("takes the installed %s fight with public combat knowledge and cures", (race) => {
+  const content = JSON.parse(readFileSync(new URL("../../node_modules/@rpgm-tools/neo-angband-content/pack/monster.json", import.meta.url), "utf8")) as {
+    records: { name: string; speed: number; depth: number; "hit-points": number; blow?: { method: string; effect: string; damage: string }[] }[];
+  };
+  const record = content.records.find((entry) => entry.name === race)!;
+  const blows = record.blow!.map((blow) => {
+    const [dice, sides] = blow.damage.split("d").map(Number);
+    return { method: blow.method, effect: blow.effect, damage: { base: 0, dice: dice!, sides: sides!, mBonus: 0 } };
+  });
+  for (const averageHp of [null, record["hit-points"]]) {
+    const w = world({ map: ["#########", "#.......#", "#..@....#", "#.......#", "#########"],
+      player: { cls: "Warrior", depth: 1, level: 2, maxLevel: 2, hp: 36, maxHp: 36, ac: 20, blows: 100, toDam: 2 },
+      pack: ["5 Potions of Cure Light Wounds", "2 Scrolls of Phase Door", "5 Rations of Food"], worn: ["a Broad Sword (2d5) (+0,+0)", "a Wooden Torch (5000 turns)"],
+      monsters: [{ grid: { x: 4, y: 2 }, race, level: record.depth, speed: record.speed,
+        knownCombat: { blows, averageHp, health: "unhurt", status: [], spellFrequency: null, innateFrequency: null } }] });
+    Object.assign(w.view, { apiVersion: "2.0.0", blowRules: { effects: new Map([["HURT", 40], ["COLD", 20]]), methods: new Map(blows.map((blow) => [blow.method, true])) } });
+    const p = createGoalPlanner({ cfg: defaultCfg(), terrain: w.terrain, persona: defaultPersona(), log: () => {}, chaos: false });
+    const q = reflexed(p.rules!(w.view, "centipede contract"));
+    expect(q.answers["goal"]).toMatchObject({ choice: "fight" });
+    expect(q.plan.step(w.view, w.act)?.code).toBe("melee");
+  }
 });
