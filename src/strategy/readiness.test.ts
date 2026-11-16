@@ -591,3 +591,13 @@ describe("readiness-backed training relaxation", () => {
     expect(missingPreparation(w.view, 3, persona, 60)).toEqual([]);
   });
 });
+
+
+it("uses spare shallow capacity for median reserves without waiving a novice's kit", () => {
+  const w = world({ map: ROOM, player: { cls: "Mage", depth: 2, level: 6, maxLevel: 6, hp: 60, maxHp: 60 },
+    pack: ["5 Rations of Food", "3 Flasks of Oil"], worn: ["a Wooden Torch (5000 turns)"] });
+  expect(missingPreparation(w.view, 3, defaultPersona())).toEqual([]);
+  expect(missingPreparation(w.view, 3, archetype("coward")).map((gap) => gap.kind)).toContain("healing");
+  w.setPlayer({ level: 2, maxLevel: 2, hp: 15, maxHp: 15 });
+  expect(missingPreparation(w.view, 3, defaultPersona()).map((gap) => gap.kind)).toEqual(expect.arrayContaining(["healing", "phase"]));
+});

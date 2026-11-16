@@ -112,7 +112,7 @@ describe("round 13 town and descent progress", () => {
 
   it("puts unmet town requirements before the full source-indexed list", () => {
     const logs: string[] = [];
-    const w = world({ map: ROOM, player: { depth: 2, level: 6, maxLevel: 6, hp: 60, maxHp: 60, gold: 300 },
+    const w = world({ map: ROOM, player: { depth: 2, level: 3, maxLevel: 3, hp: 30, maxHp: 30, gold: 300 },
       pack: ["5 Rations of Food"], worn: ["a Wooden Torch (5000 turns)"] });
     const journey = createJourney(w.terrain, undefined, undefined, () => 0, (line) => logs.push(line));
     journey.apply(offers("explore"), w.view, defaultPersona(), new Set(), false);
@@ -1689,7 +1689,7 @@ describe("bounded exploration and earning", () => {
   });
 
   it("does not repeat an earning trip that returned with no gold gain", () => {
-    const w = world({ map: ROOM, player: { depth: 0, gold: 0, light: 0 }, worn: ["a Wooden Torch (5000 turns)"], pack: ["5 Rations of Food", "2 Wooden Torches (5000 turns)"] });
+    const w = world({ map: ROOM, player: { depth: 0, level: 2, maxLevel: 2, gold: 0, light: 0 }, worn: ["a Wooden Torch (5000 turns)"], pack: ["5 Rations of Food", "2 Wooden Torches (5000 turns)"] });
     const journey = createJourney(w.terrain);
     goals(w, journey, false, offers("descend"));
     journey.guarded("descend", { label: "descend", step: (_view, act) => act.descend() }).step(w.view, w.act);

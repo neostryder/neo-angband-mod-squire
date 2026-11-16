@@ -164,6 +164,17 @@ function classFloor(cls: string, depth: number, persona: Persona | null): readon
     Math.max(1, Math.ceil((depth - policy.appetite) * (caster ? 1 : 0.8) * scale))];
 }
 
+/** Spare shallow capacity can replace reserves, but time alone cannot. */
+function descentReserve(view: AgentView, depth: number, persona: Persona | null): number {
+  const policy = descentPolicy(persona);
+  const player = view.player();
+  if (depth >= policy.poisonDepth || player.hp < player.maxHp * policy.hpShare ||
+    [player.status.poisoned, player.status.cut, player.status.blind, player.status.confused, player.status.afraid, player.status.stun].some((value) => value > 0)) return policy.reserve;
+  const [hp, level] = classFloor(player.cls, depth, persona);
+  const spare = Math.max(0, Math.min(player.maxLevel - level, player.maxHp / hp - 1));
+  return Math.max(0, policy.reserve - Math.floor(spare / (1 + 2 * policy.scale)));
+}
+
 /** A supply shortage permits earning only with spare capacity for this depth. */
 export function earningCapacity(view: AgentView, persona: Persona | null): boolean {
   const player = view.player();
@@ -197,6 +208,7 @@ export function assessDescent(view: AgentView, depth: number, persona: Persona |
   const stock = supplies(view);
   const minutes = Math.max(context.minutes, context.turns / 600);
   const restlessness = minutes / (1 + 4 * (1 - policy.appetite) ** 2);
+  const reserve = descentReserve(view, depth, persona);
   const normal = missingPreparation(view, depth, persona, context.minutes);
   const checks = shallowDiveChecks(view, persona, depth);
   const readiness = relaxationReady(view, depth, persona);
@@ -207,15 +219,15 @@ export function assessDescent(view: AgentView, depth: number, persona: Persona |
     { name: "maxHp", kind: "hp", value: player.maxHp, threshold: Math.ceil(checks.maxHpFloor * (train ? 1 : 1.25)) },
     { name: "light", kind: "light", value: stock.lastingLight || stock.workingLight && stock.fuel >= policy.reserve ? lightBudget(persona) : stock.lightTurns, threshold: lightBudget(persona) },
     { name: "food", kind: "food", value: hungry(view) ? 0 : stock.food, threshold: policy.food },
-    { name: "healing", kind: "healing", value: stock.cures, threshold: policy.reserve },
-    { name: "escapes", kind: "phase", value: canRead(view) || reliableEscapeSpell(view) ? stock.phase + stock.escapes : 0, threshold: policy.reserve },
+    { name: "healing", kind: "healing", value: stock.cures, threshold: reserve },
+    { name: "escapes", kind: "phase", value: canRead(view) || reliableEscapeSpell(view) ? stock.phase + stock.escapes : 0, threshold: reserve },
     { name: "ranged", kind: "protection", value: checks.ranged || !["Mage", "Necromancer"].includes(player.cls) || player.maxLevel >= 8 * policy.scale || policy.appetite > 0.85 ? 1 : 0, threshold: 1 },
   ] as const;
   const requirements = rows.map((row) => {
     const source = context.sources[row.kind] ?? { satisfiable: false, why: "no checked source on this level" };
     const relaxation = depth <= 10 && readiness ? context.overdue ? 1 : Math.min(1, restlessness * (source.satisfiable ? 0.35 : 1)) : 0;
     const floor = row.name === "level" ? checks.levelFloor : row.name === "maxHp" ? checks.maxHpFloor :
-      row.name === "healing" || row.name === "escapes" ? 1 : row.threshold;
+      row.name === "healing" || row.name === "escapes" ? Math.min(1, reserve) : row.threshold;
     const effective = Math.max(floor, row.threshold * (1 - relaxation));
     return { ...row, effective, levers, ...source, met: row.value >= row.threshold, accepted: row.value >= effective };
   });
@@ -269,7 +281,7 @@ function relaxationReady(view: AgentView, depth: number, persona: Persona | null
   const policy = descentPolicy(persona);
   const usableEscapes = canRead(view) || reliableEscapeSpell(view) ? stock.phase + stock.escapes : 0;
   return checks.statusReady && view.player().maxHp >= checks.maxHpFloor && view.player().maxLevel >= checks.levelFloor &&
-    checks.casterAttack && checks.tripLight && !checks.hungry && stock.food >= policy.food && stock.cures >= 1 && usableEscapes >= 1;
+    checks.casterAttack && checks.tripLight && !checks.hungry && stock.food >= policy.food && stock.cures >= Math.min(1, descentReserve(view, depth, persona)) && usableEscapes >= Math.min(1, descentReserve(view, depth, persona));
 }
 
 export function shallowDiveReady(view: AgentView, depth = view.player().depth + 1, persona: Persona | null = null): boolean {
@@ -309,6 +321,7 @@ export function missingPreparation(view: AgentView, depth: number, persona: Pers
   const ranged = pack.oil.length > 0 || pack.attackWand.length > 0 || pack.attackSpell.length > 0 || pack.launcher && pack.ammo.length > 0;
   const equipped = ranged || policy.appetite > 0.85;
   const train = depth > 10 || equipped || relaxationReady(view, depth, persona) && depthMinutes >= policy.trainMinutes;
+  const reserve = descentReserve(view, depth, persona);
   const hpFloor = Math.ceil(classHp * (train ? 1 : 1.25));
   const levelFloor = classLevel + (train ? 0 : Math.ceil(policy.scale));
   need("level", level >= levelFloor || level >= 50, `maximum character level ${String(levelFloor)}`, true);
@@ -316,9 +329,9 @@ export function missingPreparation(view: AgentView, depth: number, persona: Pers
   need("protection", [player.status.poisoned, player.status.cut, player.status.blind, player.status.confused, player.status.afraid, player.status.stun].every((value) => value === 0), "clear status before a planned descent", true);
   need("light", stock.workingLight || stock.lastingLight, "working light");
   need("food", stock.food >= policy.food && !hungry(view), `${String(policy.food)} food units and no hunger`);
-  if (depth <= 10 || level < 30) need("healing", stock.cures >= policy.reserve, `${String(policy.reserve)} healing potion${policy.reserve === 1 ? "" : "s"}`);
+  if (depth <= 10 || level < 30) need("healing", stock.cures >= reserve, `${String(reserve)} healing potion${reserve === 1 ? "" : "s"}`);
   if (depth >= policy.poisonDepth) need("poison", stock.poison >= policy.reserve, "a poison cure", true);
-  need("phase", stock.phase + stock.escapes >= policy.reserve && (policy.reserve === 0 || canRead(view) || reliableEscapeSpell(view)), `${String(policy.reserve)} usable escape${policy.reserve === 1 ? "" : "s"}`);
+  need("phase", stock.phase + stock.escapes >= reserve && (reserve === 0 || canRead(view) || reliableEscapeSpell(view)), `${String(reserve)} usable escape${reserve === 1 ? "" : "s"}`);
   need("protection", !caster || ranged || level >= 8 * policy.scale || policy.appetite > 0.85, "an affordable ranged attack", true);
   if (depth > 10) {
     need("recall", stock.recall >= Math.round(policy.scale) && canRead(view), "usable Word of Recall");

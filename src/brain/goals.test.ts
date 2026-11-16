@@ -4839,7 +4839,7 @@ describe("shared early dive policy", () => {
     w.setPack(["5 Flasks of Oil", "2 Rations of Food", "3 Scrolls of Phase Door", "2 Wooden Torches (5000 turns)"]);
     const p = createGoalPlanner({ cfg: defaultCfg(), terrain: w.terrain, reflex, log: () => {} });
     p.ask(w.view);
-    w.setPlayer({ depth: 1 });
+    w.setPlayer({ depth: 1, level: 3, maxLevel: 3, hp: 20, maxHp: 20 });
     w.advance(10);
     expect(p.trigger(w.view, { label: "explore", step: () => null })).toBeNull();
     const next = p.ask(w.view);
@@ -5080,4 +5080,18 @@ it("prices contact during the full Deep Descent delay", () => {
     player: { cls: "Warrior", depth: 1, maxDepth: 1, level: 15, maxLevel: 15 }, pack: ["a Scroll of Deep Descent"],
     monsters: [{ grid: { x: 9, y: 1 }, race: "soldier", glyph: "p", level: 2 }], monsterRecall: () => "It can hit to hurt (4d20)." });
   expect(offered(planner(w).p.ask(w.view))).not.toContain("deep_descent");
+});
+
+
+it("executes an actionable healing return before exploring more of DL2", () => {
+  const w = world({ map: ["#########", "#<.@...,#", "#########"],
+    player: { cls: "Priest", depth: 2, level: 6, maxLevel: 6, hp: 60, maxHp: 60, gold: 300 },
+    pack: ["5 Rations of Food"], worn: ["a Wooden Torch (5000 turns)"] });
+  const p = createGoalPlanner({ cfg: defaultCfg(), terrain: w.terrain, persona: defaultPersona(), log: () => {}, chaos: false });
+  const q = reflexed(p.rules!(w.view, "restock"));
+  expect(q.answers["goal"]).toMatchObject({ choice: "leave_level" });
+  expect(q.plan.step(w.view, w.act)).toEqual({ code: "walk", dir: 4 });
+  w.moveTo({ x: 1, y: 1 });
+  w.advance(20);
+  expect(q.plan.step(w.view, w.act)?.code).toBe("ascend");
 });
