@@ -583,26 +583,9 @@ export function createJourney(terrain: Terrain, unseenDanger?: (view: AgentView)
     if (event === "descent-decision") lastDescentData = data;
     const record = { event, id: `s${String(++diagnosticId)}`, character,
       levelId: view.knownLevel?.()?.levelId ?? null, depth: playerSnapshot(view).depth, turn: view.turn(),
-      levelMinutes: Number(((now() - levelAt) / 60000).toFixed(2)), levelTurns: view.turn() - levelTurn, ...data };
-    const emit = (entry: Readonly<Record<string, unknown>>) => {
-      const metadata = { ...entry };
-      for (const name of Object.keys(data)) delete metadata[name];
-      let payload = data;
-      if (Array.isArray(data.requirements)) {
-        const rows = data.requirements as ReturnType<typeof assessDescent>["requirements"];
-        const sources = [...new Set(rows.map((row) => row.why))];
-        const { requirements: _requirements, persona: _persona, quirks: _quirks, blockers, ...decision } = data;
-        payload = { unmet: [...rows.filter((row) => !row.accepted).map((row) => ({ name: row.name, value: row.value, threshold: "effective" in row ? row.effective : row.threshold })),
-          ...(Array.isArray(blockers) ? blockers.map((name: string) => ({ name, value: 0, threshold: 1 })) : [])],
-          ...decision, appetite: descentPolicy(lastPersona).appetite,
-          requirements: rows.map((row) => ({ name: row.name, value: row.value, threshold: row.threshold,
-            ...("effective" in row && row.effective !== row.threshold ? { effective: row.effective } : {}),
-            accepted: row.accepted, satisfiable: row.satisfiable, source: sources.indexOf(row.why) })), sources };
-      }
-      writeRecord(log, { ...metadata, frame: tacticalKey(view), token: view.inputToken?.() ?? null, ...payload });
-    };
-    if (event === "descent-decision" || event === "town-decision") records.decision(record, descentPolicy(lastPersona).scale, emit);
-    else emit(record);
+      levelMinutes: Number(((now() - levelAt) / 60000).toFixed(2)), levelTurns: view.turn() - levelTurn, appetite: descentPolicy(lastPersona).appetite, ...data };
+    if (event === "descent-decision" || event === "town-decision") records.decision(record, descentPolicy(lastPersona).scale);
+    else records.write(record);
   }
 
   const sourceCache = new WeakMap<AgentView, { stamp: string; sources: Partial<Record<Requirement["kind"], PreparationSource>> }>();
@@ -1007,7 +990,7 @@ export function createJourney(terrain: Terrain, unseenDanger?: (view: AgentView)
       const due = ready && diveSince !== null && (depthMinutes(view) > descentPolicy(persona).trainMinutes || now() - diveSince.time >= 15000 * descentPolicy(persona).trainMinutes || view.turn() - diveSince.turn >= 100 * descentPolicy(persona).scale);
       const take = ready && (immediateDive || shallowDiveReady(view, player.depth + 1, persona) || due);
       diagnostic("descent-decision", view, { destination: player.depth + 1, decision: result.chosen, allowed, routeChecked: route !== null, candidates: result.candidates.map((row) => [row.action, row.cost, row.removed]),
-        weights: result.weights, blockers: descent.removed === null ? [] : [descent.removed], requirements: assessment(view, persona).requirements });
+        weights: result.weights, debt: result.debt, blockers: descent.removed === null ? [] : [descent.removed], requirements: assessment(view, persona).requirements });
       const value = { allowed, take, route, due };
       shallowCache.set(view, { stamp, value });
       return value;

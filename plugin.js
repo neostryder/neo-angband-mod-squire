@@ -6770,6 +6770,7 @@ function writeRecord(log, record6) {
   }
   flush();
 }
+var diagnosticSessions = /* @__PURE__ */ new WeakMap();
 function decisionSignature(record6) {
   const coarse = (value, step) => typeof value === "number" && Number.isFinite(value) ? Math.round(value / step) * step : value;
   const sorted = (rows) => rows.sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)));
@@ -6792,6 +6793,65 @@ function decisionSignature(record6) {
   });
 }
 function createDiagnosticLog(log, now = Date.now) {
+  const session = diagnosticSessions.get(log) ?? { definitions: /* @__PURE__ */ new Map(), schemaWritten: false };
+  diagnosticSessions.set(log, session);
+  const definitions = session.definitions;
+  const intern = (field, value) => {
+    const text = JSON.stringify(value);
+    let hash = 2166136261;
+    for (let index = 0; index < text.length; index++) hash = Math.imul(hash ^ text.charCodeAt(index), 16777619);
+    let id = `${field === "text" ? "q" : "w"}${(hash >>> 0).toString(36)}`;
+    while (definitions.has(id) && definitions.get(id) !== text) id += "x";
+    if (!definitions.has(id)) {
+      definitions.set(id, text);
+      writeRecord(log, { event: field === "text" ? "diagnostic-source" : "diagnostic-context", id, [field]: value });
+    }
+    return id;
+  };
+  const write = (record6) => {
+    if (!["descent-decision", "town-decision", "offer-set", "level-arrival"].includes(String(record6.event))) {
+      writeRecord(log, record6);
+      return;
+    }
+    if (!session.schemaWritten) {
+      session.schemaWritten = true;
+      writeRecord(log, { event: "diagnostic-schema", id: "diagnostics1", unmet: ["name", "value", "threshold", "satisfiable", "source"] });
+    }
+    const {
+      requirements,
+      sources,
+      unmet,
+      blockers,
+      persona: _persona,
+      quirks: _quirks,
+      frame: _frame,
+      token: _token,
+      levelId: _levelId,
+      levelMinutes: _minutes,
+      levelTurns: _turns,
+      restlessness: _restlessness,
+      part: _part,
+      ...rest
+    } = record6;
+    const rows = Array.isArray(requirements) ? requirements : [];
+    const gaps = Array.isArray(unmet) ? unmet : rows.filter((row2) => !row2.accepted);
+    const pending = [...gaps, ...Array.isArray(blockers) ? blockers.filter((name) => !gaps.some((row2) => row2.name === name)).map((name) => ({ name, value: 0, threshold: 1 })) : []];
+    const compact = pending.map((gap) => {
+      const row2 = rows.find((row3) => row3.name === gap.name) ?? gap;
+      const why = row2.why ?? (Array.isArray(sources) && typeof row2.source === "number" ? sources[row2.source] : void 0);
+      return [gap.name, gap.value, gap.effective ?? gap.threshold, row2.satisfiable ?? null, typeof why === "string" ? intern("text", why) : null];
+    });
+    const compactRecord = { ...rest };
+    if (compactRecord.weights !== void 0) compactRecord.weights = intern("weights", compactRecord.weights);
+    if (Array.isArray(compactRecord.exclusions)) compactRecord.exclusions = compactRecord.exclusions.map((row2) => [row2[0], typeof row2[1] === "string" ? intern("text", row2[1]) : row2[1]]);
+    if (!compactRecord.repeats) {
+      delete compactRecord.repeats;
+      delete compactRecord.firstTurn;
+      delete compactRecord.lastTurn;
+    }
+    writeRecord(log, { event: rest.event, id: rest.id, character: rest.character, turn: rest.turn, depth: rest.depth, unmet: compact, ...compactRecord });
+  };
+  let routine = null;
   const decisions = /* @__PURE__ */ new Map();
   const repeat = (event, turn, scale2) => {
     const previous = decisions.get(event);
@@ -6804,7 +6864,15 @@ function createDiagnosticLog(log, now = Date.now) {
   };
   return {
     repeat,
-    decision(record6, scale2, emit = (row2) => writeRecord(log, row2)) {
+    write,
+    actionCommand(record6, situation, exploreStep) {
+      const signature = JSON.stringify([record6.character, record6.depth, record6.levelId, record6.goal, record6.command, situation]);
+      if (exploreStep && routine?.signature === signature && now() - routine.at < 1e3) return false;
+      routine = exploreStep ? { signature, at: now() } : null;
+      writeRecord(log, record6);
+      return true;
+    },
+    decision(record6, scale2, emit = write) {
       const event = String(record6.event);
       const signature = decisionSignature(record6);
       const previous = decisions.get(event);
@@ -8791,39 +8859,11 @@ function createJourney(terrain, unseenDanger, levelsPersist = () => false, now =
       turn: view.turn(),
       levelMinutes: Number(((now() - levelAt) / 6e4).toFixed(2)),
       levelTurns: view.turn() - levelTurn,
+      appetite: descentPolicy(lastPersona).appetite,
       ...data
     };
-    const emit = (entry) => {
-      const metadata = { ...entry };
-      for (const name of Object.keys(data)) delete metadata[name];
-      let payload = data;
-      if (Array.isArray(data.requirements)) {
-        const rows = data.requirements;
-        const sources = [...new Set(rows.map((row2) => row2.why))];
-        const { requirements: _requirements, persona: _persona, quirks: _quirks, blockers, ...decision2 } = data;
-        payload = {
-          unmet: [
-            ...rows.filter((row2) => !row2.accepted).map((row2) => ({ name: row2.name, value: row2.value, threshold: "effective" in row2 ? row2.effective : row2.threshold })),
-            ...Array.isArray(blockers) ? blockers.map((name) => ({ name, value: 0, threshold: 1 })) : []
-          ],
-          ...decision2,
-          appetite: descentPolicy(lastPersona).appetite,
-          requirements: rows.map((row2) => ({
-            name: row2.name,
-            value: row2.value,
-            threshold: row2.threshold,
-            ..."effective" in row2 && row2.effective !== row2.threshold ? { effective: row2.effective } : {},
-            accepted: row2.accepted,
-            satisfiable: row2.satisfiable,
-            source: sources.indexOf(row2.why)
-          })),
-          sources
-        };
-      }
-      writeRecord(log, { ...metadata, frame: tacticalKey(view), token: view.inputToken?.() ?? null, ...payload });
-    };
-    if (event === "descent-decision" || event === "town-decision") records.decision(record6, descentPolicy(lastPersona).scale, emit);
-    else emit(record6);
+    if (event === "descent-decision" || event === "town-decision") records.decision(record6, descentPolicy(lastPersona).scale);
+    else records.write(record6);
   }
   const sourceCache = /* @__PURE__ */ new WeakMap();
   const assessmentCache = /* @__PURE__ */ new WeakMap();
@@ -9246,6 +9286,7 @@ function createJourney(terrain, unseenDanger, levelsPersist = () => false, now =
         routeChecked: route2 !== null,
         candidates: result.candidates.map((row2) => [row2.action, row2.cost, row2.removed]),
         weights: result.weights,
+        debt: result.debt,
         blockers: descent.removed === null ? [] : [descent.removed],
         requirements: assessment(view, persona).requirements
       });
@@ -11580,6 +11621,26 @@ function createCharacterPlanner(options, character, records) {
     const stock = supplies(view);
     return [stock.cures, stock.poison, stock.phase + stock.escapes, stock.food, stock.fuel];
   };
+  const actionSituation = (view) => {
+    const player = view.player();
+    const cell2 = view.cell(player.grid.x, player.grid.y);
+    return JSON.stringify([
+      player.depth,
+      view.knownLevel?.()?.levelId,
+      player.hp,
+      player.maxHp,
+      player.sp,
+      player.gold,
+      player.level,
+      player.dead,
+      Object.entries(player.status).filter(([name, value]) => name !== "food" && value > 0).map(([name]) => name),
+      hungry(view),
+      resources(view),
+      view.monsters().filter((monster) => monster.visible).map((monster) => [monster.id, monster.grid, monster.hp]),
+      cell2?.feat,
+      cell2 === null ? 0 : knownCount(cell2)
+    ]);
+  };
   function observeActions(view) {
     const player = view.player();
     if (pendingAction !== null) {
@@ -11588,24 +11649,28 @@ function createCharacterPlanner(options, character, records) {
       const delta = resources(view).map((count2, index) => count2 - before.resources[index]);
       const elapsed = view.turn() - before.turn;
       const changed = elapsed !== 0 || player.depth !== before.depth || player.hp !== before.hp || player.gold !== before.gold || key(player.grid) !== before.grid || delta.some((count2) => count2 !== 0);
-      writeRecord(log, {
-        event: "action-result",
-        id: before.id,
-        character,
-        decision: before.decision,
-        frame: before.frame,
-        token: view.inputToken?.() ?? null,
-        turn: view.turn(),
-        depth: player.depth,
-        levelId: view.knownLevel?.()?.levelId ?? null,
-        command: before.command,
-        result: changed ? "observed-change" : "no-observed-change",
-        elapsed,
-        hpDelta: player.hp - before.hp,
-        goldDelta: player.gold - before.gold,
-        resourcesDelta: delta,
-        moved: key(player.grid) !== before.grid
-      });
+      const interrupted = !changed || elapsed === 0 || before.command === "walk" && key(player.grid) === before.grid || actionSituation(view) !== before.situation;
+      if (before.emitted || interrupted) {
+        if (!before.emitted) records.write(before.record);
+        records.write({
+          event: "action-result",
+          id: before.id,
+          character,
+          decision: before.decision,
+          frame: before.frame,
+          token: view.inputToken?.() ?? null,
+          turn: view.turn(),
+          depth: player.depth,
+          levelId: view.knownLevel?.()?.levelId ?? null,
+          command: before.command,
+          result: changed ? "observed-change" : "no-observed-change",
+          elapsed,
+          hpDelta: player.hp - before.hp,
+          goldDelta: player.gold - before.gold,
+          resourcesDelta: delta,
+          moved: key(player.grid) !== before.grid
+        });
+      }
       if (changed && !["hold", "rest"].includes(before.command)) {
         meaningful.push([before.id, before.turn, before.depth, before.goal, before.command, player.hp - before.hp]);
         if (meaningful.length > 20) meaningful.shift();
@@ -11953,8 +12018,11 @@ function createCharacterPlanner(options, character, records) {
       if (command !== null) {
         const player = v.player();
         const id = `${decision2}.${String(++commandId)}`;
-        writeRecord(log, { event: "action-command", id, character, decision: decision2, frame, token: v.inputToken?.() ?? null, turn: v.turn(), depth: player.depth, levelId: v.knownLevel?.()?.levelId ?? null, goal, command });
-        pendingAction = { id, decision: decision2, frame, goal, command: command.code, turn: v.turn(), depth: player.depth, hp: player.hp, gold: player.gold, grid: key(player.grid), resources: resources(v) };
+        const record6 = { event: "action-command", id, character, decision: decision2, frame, token: v.inputToken?.() ?? null, turn: v.turn(), depth: player.depth, levelId: v.knownLevel?.()?.levelId ?? null, goal, command };
+        const situation = actionSituation(v);
+        const routine = goal === "explore" && ["walk", "search", "hold"].includes(command.code) && !v.monsters().some((monster) => monster.visible);
+        const emitted = records.actionCommand(record6, situation, routine);
+        pendingAction = { id, decision: decision2, frame, goal, command: command.code, turn: v.turn(), depth: player.depth, hp: player.hp, gold: player.gold, grid: key(player.grid), resources: resources(v), record: record6, emitted, situation };
         idleWaits = goal === "wait" || goal === "endure" ? idleWaits + 1 : 0;
         quietTactics = ["wait", "endure", "step_aside"].includes(goal ?? "") && v.player().hp >= tacticHp ? quietTactics + 1 : 0;
         tacticHp = v.player().hp;

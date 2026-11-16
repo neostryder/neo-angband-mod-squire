@@ -12,38 +12,81 @@ it.each(["descent-decision", "town-decision", "offer-set"])("suppresses volatile
   let time = 0;
   const lines: string[] = [];
   const records = createDiagnosticLog((line) => lines.push(line), () => time);
+  const events = () => lines.map((line) => JSON.parse(line)).filter((row) => row.event === event);
   const record = (turn: number) => ({ event, id: `s${String(turn)}`, character: 0, turn, depth: 1, destination: 2,
     frame: String(turn), token: { revision: turn }, decision: "explore", allowed: true,
     candidates: [["explore", -1 - turn / 10000, null], ["descend", 10 + turn / 10000, null]],
     requirements: [{ name: "healing", accepted: false, satisfiable: false, value: turn / 100, threshold: 1 + turn / 10000 }] });
   for (let turn = 0; turn < 20; turn++) { time = turn * 100; records.decision(record(turn), 1); }
-  expect(lines).toHaveLength(1);
+  expect(events()).toHaveLength(1);
   time = 29999;
   records.decision(record(20), 1);
-  expect(lines).toHaveLength(1);
+  expect(events()).toHaveLength(1);
   time = 30000;
   records.decision(record(21), 1);
-  expect(JSON.parse(lines.at(-1)!)).toMatchObject({ repeats: 20, firstTurn: 1, lastTurn: 20 });
+  expect(events().at(-1)).toMatchObject({ repeats: 20, firstTurn: 1, lastTurn: 20 });
   records.decision({ ...record(22), decision: "descend" }, 1);
   records.decision({ ...record(23), decision: "descend", destination: 3 }, 1);
   records.decision({ ...record(24), decision: "descend", destination: 3, candidates: [["descend", 10, "no-light"]] }, 1);
-  expect(lines).toHaveLength(5);
+  expect(events()).toHaveLength(5);
 });
 
 it("scales the repeat interval and compares candidate sets independent of order", () => {
   let time = 0;
   const lines: string[] = [];
   const records = createDiagnosticLog((line) => lines.push(line), () => time);
+  const events = () => lines.map((line) => JSON.parse(line)).filter((row) => row.event === "offer-set");
   const record = { event: "offer-set", character: 0, turn: 0, candidates: [["explore", 0, 0, 40, null], ["rest", 0, 0, 40, null]], exclusions: [["fight", "no-target"]] };
   records.decision(record, 1.5);
   time = 30000;
   records.decision({ ...record, turn: 10, candidates: [...record.candidates].reverse() }, 1.5);
-  expect(lines).toHaveLength(1);
+  expect(events()).toHaveLength(1);
   time = 45000;
   records.decision({ ...record, turn: 20 }, 1.5);
-  expect(JSON.parse(lines.at(-1)!)).toMatchObject({ repeats: 1, firstTurn: 10, lastTurn: 10 });
+  expect(events().at(-1)).toMatchObject({ repeats: 1, firstTurn: 10, lastTurn: 10 });
   records.decision({ ...record, turn: 21, exclusions: [["fight", "unsafe-route"]] }, 1.5);
-  expect(lines).toHaveLength(3);
+  expect(events()).toHaveLength(3);
+});
+
+it("writes unmet requirements and source sentences once per session in compact decisions", () => {
+  const lines: string[] = [];
+  const log = (line: string) => { lines.push(line); };
+  const records = createDiagnosticLog(log);
+  const why = "a town route and purchase gold exist; entered stock permits buying or stock is unverified";
+  const record = { event: "descent-decision", id: "s1", character: 0, turn: 10, depth: 1, destination: 2, frame: "frame", token: { revision: 10 },
+    decision: "explore", allowed: false, routeChecked: false, repeats: 0, firstTurn: 10, lastTurn: 10,
+    candidates: [["recover", -0.75, "no-safe-recovery"], ["fight", -1.5, "no-useful-encounter"], ["explore", -1.25, null], ["descend", 10, "no-checked-down-route"], ["resupply", 0, "no-valuable-purchase-route"]],
+    weights: { progress: 3, uncertainty: 1.55, engagement: 1.15, training: 0.75, travel: 1.15, exploration: 1.25 },
+    requirements: [{ name: "food", value: 3, threshold: 2, accepted: true, satisfiable: true, why }, { name: "healing", value: 0, threshold: 1, accepted: false, satisfiable: true, why }] };
+  records.write(record);
+  createDiagnosticLog(log).write({ ...record, id: "s2", character: 1 });
+  const events = lines.map((line) => JSON.parse(line));
+  const decisions = events.filter((event) => event.event === "descent-decision");
+  expect(decisions).toHaveLength(2);
+  expect(decisions[0].unmet).toEqual([["healing", 0, 1, true, expect.any(String)]]);
+  expect(decisions[0].requirements).toBeUndefined();
+  expect(decisions[0].frame).toBeUndefined();
+  expect(events.filter((event) => event.event === "diagnostic-source" && event.text === why)).toHaveLength(1);
+  expect(events.find((event) => event.id === decisions[0].unmet[0][4]).text).toBe(why);
+  expect(events.find((event) => event.id === decisions[0].weights).weights).toEqual(record.weights);
+  expect(lines.filter((line) => line.includes('"event":"descent-decision"')).every((line) => Buffer.byteLength(line) < 600)).toBe(true);
+});
+
+it("samples unchanged exploration commands while retaining every other action", () => {
+  let time = 0;
+  const lines: string[] = [];
+  const records = createDiagnosticLog((line) => lines.push(line), () => time);
+  const command = { event: "action-command", id: "a1", goal: "explore", command: { code: "walk", dir: 6 } };
+  expect(records.actionCommand(command, "safe", true)).toBe(true);
+  time = 100;
+  expect(records.actionCommand({ ...command, id: "a2" }, "safe", true)).toBe(false);
+  time = 1000;
+  expect(records.actionCommand({ ...command, id: "a3" }, "safe", true)).toBe(true);
+  time = 1100;
+  expect(records.actionCommand({ ...command, id: "a4" }, "injured", true)).toBe(true);
+  expect(records.actionCommand({ ...command, id: "a5", command: { code: "search" } }, "injured", true)).toBe(true);
+  for (const goal of ["fight", "shop", "retreat"]) expect(records.actionCommand({ ...command, goal }, "safe", false)).toBe(true);
+  expect(lines).toHaveLength(7);
 });
 
 it("keeps linked diagnostic parts below truncation without dropping unmet requirements", () => {

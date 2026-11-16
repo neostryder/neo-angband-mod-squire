@@ -116,14 +116,14 @@ describe("round 13 town and descent progress", () => {
       return [...joined.values()];
     };
     expect(events().filter((event) => event.event === "descent-decision")).toHaveLength(1);
-    expect(events().find((event) => event.event === "level-arrival").requirements).toHaveLength(10);
-    expect(events().find((event) => event.event === "descent-decision").requirements).toEqual(expect.arrayContaining([expect.objectContaining({ name: "healing", value: 0, threshold: 1, satisfiable: false })]));
+    expect(events().find((event) => event.event === "level-arrival").requirements).toBeUndefined();
+    expect(events().find((event) => event.event === "descent-decision").unmet).toEqual(expect.arrayContaining([["healing", 0, 1, false, expect.any(String)]]));
     for (const event of ["descent-decision"]) {
       const line = logs.find((entry) => entry.includes(`"event":"${event}"`));
       expect(line).toBeDefined();
       expect(line!.length).toBeLessThan(1900);
       const data = events().find((entry) => entry.event === event);
-      expect(data.unmet).toEqual(expect.arrayContaining([expect.objectContaining({ name: "healing", value: 0, threshold: 1 })]));
+      expect(data.unmet).toEqual(expect.arrayContaining([expect.arrayContaining(["healing", 0, 1])]));
       expect(line!.indexOf('"unmet"')).toBeGreaterThan(0);
       expect(logs.filter((entry) => entry.startsWith("{")).every((entry) => entry.length <= 1800)).toBe(true);
     }
@@ -135,7 +135,7 @@ describe("round 13 town and descent progress", () => {
     expect(events().filter((event) => event.event === "inventory-minute").at(-1)).toMatchObject({ food: 3, cures: 0, escapes: 0, lightTurns: 5000, flasks: 0, gold: 0 });
   });
 
-  it("puts unmet town requirements before the full source-indexed list", () => {
+  it("puts unmet town requirements first and resolves session source IDs", () => {
     const logs: string[] = [];
     const w = world({ map: ROOM, player: { depth: 2, level: 3, maxLevel: 3, hp: 30, maxHp: 30, gold: 300 },
       pack: ["5 Rations of Food"], worn: ["a Wooden Torch (5000 turns)"] });
@@ -144,9 +144,11 @@ describe("round 13 town and descent progress", () => {
     const line = logs.find((entry) => entry.includes('"event":"town-decision"'))!;
     expect(line.length).toBeLessThan(1900);
     const data = JSON.parse(line);
-    expect(data.unmet).toEqual(expect.arrayContaining([expect.objectContaining({ name: "healing", value: 0, threshold: 1 })]));
-    expect(data.sources[data.requirements.find((row: { name: string }) => row.name === "healing").source]).toContain("town route");
-    expect(line.indexOf('"unmet"')).toBeLessThan(line.indexOf('"requirements"'));
+    expect(data.unmet).toEqual(expect.arrayContaining([expect.arrayContaining(["healing", 0, 1])]));
+    const source = data.unmet.find((row: unknown[]) => row[0] === "healing")[4];
+    expect(logs.filter((line) => line.startsWith("{")).map((line) => JSON.parse(line)).find((row) => row.id === source).text).toContain("town route");
+    expect(data.requirements).toBeUndefined();
+    expect(line.indexOf('"unmet"')).toBeLessThan(line.indexOf('"decision"'));
   });
 
   it("retains exploration when the final arrival-stair check removes the only stair offer", () => {
@@ -2126,7 +2128,7 @@ describe("fresh character reserve returns", () => {
     const journey = createJourney(w.terrain, undefined, undefined, () => 0, (line) => logs.push(line));
     expect(journey.dive(w.view, defaultPersona(), cause === "recall").allowed).toBe(false);
     const event = logs.filter((line) => line.startsWith("{")).map((line) => JSON.parse(line)).find((entry) => entry.event === "descent-decision");
-    expect(event.unmet.map((row: { name: string }) => row.name)).toContain(cause === "town" ? "townDeparture" : "recall-pending");
+    expect(event.unmet.map((row: unknown[]) => row[0])).toContain(cause === "town" ? "townDeparture" : "recall-pending");
   });
 
   it("leaves a breeder population that grows despite a cheap clearing forecast", () => {
@@ -2194,7 +2196,7 @@ describe("fresh character reserve returns", () => {
     expect(journey.dive(w.view, defaultPersona()).allowed).toBe(true);
     const parts = logs.filter((line) => line.includes('"event":"descent-decision"')).map((line) => JSON.parse(line));
     const event = Object.assign({}, ...parts.filter((part) => part.id === parts.at(-1).id));
-    expect(event.unmet.map((row: { name: string }) => row.name)).not.toContain("destinationSupplies");
+    expect(event.unmet.map((row: unknown[]) => row[0])).not.toContain("destinationSupplies");
     expect(event.candidates.some((row: unknown[]) => row[0] === "descend" && row[2] === null)).toBe(true);
   });
 

@@ -22,6 +22,52 @@ import { createDecisionMemory, stuckThresholds } from "./decision-memory.js";
 
 const CORRIDOR = ["########", "#.@....#", "#.#### #", "########"];
 
+it("samples exploration records without losing the last twenty actions at death", () => {
+  let time = 0;
+  const row = `#.@${".".repeat(80)},#`;
+  const w = world({ map: ["#".repeat(row.length), row, "#".repeat(row.length)], player: { depth: 1, level: 4, maxLevel: 4, hp: 31, maxHp: 31, gold: 0, status: { food: 500 } }, worn: ["a Wooden Torch (5000 turns)"] });
+  const lines: string[] = [];
+  const p = createGoalPlanner({ cfg: defaultCfg(), terrain: w.terrain, persona: defaultPersona(), log: (line) => lines.push(line), chaos: false, now: () => time });
+  for (let index = 0; index < 21; index++) {
+    time = index * 100;
+    const q = reflexed(p.ask(w.view));
+    const command = q.plan.step(w.view, w.act);
+    expect(command?.code).toBe("walk");
+    const direction = DIRECTIONS.find((dir) => dir.key === command?.dir)!;
+    w.moveTo({ x: w.at().x + direction.dx, y: w.at().y + direction.dy });
+    w.advance(10);
+    q.plan.end?.(w.view);
+  }
+  p.death?.(w.view);
+  const events = lines.filter((line) => line.startsWith("{")).map((line) => JSON.parse(line));
+  expect(events.filter((event) => event.event === "action-command")).toHaveLength(3);
+  expect(events.filter((event) => event.event === "action-result")).toHaveLength(3);
+  expect(events.filter((event) => event.event === "death-actions").flatMap((event) => event.actions ?? [])).toHaveLength(20);
+});
+
+it.each(["damage", "blocked", "creature", "status"])("retains a sampled exploration command when its result has %s", (change) => {
+  let time = 0;
+  const w = world({ map: ["##########", "#.@.....,#", "##########"], player: { depth: 1, level: 4, maxLevel: 4, hp: 31, maxHp: 31, gold: 0, status: { food: 500 } }, worn: ["a Wooden Torch (5000 turns)"] });
+  const lines: string[] = [];
+  const p = createGoalPlanner({ cfg: defaultCfg(), terrain: w.terrain, persona: defaultPersona(), log: (line) => lines.push(line), chaos: false, now: () => time });
+  for (let index = 0; index < 2; index++) {
+    time = index * 100;
+    const q = reflexed(p.ask(w.view));
+    const command = q.plan.step(w.view, w.act);
+    expect(command?.code).toBe("walk");
+    const direction = DIRECTIONS.find((dir) => dir.key === command?.dir)!;
+    if (index === 0 || change !== "blocked") w.moveTo({ x: w.at().x + direction.dx, y: w.at().y + direction.dy });
+    if (index === 1 && change === "damage") w.setPlayer({ hp: 30 });
+    if (index === 1 && change === "status") w.setPlayer({ status: { afraid: 10 } });
+    if (index === 1 && change === "creature") w.setMonsters([{ grid: { x: 6, y: 1 }, hp: 10, maxHp: 10 }]);
+    w.advance(10);
+    q.plan.end?.(w.view);
+  }
+  const events = lines.filter((line) => line.startsWith("{")).map((line) => JSON.parse(line));
+  expect(events.filter((event) => event.event === "action-command")).toHaveLength(2);
+  expect(events.filter((event) => event.event === "action-result")).toHaveLength(2);
+});
+
 it.each([true, false])("links twenty actions at death with a terminal input available %s", (terminal) => {
   const w = world({ map: ["#######", "#.@...#", "#######"], player: { cls: "Warrior", depth: 1, level: 5, maxLevel: 5, hp: 100, maxHp: 100, blows: 100, gold: 0 },
     worn: ["a Dagger (1d4) (+0,+0)", "a Wooden Torch (5000 turns)"], pack: ["5 Rations of Food"],

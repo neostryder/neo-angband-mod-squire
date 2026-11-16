@@ -47,6 +47,8 @@ export function writeRecord(log: (line: string) => void, record: Readonly<Record
 
 type DiagnosticRecord = Readonly<Record<string, unknown>>;
 
+const diagnosticSessions = new WeakMap<(line: string) => void, { definitions: Map<string, string>; schemaWritten: boolean }>();
+
 /** The signature describes a choice rather than the clock that evaluated it. */
 function decisionSignature(record: DiagnosticRecord): string {
   const coarse = (value: unknown, step: number) => typeof value === "number" && Number.isFinite(value) ? Math.round(value / step) * step : value;
@@ -62,6 +64,44 @@ function decisionSignature(record: DiagnosticRecord): string {
 }
 
 export function createDiagnosticLog(log: (line: string) => void, now: () => number = Date.now) {
+  const session = diagnosticSessions.get(log) ?? { definitions: new Map<string, string>(), schemaWritten: false };
+  diagnosticSessions.set(log, session);
+  const definitions = session.definitions;
+  const intern = (field: string, value: unknown): string => {
+    const text = JSON.stringify(value);
+    let hash = 2166136261;
+    for (let index = 0; index < text.length; index++) hash = Math.imul(hash ^ text.charCodeAt(index), 16777619);
+    let id = `${field === "text" ? "q" : "w"}${(hash >>> 0).toString(36)}`;
+    while (definitions.has(id) && definitions.get(id) !== text) id += "x";
+    if (!definitions.has(id)) {
+      definitions.set(id, text);
+      writeRecord(log, { event: field === "text" ? "diagnostic-source" : "diagnostic-context", id, [field]: value });
+    }
+    return id;
+  };
+  const write = (record: DiagnosticRecord): void => {
+    if (!["descent-decision", "town-decision", "offer-set", "level-arrival"].includes(String(record.event))) { writeRecord(log, record); return; }
+    if (!session.schemaWritten) {
+      session.schemaWritten = true;
+      writeRecord(log, { event: "diagnostic-schema", id: "diagnostics1", unmet: ["name", "value", "threshold", "satisfiable", "source"] });
+    }
+    const { requirements, sources, unmet, blockers, persona: _persona, quirks: _quirks, frame: _frame, token: _token, levelId: _levelId,
+      levelMinutes: _minutes, levelTurns: _turns, restlessness: _restlessness, part: _part, ...rest } = record;
+    const rows = Array.isArray(requirements) ? requirements as Record<string, unknown>[] : [];
+    const gaps = Array.isArray(unmet) ? unmet as Record<string, unknown>[] : rows.filter((row) => !row.accepted);
+    const pending: Record<string, unknown>[] = [...gaps, ...(Array.isArray(blockers) ? blockers.filter((name) => !gaps.some((row) => row.name === name)).map((name) => ({ name, value: 0, threshold: 1 })) : [])];
+    const compact = pending.map((gap) => {
+      const row = rows.find((row) => row.name === gap.name) ?? gap;
+      const why = row.why ?? (Array.isArray(sources) && typeof row.source === "number" ? sources[row.source] : undefined);
+      return [gap.name, gap.value, gap.effective ?? gap.threshold, row.satisfiable ?? null, typeof why === "string" ? intern("text", why) : null];
+    });
+    const compactRecord: Record<string, unknown> = { ...rest };
+    if (compactRecord.weights !== undefined) compactRecord.weights = intern("weights", compactRecord.weights);
+    if (Array.isArray(compactRecord.exclusions)) compactRecord.exclusions = compactRecord.exclusions.map((row: unknown[]) => [row[0], typeof row[1] === "string" ? intern("text", row[1]) : row[1]]);
+    if (!compactRecord.repeats) { delete compactRecord.repeats; delete compactRecord.firstTurn; delete compactRecord.lastTurn; }
+    writeRecord(log, { event: rest.event, id: rest.id, character: rest.character, turn: rest.turn, depth: rest.depth, unmet: compact, ...compactRecord });
+  };
+  let routine: { signature: string; at: number } | null = null;
   const decisions = new Map<string, { signature: string; at: number; turn: number; repeats: number; firstTurn: unknown; lastTurn: unknown }>();
   const repeat = (event: string, turn: number, scale: number): boolean => {
     const previous = decisions.get(event);
@@ -74,7 +114,15 @@ export function createDiagnosticLog(log: (line: string) => void, now: () => numb
   };
   return {
     repeat,
-    decision(record: DiagnosticRecord, scale: number, emit: (record: DiagnosticRecord) => void = (row) => writeRecord(log, row)): void {
+    write,
+    actionCommand(record: DiagnosticRecord, situation: string, exploreStep: boolean): boolean {
+      const signature = JSON.stringify([record.character, record.depth, record.levelId, record.goal, record.command, situation]);
+      if (exploreStep && routine?.signature === signature && now() - routine.at < 1000) return false;
+      routine = exploreStep ? { signature, at: now() } : null;
+      writeRecord(log, record);
+      return true;
+    },
+    decision(record: DiagnosticRecord, scale: number, emit: (record: DiagnosticRecord) => void = write): void {
       const event = String(record.event);
       const signature = decisionSignature(record);
       const previous = decisions.get(event);

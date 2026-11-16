@@ -2012,11 +2012,19 @@ function createCharacterPlanner(options: GoalPlannerOptions, character: number, 
     }
   };
   let actionId = 0;
-  let pendingAction: { id: string; decision: string; frame: string; goal: Goal | null; command: string; turn: number; depth: number; hp: number; gold: number; grid: string; resources: readonly number[] } | null = null;
+  let pendingAction: { id: string; decision: string; frame: string; goal: Goal | null; command: string; turn: number; depth: number; hp: number; gold: number; grid: string; resources: readonly number[]; record: Readonly<Record<string, unknown>>; emitted: boolean; situation: string } | null = null;
   const meaningful: unknown[][] = [];
   let lastExit: { goal: Goal; endpoint: string; turn: number; frame: string } | null = null;
   let deathLogged = false;
   const resources = (view: AgentView): readonly number[] => { const stock = supplies(view); return [stock.cures, stock.poison, stock.phase + stock.escapes, stock.food, stock.fuel]; };
+  const actionSituation = (view: AgentView): string => {
+    const player = view.player();
+    const cell = view.cell(player.grid.x, player.grid.y);
+    return JSON.stringify([player.depth, view.knownLevel?.()?.levelId, player.hp, player.maxHp, player.sp, player.gold, player.level, player.dead,
+      Object.entries(player.status).filter(([name, value]) => name !== "food" && value > 0).map(([name]) => name), hungry(view), resources(view),
+      view.monsters().filter((monster) => monster.visible).map((monster) => [monster.id, monster.grid, monster.hp]),
+      cell?.feat, cell === null ? 0 : knownCount(cell)]);
+  };
   function observeActions(view: AgentView): void {
     const player = view.player();
     if (pendingAction !== null) {
@@ -2025,8 +2033,12 @@ function createCharacterPlanner(options: GoalPlannerOptions, character: number, 
       const delta = resources(view).map((count, index) => count - before.resources[index]!);
       const elapsed = view.turn() - before.turn;
       const changed = elapsed !== 0 || player.depth !== before.depth || player.hp !== before.hp || player.gold !== before.gold || key(player.grid) !== before.grid || delta.some((count) => count !== 0);
-      writeRecord(log, { event: "action-result", id: before.id, character, decision: before.decision, frame: before.frame, token: view.inputToken?.() ?? null, turn: view.turn(), depth: player.depth, levelId: view.knownLevel?.()?.levelId ?? null,
-        command: before.command, result: changed ? "observed-change" : "no-observed-change", elapsed, hpDelta: player.hp - before.hp, goldDelta: player.gold - before.gold, resourcesDelta: delta, moved: key(player.grid) !== before.grid });
+      const interrupted = !changed || elapsed === 0 || before.command === "walk" && key(player.grid) === before.grid || actionSituation(view) !== before.situation;
+      if (before.emitted || interrupted) {
+        if (!before.emitted) records.write(before.record);
+        records.write({ event: "action-result", id: before.id, character, decision: before.decision, frame: before.frame, token: view.inputToken?.() ?? null, turn: view.turn(), depth: player.depth, levelId: view.knownLevel?.()?.levelId ?? null,
+          command: before.command, result: changed ? "observed-change" : "no-observed-change", elapsed, hpDelta: player.hp - before.hp, goldDelta: player.gold - before.gold, resourcesDelta: delta, moved: key(player.grid) !== before.grid });
+      }
       if (changed && !["hold", "rest"].includes(before.command)) {
         meaningful.push([before.id, before.turn, before.depth, before.goal, before.command, player.hp - before.hp]);
         if (meaningful.length > 20) meaningful.shift();
@@ -2421,8 +2433,11 @@ function createCharacterPlanner(options: GoalPlannerOptions, character: number, 
       if (command !== null) {
         const player = v.player();
         const id = `${decision}.${String(++commandId)}`;
-        writeRecord(log, { event: "action-command", id, character, decision, frame, token: v.inputToken?.() ?? null, turn: v.turn(), depth: player.depth, levelId: v.knownLevel?.()?.levelId ?? null, goal, command });
-        pendingAction = { id, decision, frame, goal, command: command.code, turn: v.turn(), depth: player.depth, hp: player.hp, gold: player.gold, grid: key(player.grid), resources: resources(v) };
+        const record = { event: "action-command", id, character, decision, frame, token: v.inputToken?.() ?? null, turn: v.turn(), depth: player.depth, levelId: v.knownLevel?.()?.levelId ?? null, goal, command };
+        const situation = actionSituation(v);
+        const routine = goal === "explore" && ["walk", "search", "hold"].includes(command.code) && !v.monsters().some((monster) => monster.visible);
+        const emitted = records.actionCommand(record, situation, routine);
+        pendingAction = { id, decision, frame, goal, command: command.code, turn: v.turn(), depth: player.depth, hp: player.hp, gold: player.gold, grid: key(player.grid), resources: resources(v), record, emitted, situation };
         idleWaits = goal === "wait" || goal === "endure" ? idleWaits + 1 : 0;
         quietTactics = ["wait", "endure", "step_aside"].includes(goal ?? "") && v.player().hp >= tacticHp ? quietTactics + 1 : 0;
         tacticHp = v.player().hp;
