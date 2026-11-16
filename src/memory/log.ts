@@ -102,12 +102,20 @@ export function createDiagnosticLog(log: (line: string) => void, now: () => numb
     writeRecord(log, { event: rest.event, id: rest.id, character: rest.character, turn: rest.turn, depth: rest.depth, unmet: compact, ...compactRecord });
   };
   let routine: { signature: string; at: number } | null = null;
+  const counters = new Map(["descent-decision", "town-decision", "offer-set"].map((event) => [event, { emitted: 0, suppressed: 0 }]));
+  const takeCounters = (): Record<string, { emitted: number; suppressed: number }> => {
+    const result = Object.fromEntries([...counters].map(([event, count]) => [event, { ...count }]));
+    for (const count of counters.values()) { count.emitted = 0; count.suppressed = 0; }
+    return result;
+  };
   const decisions = new Map<string, { signature: string; at: number; turn: number; repeats: number; firstTurn: unknown; lastTurn: unknown }>();
   const repeat = (event: string, turn: number, scale: number): boolean => {
     const previous = decisions.get(event);
     if (previous === undefined || turn < previous.turn || now() - previous.at >= 30000 * scale) return false;
     if (previous.repeats === 0) previous.firstTurn = turn;
     previous.repeats += 1;
+    const count = counters.get(event);
+    if (count !== undefined) count.suppressed += 1;
     previous.lastTurn = turn;
     previous.turn = turn;
     return true;
@@ -115,6 +123,7 @@ export function createDiagnosticLog(log: (line: string) => void, now: () => numb
   return {
     repeat,
     write,
+    takeCounters,
     actionCommand(record: DiagnosticRecord, situation: string, exploreStep: boolean): boolean {
       const signature = JSON.stringify([record.character, record.depth, record.levelId, record.goal, record.command, situation]);
       if (exploreStep && routine?.signature === signature && now() - routine.at < 1000) return false;
@@ -133,6 +142,8 @@ export function createDiagnosticLog(log: (line: string) => void, now: () => numb
         firstTurn: same && previous.repeats > 0 ? previous.firstTurn : record.turn,
         lastTurn: same && previous.repeats > 0 ? previous.lastTurn : record.turn,
         ...(!same && previous !== undefined && previous.repeats > 0 ? { previousRepeats: { count: previous.repeats, firstTurn: previous.firstTurn, lastTurn: previous.lastTurn } } : {}) });
+      const count = counters.get(event);
+      if (count !== undefined) count.emitted += 1;
       decisions.set(event, { signature, at: now(), turn, repeats: 0, firstTurn: record.turn, lastTurn: record.turn });
     },
   };

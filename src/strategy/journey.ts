@@ -102,6 +102,7 @@ export function createJourney(terrain: Terrain, unseenDanger?: (view: AgentView)
   let levelTurn = 0;
   let levelAt = now();
   let inventoryAt = -Infinity;
+  let inventoryTime = -Infinity;
   let lastDescentData: Record<string, unknown> | null = null;
   let diagnosticId = 0;
   let returnStock: ReturnType<typeof supplies> | null = null;
@@ -910,10 +911,11 @@ export function createJourney(terrain: Terrain, unseenDanger?: (view: AgentView)
       const readiness = assessment(view);
       diagnostic("level-arrival", view, { persona: lastPersona?.sliders ?? null, quirks: lastPersona?.quirks ?? null, requirements: readiness.requirements, restlessness: Number(readiness.restlessness.toFixed(1)), decision: readiness.hard.length + readiness.soft.length === 0 ? "ready" : "prepare or explore" });
     }
-    if (turn < inventoryAt || turn - inventoryAt >= 600) {
+    if (turn < inventoryAt || turn - inventoryAt >= 600 || now() - inventoryTime >= 60000) {
       const stock = supplies(view);
-      diagnostic("inventory-minute", view, { food: stock.food, cures: stock.cures, escapes: stock.phase + stock.escapes, lightTurns: stock.lightTurns, flasks: stock.flasks, gold: player.gold });
+      diagnostic("inventory-minute", view, { food: stock.food, cures: stock.cures, escapes: stock.phase + stock.escapes, lightTurns: stock.lightTurns, flasks: stock.flasks, gold: player.gold, decisionEvents: records.takeCounters() });
       inventoryAt = turn;
+      inventoryTime = now();
     }
     expired = state.expired;
     anchor = state.anchor;

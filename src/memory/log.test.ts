@@ -89,6 +89,71 @@ it("samples unchanged exploration commands while retaining every other action", 
   expect(lines).toHaveLength(7);
 });
 
+it("counts suppressed decisions across minute boundaries including cached repeats", () => {
+  let time = 0;
+  const records = createDiagnosticLog(() => {}, () => time);
+  for (const event of ["descent-decision", "town-decision", "offer-set"]) {
+    const record = { event, turn: 0, decision: "explore" };
+    records.decision(record, 1);
+    records.decision({ ...record, turn: 1 }, 1);
+    expect(records.repeat(event, 2, 1)).toBe(true);
+  }
+  expect(records.takeCounters()).toEqual(Object.fromEntries(["descent-decision", "town-decision", "offer-set"].map((event) => [event, { emitted: 1, suppressed: 2 }])));
+  expect(records.takeCounters()["descent-decision"]).toEqual({ emitted: 0, suppressed: 0 });
+  time = 30000;
+  records.decision({ event: "descent-decision", turn: 3, decision: "explore" }, 1);
+  expect(records.takeCounters()["descent-decision"]).toEqual({ emitted: 1, suppressed: 0 });
+});
+
+it.each([0.5, 1, 1.5])("keeps 30 minutes at observed event rates below 6 MiB with interval scale %s", (scale) => {
+  let time = 0;
+  let bytes = 0;
+  let minutes = 0;
+  const totals: Record<string, { emitted: number; suppressed: number }> = {};
+  const records = createDiagnosticLog((line) => {
+    bytes += Buffer.byteLength(`2026-11-16T00:00:00.000Z INFO  [mod:squire] ${line}\n`);
+    if (JSON.parse(line).event === "inventory-minute") minutes++;
+  }, () => time);
+  const requirements = ["level", "healing", "escapes", "food"].map((name) => ({ name, value: 0, threshold: 1, accepted: false, satisfiable: false, why: "no checked source on this level" }));
+  const weights = { progress: 3, uncertainty: 1.55, engagement: 1.15, training: 0.75, travel: 1.15, exploration: 1.25 };
+  const forecast = { hp: { lower: 2, mean: 20, upper: 80, exact: false }, scenario: 30, horizon: 10, actions: 2, complete: false, recontact: 8, endpoint: "position:3,4", loss: { lower: 0, mean: 4, upper: 12 }, assumptions: ["unknown-hp", "poison-duration"] };
+  for (let tick = 0; tick < 30 * 60 * 28; tick++) {
+    time = tick * 1000 / 28;
+    const turn = Math.floor(tick * 40 / 28);
+    const depth = 1 + Math.floor(time / 180000);
+    const base = { id: `s${String(tick)}`, character: 0, turn, depth, levelId: depth, frame: String(tick), token: { revision: tick } };
+    const decision = Math.floor(time / 15000) % 2 === 0 ? "explore" : "descend";
+    if (tick % 4 === 0) records.decision({ ...base, event: "descent-decision", destination: depth + 1, decision, allowed: true, routeChecked: true, requirements, weights,
+      debt: { level: 1, maxHp: 0, healing: 1, escapes: 1, food: 1, poison: 0 }, candidates: [["recover", -0.75, "no-safe-recovery"], ["fight", -1.5, "no-useful-encounter"], ["explore", -1.25, null], ["descend", 10 + tick / 1000000, null], ["resupply", 0, "no-valuable-purchase-route"]] }, scale);
+    if (tick % 40 === 0) records.decision({ ...base, event: "town-decision", destination: 0, decision: "rank town lower; purchase or route lost value", actionable: false, requirements, weights,
+      candidates: [["resupply", 800 + tick / 1000000, "no-affordable-unmet-purchases"]], restockValue: 0, restockCost: 800 }, scale);
+    if (tick % 56 === 0) {
+      records.decision({ ...base, event: "offer-set", candidates: [[decision, 0.02, 0, 40, null]], exclusions: [["fight", "not offered: no visible target within pursuit reach"], ["rest", "not offered: preconditions absent"]] }, scale);
+      records.write({ ...base, event: "action-offer", goal: decision, action: { goal: decision, frame: base.frame }, forecast, carried: [0, 0, 0, 0, 5000] });
+    }
+    if (tick % 7 === 0) {
+      const routine = time % 60000 < 48000;
+      const goal = routine ? "explore" : time % 60000 < 56000 ? "fight" : "shop";
+      const command = { code: routine ? "walk" : goal === "fight" ? "melee" : "buy", dir: 6 };
+      const emitted = records.actionCommand({ ...base, event: "action-command", decision: `a${String(tick)}`, goal, command }, String(depth), routine);
+      if (emitted) records.write({ ...base, event: "action-result", decision: `a${String(tick)}`, command: command.code, result: "observed-change", elapsed: 10, hpDelta: routine ? 0 : -1, goldDelta: goal === "shop" ? -20 : 0, resourcesDelta: [0, 0, 0, 0, 0], moved: routine });
+    }
+    if (tick % 280 === 0) records.write({ ...base, event: "action-refused", goal: "phase", command: { code: "read" }, reason: "the selected scroll is no longer carried" });
+    if ((tick + 1) % (60 * 28) === 0) {
+      const decisionEvents = records.takeCounters();
+      for (const [event, count] of Object.entries(decisionEvents)) { const total = totals[event] ??= { emitted: 0, suppressed: 0 }; total.emitted += count.emitted; total.suppressed += count.suppressed; }
+      records.write({ ...base, event: "inventory-minute", food: 0, cures: 0, escapes: 0, lightTurns: 5000, flasks: 0, gold: 0, decisionEvents });
+      records.write({ ...base, event: "town-return", purchases: [{ kind: "healing", quantity: 1, spent: 20 }], goldSpent: 20 });
+    }
+  }
+  records.write({ event: "death-actions", id: "death0", character: 0, turn: 72000, depth: 10, actions: Array.from({ length: 20 }, (_, index) => [`a${String(index)}`, 71800 + index * 10, 10, "fight", "melee", -1]) });
+  expect(minutes).toBe(30);
+  expect(totals["descent-decision"]!.emitted + totals["descent-decision"]!.suppressed).toBe(12600);
+  expect(bytes).toBeLessThan(6 * 1024 * 1024);
+  expect(totals["descent-decision"]!.suppressed).toBeGreaterThan(12000);
+  console.info(`30-minute diagnostic log: scale ${String(scale)}, ${String(bytes)} bytes`);
+});
+
 it("keeps linked diagnostic parts below truncation without dropping unmet requirements", () => {
   const lines: string[] = [];
   const requirements = Array.from({ length: 30 }, (_, index) => ({ name: `gap${String(index)}`, value: index, threshold: 40, predicate: "a checked route and an affordable observed purchase are required" }));

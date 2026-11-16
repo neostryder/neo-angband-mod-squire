@@ -133,6 +133,21 @@ describe("round 13 town and descent progress", () => {
     expect(events().filter((event) => event.event === "descent-decision").at(-1).repeats).toBe(9);
     expect(events().filter((event) => event.event === "inventory-minute")).toHaveLength(2);
     expect(events().filter((event) => event.event === "inventory-minute").at(-1)).toMatchObject({ food: 3, cures: 0, escapes: 0, lightTurns: 5000, flasks: 0, gold: 0 });
+    expect(events().filter((event) => event.event === "inventory-minute").at(-1).decisionEvents["descent-decision"]).toEqual({ emitted: 1, suppressed: 9 });
+  });
+
+  it("records minute counters when game turns stop advancing", () => {
+    let time = 0;
+    const logs: string[] = [];
+    const w = suppliedWorld({ map: ["######", "#.@>.#", "######"], player: { depth: 1, level: 4, maxLevel: 4, hp: 31, maxHp: 31, gold: 0 } });
+    const journey = createJourney(w.terrain, undefined, undefined, () => time, (line) => logs.push(line));
+    for (let index = 0; index < 10; index++) journey.dive(w.view, defaultPersona());
+    time = 60000;
+    journey.dive(w.view, defaultPersona());
+    const minutes = logs.filter((line) => line.includes('"event":"inventory-minute"')).map((line) => JSON.parse(line));
+    expect(minutes).toHaveLength(2);
+    expect(minutes[1].turn).toBe(minutes[0].turn);
+    expect(minutes[1].decisionEvents["descent-decision"]).toEqual({ emitted: 1, suppressed: 9 });
   });
 
   it("puts unmet town requirements first and resolves session source IDs", () => {

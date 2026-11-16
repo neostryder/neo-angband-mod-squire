@@ -6852,12 +6852,23 @@ function createDiagnosticLog(log, now = Date.now) {
     writeRecord(log, { event: rest.event, id: rest.id, character: rest.character, turn: rest.turn, depth: rest.depth, unmet: compact, ...compactRecord });
   };
   let routine = null;
+  const counters = new Map(["descent-decision", "town-decision", "offer-set"].map((event) => [event, { emitted: 0, suppressed: 0 }]));
+  const takeCounters = () => {
+    const result = Object.fromEntries([...counters].map(([event, count2]) => [event, { ...count2 }]));
+    for (const count2 of counters.values()) {
+      count2.emitted = 0;
+      count2.suppressed = 0;
+    }
+    return result;
+  };
   const decisions = /* @__PURE__ */ new Map();
   const repeat = (event, turn, scale2) => {
     const previous = decisions.get(event);
     if (previous === void 0 || turn < previous.turn || now() - previous.at >= 3e4 * scale2) return false;
     if (previous.repeats === 0) previous.firstTurn = turn;
     previous.repeats += 1;
+    const count2 = counters.get(event);
+    if (count2 !== void 0) count2.suppressed += 1;
     previous.lastTurn = turn;
     previous.turn = turn;
     return true;
@@ -6865,6 +6876,7 @@ function createDiagnosticLog(log, now = Date.now) {
   return {
     repeat,
     write,
+    takeCounters,
     actionCommand(record6, situation, exploreStep) {
       const signature = JSON.stringify([record6.character, record6.depth, record6.levelId, record6.goal, record6.command, situation]);
       if (exploreStep && routine?.signature === signature && now() - routine.at < 1e3) return false;
@@ -6886,6 +6898,8 @@ function createDiagnosticLog(log, now = Date.now) {
         lastTurn: same3 && previous.repeats > 0 ? previous.lastTurn : record6.turn,
         ...!same3 && previous !== void 0 && previous.repeats > 0 ? { previousRepeats: { count: previous.repeats, firstTurn: previous.firstTurn, lastTurn: previous.lastTurn } } : {}
       });
+      const count2 = counters.get(event);
+      if (count2 !== void 0) count2.emitted += 1;
       decisions.set(event, { signature, at: now(), turn, repeats: 0, firstTurn: record6.turn, lastTurn: record6.turn });
     }
   };
@@ -8401,6 +8415,7 @@ function createJourney(terrain, unseenDanger, levelsPersist = () => false, now =
   let levelTurn = 0;
   let levelAt = now();
   let inventoryAt = -Infinity;
+  let inventoryTime = -Infinity;
   let lastDescentData = null;
   let diagnosticId = 0;
   let returnStock = null;
@@ -9200,10 +9215,11 @@ function createJourney(terrain, unseenDanger, levelsPersist = () => false, now =
       const readiness = assessment(view);
       diagnostic("level-arrival", view, { persona: lastPersona?.sliders ?? null, quirks: lastPersona?.quirks ?? null, requirements: readiness.requirements, restlessness: Number(readiness.restlessness.toFixed(1)), decision: readiness.hard.length + readiness.soft.length === 0 ? "ready" : "prepare or explore" });
     }
-    if (turn < inventoryAt || turn - inventoryAt >= 600) {
+    if (turn < inventoryAt || turn - inventoryAt >= 600 || now() - inventoryTime >= 6e4) {
       const stock2 = supplies(view);
-      diagnostic("inventory-minute", view, { food: stock2.food, cures: stock2.cures, escapes: stock2.phase + stock2.escapes, lightTurns: stock2.lightTurns, flasks: stock2.flasks, gold: player.gold });
+      diagnostic("inventory-minute", view, { food: stock2.food, cures: stock2.cures, escapes: stock2.phase + stock2.escapes, lightTurns: stock2.lightTurns, flasks: stock2.flasks, gold: player.gold, decisionEvents: records.takeCounters() });
       inventoryAt = turn;
+      inventoryTime = now();
     }
     expired = state.expired;
     anchor = state.anchor;
