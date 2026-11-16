@@ -2057,6 +2057,35 @@ it("does not log training relaxation while the character is dying and afraid", (
 
 
 describe("fresh character reserve returns", () => {
+  it("leaves a breeder population that grows despite a cheap clearing forecast", () => {
+    const mouse = (id: number, x: number) => ({ id, grid: { x, y: 2 }, race: "giant white mouse", level: 1, speed: 110, hp: 1, maxHp: 1, raceFlags: ["MULTIPLY"] });
+    const w = suppliedWorld({ map: ["#############", "#<..........#", "#.@.........#", "#...........#", "#############"],
+      player: { cls: "Warrior", depth: 1, level: 20, maxLevel: 20, hp: 200, maxHp: 200, blows: 100 }, worn: ["a Dagger (1d4) (+0,+0)"],
+      monsters: [mouse(1, 5)], monsterRecall: () => "It can bite to hurt (1d1)." });
+    const journey = createJourney(w.terrain);
+    expect(journey.breederExit(w.view, defaultPersona())).toBe(false);
+    w.advance(100);
+    w.setMonsters([mouse(1, 5), mouse(2, 6), mouse(3, 7), mouse(4, 8), mouse(5, 9)]);
+    expect(journey.breederExit(w.view, defaultPersona())).toBe(true);
+  });
+
+  it.each(["patience", "boldness"] as const)("scales observed breeder growth tolerance with %s", (slider) => {
+    const exits = [0, 100].map((value) => {
+      const persona = defaultPersona();
+      persona.sliders[slider] = value;
+      const mouse = (id: number, x: number) => ({ id, grid: { x, y: 2 }, race: "giant white mouse", level: 1, hp: 1, maxHp: 1, raceFlags: ["MULTIPLY"] });
+      const w = suppliedWorld({ map: ["#############", "#<..........#", "#.@.........#", "#...........#", "#############"],
+        player: { cls: "Warrior", depth: 1, level: 20, maxLevel: 20, hp: 200, maxHp: 200, blows: 100 }, worn: ["a Dagger (1d4) (+0,+0)"],
+        monsters: [mouse(1, 5)], monsterRecall: () => "It can bite to hurt (1d1)." });
+      const journey = createJourney(w.terrain);
+      expect(journey.breederExit(w.view, persona)).toBe(false);
+      w.advance(40);
+      w.setMonsters([mouse(1, 5), mouse(2, 6), mouse(3, 7), mouse(4, 8)]);
+      return journey.breederExit(w.view, persona);
+    });
+    expect(exits).toEqual([true, false]);
+  });
+
   it("keeps a DL2 restock commitment across DL1 until town or the original need is met", () => {
     const w = world({ map: ["#########", "#<.@..>,#", "#########"],
       player: { cls: "Mage", depth: 2, level: 7, maxLevel: 7, hp: 58, maxHp: 58, gold: 589 },

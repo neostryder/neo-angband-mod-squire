@@ -5178,3 +5178,14 @@ it("drinks the carried Resist Poison as an antidote at level 1", () => {
   expect(q.answers["goal"]).toMatchObject({ choice: "heal" });
   expect(q.plan.step(w.view, w.act)).toEqual({ code: "quaff", args: { handle: 1 } });
 });
+
+it.each(["giant white mouse", "apprentice", "giant yellow centipede"])("walks away from %s at low HP without reserves", (race) => {
+  const w = world({ map: ["#########", "#.......#", "#..@....#", "#.......#", "#########"],
+    player: { cls: "Mage", depth: 1, level: 2, maxLevel: 2, hp: 7, maxHp: 20, sp: 0, maxSp: 4 },
+    monsters: [{ grid: { x: 2, y: 2 }, race, speed: 110, level: 1, raceFlags: race.includes("mouse") ? ["MULTIPLY"] : [] }],
+    monsterRecall: () => "It can bite to hurt (1d2)." });
+  const p = createGoalPlanner({ cfg: defaultCfg(), terrain: w.terrain, persona: defaultPersona(), log: () => {}, chaos: false });
+  const q = reflexed(p.rules!(w.view, "empty reserves"));
+  expect(["retreat", "leave_level", "step_aside"]).toContain((q.answers["goal"] as { choice: string }).choice);
+  expect(q.plan.step(w.view, w.act)?.code).toBe("walk");
+});

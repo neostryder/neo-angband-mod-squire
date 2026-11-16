@@ -112,6 +112,7 @@ export function createJourney(terrain: Terrain, unseenDanger?: (view: AgentView)
   let leashGrowth = 0;
   let dangerousFeeling = false;
   let breederLevel = false;
+  const breederCounts: { turn: number; count: number }[] = [];
   let breederDepth = -1;
   let breederLevelId: number | undefined;
   let breederTurn = -1;
@@ -675,12 +676,24 @@ export function createJourney(terrain: Terrain, unseenDanger?: (view: AgentView)
     const levelId = view.knownLevel?.()?.levelId;
     if (breederDepth !== player.depth || breederLevelId !== levelId || view.turn() < breederTurn || arrival !== null && arrival !== breederArrival) {
       breederLevel = false;
+      breederCounts.length = 0;
       exitTarget = null;
     }
     breederDepth = player.depth;
     breederLevelId = levelId;
     breederTurn = view.turn();
     breederArrival = arrival;
+    const patience = (persona?.sliders.patience ?? 50) / 100;
+    const boldness = (persona?.sliders.boldness ?? 50) / 100;
+    const actionTurns = turnsPerAction(player.speed);
+    const window = actionTurns * (6 + 12 * patience);
+    while (breederCounts.length > 0 && view.turn() - breederCounts[0]!.turn > window) breederCounts.shift();
+    const count = monsterSnapshot(view).filter((monster) => monster.visible && !monster.asleep && monster.raceFlags.includes("MULTIPLY")).length;
+    /* A cheap snapshot of today's mice does not price the next replacements. */
+    const growing = breederCounts.some((sample) => sample.count > 0 && count - sample.count >= Math.ceil(1 + 2 * boldness + patience) &&
+      view.turn() - sample.turn >= actionTurns * (1 + 4 * patience));
+    if (breederCounts.at(-1)?.turn !== view.turn()) breederCounts.push({ turn: view.turn(), count });
+    if (player.depth > 0 && growing) breederLevel = true;
     if (player.depth > 0 && breedersOverwhelm(view, terrain, lastPersona, observedDamage)) breederLevel = true;
     return breederLevel;
   }
