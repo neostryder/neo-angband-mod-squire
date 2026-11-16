@@ -10,7 +10,9 @@ import type { Plan } from "../brain/brain.js";
 import { floorTarget } from "../brain/items.js";
 import { canRead, hungry, readPack, unknownFlavours } from "../brain/pack.js";
 import { arrivalFeeling, dangerousLevelFeeling } from "../brain/level-feel.js";
-import { assessEncounter, forecastFight, forecastPhase, forecastWalk, tacticalFrame } from "../brain/forecast.js";
+import { assessEncounter, forecastFight, forecastPhase, forecastWalk, tacticalFrame, tacticalKey } from "../brain/forecast.js";
+import { writeRecord } from "../memory/log.js";
+import type { TownPurchase } from "../town/plan.js";
 import { attackOptions } from "../brain/combat-kit.js";
 import { canMakeContact, damageField, forecastExposure, monsterActions, riskQuantile, threatMemoryTurns, rememberedCleared, assessThreat, incomingDamage, turnsPerAction } from "../brain/threat-model.js";
 import { pickTarget } from "../threat.js";
@@ -90,7 +92,7 @@ export function fastPackOverwhelms(view: AgentView, persona: Persona | null): bo
   return [...groups.values()].some((count) => count >= Math.ceil(1 + 2 * policy.appetite));
 }
 
-export function createJourney(terrain: Terrain, unseenDanger?: (view: AgentView) => boolean, levelsPersist: () => boolean = () => false, now: () => number = Date.now, log: (message: string) => void = () => {}, observedDamage: ReadonlyMap<string, number> = new Map(), immediateDive = true) {
+export function createJourney(terrain: Terrain, unseenDanger?: (view: AgentView) => boolean, levelsPersist: () => boolean = () => false, now: () => number = Date.now, log: (message: string) => void = () => {}, observedDamage: ReadonlyMap<string, number> = new Map(), immediateDive = true, character = 0) {
   const pacing = createLevelPacing();
   const exploration = createExplorationPressure();
   let pressure: ExplorationPressure | null = null;
@@ -101,12 +103,14 @@ export function createJourney(terrain: Terrain, unseenDanger?: (view: AgentView)
   let levelAt = now();
   let inventoryAt = -Infinity;
   const diagnostics = new Map<string, { signature: string; at: number; turn: number; repeats: number }>();
+  let diagnosticId = 0;
   let returnStock: ReturnType<typeof supplies> | null = null;
   let returnDepth = -1;
   let returnCommitted = false;
   /* Set when the persona chose the trip home; the margin did not force it. */
   let chosenReturn = false;
   let returnPlan: RestockPlan | null = null;
+  let townTrip: { id: string; plan: RestockPlan; arrived: boolean; purchases: TownPurchase[] } | null = null;
   let previousHp: number | null = null;
   let unseenUntil = -1;
   let lastTurn = -1;
@@ -583,7 +587,7 @@ export function createJourney(terrain: Terrain, unseenDanger?: (view: AgentView)
       previous.repeats += 1;
       return;
     }
-    if ((event === "descent-decision" || event === "town-decision") && Array.isArray(data.requirements)) {
+    if (Array.isArray(data.requirements)) {
       const rows = data.requirements as ReturnType<typeof assessDescent>["requirements"];
       const sources = [...new Set(rows.map((row) => row.why))];
       const { requirements: _requirements, persona: _persona, quirks: _quirks, blockers, ...decision } = data;
@@ -594,8 +598,9 @@ export function createJourney(terrain: Terrain, unseenDanger?: (view: AgentView)
           ...("effective" in row && row.effective !== row.threshold ? { effective: row.effective } : {}),
           accepted: row.accepted, satisfiable: row.satisfiable, source: sources.indexOf(row.why) })), sources };
     }
-    log(JSON.stringify({ event, depth: playerSnapshot(view).depth, turn: view.turn(), levelMinutes: Number(((now() - levelAt) / 60000).toFixed(2)),
-      levelTurns: view.turn() - levelTurn, repeats: previous?.repeats ?? 0, ...data }, (_name, value: unknown) => typeof value === "number" && Number.isFinite(value) ? Math.round(value * 1000) / 1000 : value));
+    writeRecord(log, { event, id: `s${String(++diagnosticId)}`, character, frame: tacticalKey(view), token: view.inputToken?.() ?? null,
+      levelId: view.knownLevel?.()?.levelId ?? null, depth: playerSnapshot(view).depth, turn: view.turn(),
+      levelMinutes: Number(((now() - levelAt) / 60000).toFixed(2)), levelTurns: view.turn() - levelTurn, repeats: previous?.repeats ?? 0, ...data });
     diagnostics.set(event, { signature, at: now(), turn: view.turn(), repeats: 0 });
   }
 
@@ -665,8 +670,15 @@ export function createJourney(terrain: Terrain, unseenDanger?: (view: AgentView)
     const { value, cost, worthwhile, plan } = restockTrip(view, returnReason, route?.length ?? Infinity);
     const actionable = worthwhile && (route !== null || canRead(view) && recallItem(view) !== null && safeDelay(view));
     diagnostic("town-decision", view, { reason: returnReason, decision: !actionable ? "rank town lower; purchase or route lost value" : returnCommitted ? "continue the committed purchase route" : "return to town",
+      candidates: [["resupply", Number.isFinite(cost) ? cost - value : 0, actionable ? null : plan.purchases.length === 0 ? "no-affordable-unmet-purchases" : !worthwhile ? "trip-cost-exceeds-benefit" : "no-usable-return-route"]],
+      weights: { appetite: descentPolicy(lastPersona).appetite, towntrips: (lastPersona?.sliders.towntrips ?? 35) / 100, savings: (lastPersona?.sliders.savings ?? 50) / 100 },
       actionable, restockValue: value, restockCost: cost, restlessness: Number(readiness.restlessness.toFixed(1)), requirements: readiness.requirements, persona: lastPersona?.sliders ?? null, quirks: lastPersona?.quirks ?? null });
     if (!actionable) {
+      if (townTrip !== null && !townTrip.arrived) {
+        writeRecord(log, { event: "town-cancelled", id: townTrip.id, character, turn: view.turn(), depth: playerSnapshot(view).depth,
+          reason: plan.purchases.length === 0 ? "no-affordable-unmet-purchases" : !worthwhile ? "trip-cost-exceeds-benefit" : "no-usable-return-route" });
+        townTrip = null;
+      }
       returnCommitted = false;
       returnPlan = null;
       returnReason = null;
@@ -674,8 +686,11 @@ export function createJourney(terrain: Terrain, unseenDanger?: (view: AgentView)
       departure.end();
     }
     if (actionable) {
-      if (!returnCommitted) log(JSON.stringify({ event: "town-plan", turn: view.turn(), depth: playerSnapshot(view).depth, route: plan.route,
-        purchases: plan.purchases.map((purchase) => [purchase.kind, purchase.quantity, purchase.price, purchase.confidence, Math.round(purchase.benefit)]), gold: plan.gold, value: Math.round(value), cost: Math.round(cost) }));
+      if (!returnCommitted) {
+        townTrip = { id: `trip${String(character)}:${String(view.turn())}`, plan, arrived: false, purchases: [] };
+        writeRecord(log, { event: "town-plan", id: townTrip.id, character, frame: tacticalKey(view), turn: view.turn(), depth: playerSnapshot(view).depth, route: plan.route,
+          purchases: plan.purchases.map((purchase) => [purchase.kind, purchase.name, purchase.quantity, purchase.price, purchase.confidence, Math.round(purchase.benefit)]), gold: plan.gold, value, cost });
+      }
       returnCommitted = true; returnPlan = plan;
     }
   }
@@ -799,6 +814,7 @@ export function createJourney(terrain: Terrain, unseenDanger?: (view: AgentView)
       exploredFrom.clear();
       explorationAt = null;
       if (turn < lastTurn) {
+        townTrip = null;
         returnPlan = null;
         returnReason = null;
         returnCommitted = false;
@@ -836,10 +852,22 @@ export function createJourney(terrain: Terrain, unseenDanger?: (view: AgentView)
     }
     /* The trip is over the moment the character stands in town, whatever brought it there. */
     if (player.depth === 0) {
+      if (townTrip === null) {
+        const plan = restockPlan(view, lastPersona, departure.stock());
+        townTrip = { id: `town${String(character)}:${String(turn)}`, plan, arrived: true, purchases: [] };
+        writeRecord(log, { event: "town-plan", id: townTrip.id, character, turn, depth: 0, route: plan.route, purchases: plan.purchases, gold: plan.gold });
+      } else if (!townTrip.arrived) {
+        townTrip.arrived = true;
+        writeRecord(log, { event: "town-arrival", id: townTrip.id, character, turn, depth: 0, gold: player.gold });
+      }
       returnPlan = null;
       returnReason = null;
       returnCommitted = false;
       chosenReturn = false;
+    } else if (townTrip?.arrived === true) {
+      writeRecord(log, { event: "town-return", id: townTrip.id, character, turn, depth: player.depth, purchases: townTrip.purchases,
+        spent: townTrip.purchases.reduce((sum, purchase) => sum + purchase.spent, 0), zeroBenefit: townTrip.purchases.length === 0 });
+      townTrip = null;
     }
     const stock = returnReason === null ? null : supplies(view);
     const replenished = stock !== null && returnStock !== null && (
@@ -1645,5 +1673,5 @@ export function createJourney(terrain: Terrain, unseenDanger?: (view: AgentView)
     lastPersona = persona;
     pressure = exploration.observe(view, persona, !recovering && playerSnapshot(view).hp >= playerSnapshot(view).maxHp * descentPolicy(persona).hpShare && safeDelay(view));
     return pressure;
-  }, returning: () => returnReason !== null, apply, guarded, explore, emergency, watchdog, stairCommand, canStair, canLeave, canExplore: (view: AgentView, wide = widened) => explorationStep(view, wide) !== null, safeDelay, checkedRoute, leashed, fetchView, blocked, breederExit, exitWay, searching, searchingNow, depthMinutes, schedule, firstStair, refreshReturn, dive, preparation: missingPreparation, exitFailure: () => routeFailure };
+  }, townTripId: () => townTrip?.id ?? null, purchased(purchase: TownPurchase) { if (townTrip !== null && purchase.trip === townTrip.id) townTrip.purchases.push(purchase); }, returning: () => returnReason !== null, apply, guarded, explore, emergency, watchdog, stairCommand, canStair, canLeave, canExplore: (view: AgentView, wide = widened) => explorationStep(view, wide) !== null, safeDelay, checkedRoute, leashed, fetchView, blocked, breederExit, exitWay, searching, searchingNow, depthMinutes, schedule, firstStair, refreshReturn, dive, preparation: missingPreparation, exitFailure: () => routeFailure };
 }

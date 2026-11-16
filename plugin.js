@@ -1629,6 +1629,7 @@ function createBrain(deps) {
     return "planned";
   }
   const advance2 = (view, act) => {
+    planner.observe?.(view);
     if (view.player?.().dead === true || view.player?.().winner === true) return state.kind === "stopped" ? null : stopWith(view.player().dead ? "The character has died." : "The character has won.", view);
     if (state.kind === "stopped") return null;
     const urgent = recoveryPending;
@@ -1760,6 +1761,7 @@ function createBrain(deps) {
   };
   return {
     controller,
+    death: (view) => planner.death?.(view),
     state: () => state.kind,
     stoppedBecause: () => state.kind === "stopped" ? state.message : null,
     noOpGoals: () => ({ last100: noOpHistory.filter(Boolean).length, consecutive: emptyDecisions }),
@@ -4381,10 +4383,26 @@ function fitToBudget(context, budget = STATE_TOKEN_CAP) {
 
 // src/brain/forecast.ts
 function fightAlternative(fight) {
-  return { healing: fight.healing, meanLoss: fight.loss.mean, scenarioLoss: fight.loss.upper, after: fight.after, actions: fight.actions, viable: fight.viable, unknown: fight.unknown, ...Number.isFinite(fight.commands.mean) && !fight.unknown.includes("blows") && !fight.unknown.includes("hp-prior") && fight.loss.mean >= fight.after + fight.loss.upper ? { blocker: "loss" } : fight.loss.status > 0 ? { blocker: "status" } : {} };
+  return {
+    hp: fight.hp,
+    hpScenario: fight.hpScenario,
+    horizon: fight.horizon,
+    endpoint: `kill:${String(fight.action.target)}`,
+    complete: fight.complete,
+    recontact: fight.recontact,
+    healing: fight.healing,
+    meanLoss: fight.loss.mean,
+    scenarioLoss: fight.loss.upper,
+    after: fight.after,
+    actions: fight.actions,
+    viable: fight.viable,
+    unknown: fight.unknown,
+    ...Number.isFinite(fight.commands.mean) && !fight.unknown.includes("blows") && !fight.unknown.includes("hp-prior") && fight.loss.mean >= fight.after + fight.loss.upper ? { blocker: "loss" } : fight.loss.status > 0 ? { blocker: "status" } : {}
+  };
 }
 function escapeAlternative(escape, actions = 1) {
   return {
+    horizon: escape.horizon,
     escaped: escape.escaped,
     recontact: escape.recontact,
     endpoint: escape.endpoint,
@@ -4598,7 +4616,10 @@ function forecastFight(frame, target, attack) {
   const result = {
     action,
     hp,
+    hpScenario: scenarioHp,
     healing,
+    horizon,
+    recontact: escape.upper,
     commands: { low, mean: mean2, high },
     actions,
     loss: { ...loss, mean: loss.mean + meanTerminal, upper, worst: tail > 0 ? null : loss.worst },
@@ -4675,6 +4696,7 @@ function forecastWalk(frame, route, stair = false) {
   const escaped = valid2 && (checkedStair || hidden && contact.upper === 0 && contact.status === 0);
   const loss = { mean: mean2, upper, worst, status, unknown: escaped ? [] : ["pursuit"] };
   return {
+    horizon: route.length + (checkedStair ? 1 : 2),
     loss,
     after: player.hp - upper,
     viable: escaped && player.hp - upper >= Math.max(2, player.maxHp * 0.1) && status === 0,
@@ -4734,6 +4756,7 @@ function forecastPhase(frame, failure2 = 0, long = false) {
   const p = failure2 ?? 0.5;
   const upper = Math.max(landingUpper, p > 0 ? frame.one.upper : 0);
   return {
+    horizon: 2,
     loss: { mean: (1 - p) * landingMean + p * frame.one.mean, upper, worst: null, status: p > 0 ? frame.one.status : 0, unknown: ["landing", ...p > 0 ? frame.one.unknown : [], ...failure2 === null ? ["escape-failure"] : []] },
     after: player.hp - upper,
     viable: player.hp - upper >= Math.max(2, player.maxHp * 0.1) && !(p > 0 && frame.one.unknown.includes("terrain-damage")),
@@ -6698,6 +6721,124 @@ function readWays(raw) {
   };
 }
 
+// src/memory/log.ts
+function writeRecord(log, record6) {
+  const encode = (value) => JSON.stringify(value, (_key, entry) => typeof entry === "number" ? Number.isFinite(entry) ? Math.round(entry * 1e3) / 1e3 : "unknown" : entry);
+  const names = /* @__PURE__ */ new Set(["event", "id", "character", "frame", "token", "turn", "depth", "levelId"]);
+  const base = Object.fromEntries(Object.entries(record6).filter(([name]) => names.has(name)));
+  let index = 0;
+  let part = { ...base, part: index };
+  const fits = (value) => encode(value).length <= 1800;
+  const flush = () => {
+    if (Object.keys(part).length <= Object.keys(base).length + 1) return;
+    log(encode(part));
+    part = { ...base, part: ++index };
+  };
+  for (const [name, value] of Object.entries(record6)) {
+    if (names.has(name)) continue;
+    if (fits({ ...part, [name]: value })) {
+      part[name] = value;
+      continue;
+    }
+    flush();
+    if (fits({ ...part, [name]: value })) {
+      part[name] = value;
+      continue;
+    }
+    if (Array.isArray(value)) {
+      for (const [rowIndex, row2] of value.entries()) {
+        const rows = [...part[name] ?? [], row2];
+        if (!fits({ ...part, [name]: rows })) flush();
+        if (fits({ ...part, [name]: [row2] })) part[name] = [...part[name] ?? [], row2];
+        else {
+          const json = encode(row2);
+          for (let offset = 0; offset < json.length; offset += 500) {
+            part = { ...base, part: index, field: name, row: rowIndex, offset, json: json.slice(offset, offset + 500) };
+            flush();
+          }
+        }
+      }
+    } else {
+      const json = encode(value);
+      for (let offset = 0; offset < json.length; offset += 500) {
+        part = { ...base, part: index, field: name, offset, json: json.slice(offset, offset + 500) };
+        flush();
+      }
+    }
+  }
+  flush();
+}
+var CHUNK = 200;
+var LIMIT = 2e4;
+var PREFIX = "squire/log/";
+function prefix(runId) {
+  return `${PREFIX}${runId}/`;
+}
+function chunkKey(runId, index) {
+  return `${prefix(runId)}${String(index).padStart(8, "0")}`;
+}
+function createDecisionLog(store, runId) {
+  let entries = [];
+  let nextSeq = 0;
+  const dirty = /* @__PURE__ */ new Set();
+  const removed = /* @__PURE__ */ new Set();
+  return {
+    append(input) {
+      const seq = nextSeq++;
+      const id = `${runId}/${String(seq)}`;
+      entries.push({ ...input, id, runId, seq, outcome: input.outcome ?? null });
+      dirty.add(Math.floor(seq / CHUNK));
+      while (entries.length > LIMIT) {
+        const index = Math.floor(entries[0].seq / CHUNK);
+        entries = entries.filter((entry) => Math.floor(entry.seq / CHUNK) !== index);
+        removed.add(index);
+        dirty.delete(index);
+      }
+      return id;
+    },
+    attachOutcome(id, outcome, result) {
+      const index = entries.findIndex((entry) => entry.id === id);
+      if (index < 0) return;
+      const old = entries[index];
+      entries[index] = { ...old, outcome, ...result === void 0 ? {} : { result } };
+      dirty.add(Math.floor(old.seq / CHUNK));
+    },
+    records() {
+      return entries.slice();
+    },
+    async flush() {
+      for (const index of [...removed].sort((a, b) => a - b)) {
+        await store.delete(chunkKey(runId, index));
+        removed.delete(index);
+      }
+      for (const index of [...dirty].sort((a, b) => a - b)) {
+        const chunk = entries.filter((entry) => Math.floor(entry.seq / CHUNK) === index);
+        if (chunk.length) await store.set(chunkKey(runId, index), chunk);
+        dirty.delete(index);
+      }
+    },
+    exportJsonl() {
+      return entries.map((entry) => JSON.stringify(entry)).join("\n") + (entries.length ? "\n" : "");
+    },
+    async load() {
+      const keys = await store.keys(prefix(runId));
+      const loaded = [];
+      for (const key2 of keys.sort()) {
+        const chunk = await store.get(key2);
+        if (Array.isArray(chunk)) loaded.push(...chunk);
+      }
+      entries = loaded.sort((a, b) => a.seq - b.seq).slice(-LIMIT);
+      nextSeq = (entries.at(-1)?.seq ?? -1) + 1;
+      dirty.clear();
+      removed.clear();
+      for (const key2 of keys) {
+        const index = Number(key2.slice(prefix(runId).length));
+        if (Number.isInteger(index) && !entries.some((entry) => Math.floor(entry.seq / CHUNK) === index)) removed.add(index);
+      }
+    }
+  };
+}
+
 // src/town/home.ts
 function record4(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value) ? value : {};
@@ -6813,7 +6954,7 @@ function neededEntrances(view, terrain, persona, visited = /* @__PURE__ */ new S
 }
 var BLOCKED_WAIT_TURNS = 5;
 function townTripPlan(terrain, persona, visited = /* @__PURE__ */ new Set(), log = () => {
-}, aims = [], flourishes = emptyFlourishes, strategy, purchaseOrder2, home, saveHome) {
+}, aims = [], flourishes = emptyFlourishes, strategy, purchaseOrder2, home, saveHome, telemetry) {
   const progress = newProgress(0);
   const boughtFor = /* @__PURE__ */ new Set();
   let leftShopForSupplies = false;
@@ -6826,9 +6967,33 @@ function townTripPlan(terrain, persona, visited = /* @__PURE__ */ new Set(), log
   const refusedSteps = /* @__PURE__ */ new Set();
   let lastWalk = null;
   let searchSteps = 0;
+  let purchaseId = 0;
+  let pendingPurchase = null;
+  const count2 = (view, name) => [...view.inventory(), ...view.quiver?.() ?? []].reduce((sum, item) => sum + (wareName(shownName2(item) ?? "") === wareName(name) ? item.number : 0), 0);
+  function observePurchase(view) {
+    if (pendingPurchase === null) return;
+    const before = pendingPurchase;
+    pendingPurchase = null;
+    const purchase = { trip: before.trip, name: before.name, quantity: Math.min(before.quantity, Math.max(0, count2(view, before.name) - before.have)), price: before.price, spent: Math.max(0, before.gold - view.player().gold) };
+    writeRecord(log, {
+      event: "town-purchase",
+      id: before.id,
+      character: telemetry?.character ?? 0,
+      turn: view.turn(),
+      depth: view.player().depth,
+      ...purchase,
+      requested: before.quantity,
+      result: purchase.quantity > 0 ? "inventory-gained" : "no-inventory-gain"
+    });
+    if (purchase.quantity > 0) telemetry?.purchased(purchase);
+  }
   return {
     label: "shop for supplies",
+    end(view) {
+      if (view !== void 0) observePurchase(view);
+    },
     step(view, act) {
+      observePurchase(view);
       if (view.player().depth !== 0) return null;
       const at = view.player().grid;
       if (lastWalk !== null && key(at) === lastWalk.from) refusedSteps.add(lastWalk.to);
@@ -6861,6 +7026,20 @@ function townTripPlan(terrain, persona, visited = /* @__PURE__ */ new Set(), log
         }
         const trade = (command) => {
           pending = { feat: cell2.feat, snapshot: packSnapshot(view) };
+          if (command.code === "shop-buy" && !store.isHome) {
+            const index = command.args?.["index"];
+            const quantity = command.args?.["quantity"];
+            const ware = store.stock.find((item) => item.index === index);
+            if (ware !== void 0 && typeof quantity === "number") pendingPurchase = {
+              id: `buy${String(view.turn())}:${String(++purchaseId)}`,
+              trip: telemetry?.trip() ?? null,
+              name: shownName2(ware) ?? "unknown ware",
+              quantity,
+              price: ware.price ?? 0,
+              have: count2(view, shownName2(ware) ?? ""),
+              gold: view.player().gold
+            };
+          }
           return command;
         };
         if (store.isHome) {
@@ -7459,6 +7638,7 @@ function lowConfidencePick(offers, escapeP, lowEdge) {
 var PRUNABLE = /* @__PURE__ */ new Set(["attack", "escape", "heal"]);
 function dominates(a, b, targetAdjacent) {
   if (classOf2(a.goal) !== classOf2(b.goal)) return false;
+  if (classOf2(a.goal) === "escape" && (a.forecast?.endpoint === void 0 || b.forecast?.endpoint === void 0)) return false;
   if (classOf2(a.goal) === "escape" && ["retreat", "break_sight"].includes(a.goal) && (a.forecast?.escaped !== true || a.forecast.complete !== true || (a.forecast.recontact ?? Infinity) > 0)) return false;
   if (b.forecast?.viable === true && a.forecast?.viable !== true) return false;
   if (a.forecast !== void 0 && b.forecast !== void 0 && (a.forecast.scenarioLoss > b.forecast.scenarioLoss || classOf2(a.goal) === "attack" && a.forecast.actions > b.forecast.actions)) return false;
@@ -8089,7 +8269,7 @@ function fastPackOverwhelms(view, persona) {
   return [...groups.values()].some((count2) => count2 >= Math.ceil(1 + 2 * policy.appetite));
 }
 function createJourney(terrain, unseenDanger, levelsPersist = () => false, now = Date.now, log = () => {
-}, observedDamage = /* @__PURE__ */ new Map(), immediateDive = true) {
+}, observedDamage = /* @__PURE__ */ new Map(), immediateDive = true, character = 0) {
   const pacing2 = createLevelPacing();
   const exploration = createExplorationPressure();
   let pressure = null;
@@ -8100,11 +8280,13 @@ function createJourney(terrain, unseenDanger, levelsPersist = () => false, now =
   let levelAt = now();
   let inventoryAt = -Infinity;
   const diagnostics = /* @__PURE__ */ new Map();
+  let diagnosticId = 0;
   let returnStock = null;
   let returnDepth = -1;
   let returnCommitted = false;
   let chosenReturn = false;
   let returnPlan = null;
+  let townTrip = null;
   let previousHp = null;
   let unseenUntil = -1;
   let lastTurn = -1;
@@ -8552,7 +8734,7 @@ function createJourney(terrain, unseenDanger, levelsPersist = () => false, now =
       previous.repeats += 1;
       return;
     }
-    if ((event === "descent-decision" || event === "town-decision") && Array.isArray(data.requirements)) {
+    if (Array.isArray(data.requirements)) {
       const rows = data.requirements;
       const sources = [...new Set(rows.map((row2) => row2.why))];
       const { requirements: _requirements, persona: _persona, quirks: _quirks, blockers, ...decision2 } = data;
@@ -8575,15 +8757,20 @@ function createJourney(terrain, unseenDanger, levelsPersist = () => false, now =
         sources
       };
     }
-    log(JSON.stringify({
+    writeRecord(log, {
       event,
+      id: `s${String(++diagnosticId)}`,
+      character,
+      frame: tacticalKey(view),
+      token: view.inputToken?.() ?? null,
+      levelId: view.knownLevel?.()?.levelId ?? null,
       depth: playerSnapshot(view).depth,
       turn: view.turn(),
       levelMinutes: Number(((now() - levelAt) / 6e4).toFixed(2)),
       levelTurns: view.turn() - levelTurn,
       repeats: previous?.repeats ?? 0,
       ...data
-    }, (_name, value) => typeof value === "number" && Number.isFinite(value) ? Math.round(value * 1e3) / 1e3 : value));
+    });
     diagnostics.set(event, { signature, at: now(), turn: view.turn(), repeats: 0 });
   }
   const sourceCache = /* @__PURE__ */ new WeakMap();
@@ -8654,6 +8841,8 @@ function createJourney(terrain, unseenDanger, levelsPersist = () => false, now =
     diagnostic("town-decision", view, {
       reason: returnReason,
       decision: !actionable ? "rank town lower; purchase or route lost value" : returnCommitted ? "continue the committed purchase route" : "return to town",
+      candidates: [["resupply", Number.isFinite(cost) ? cost - value : 0, actionable ? null : plan.purchases.length === 0 ? "no-affordable-unmet-purchases" : !worthwhile ? "trip-cost-exceeds-benefit" : "no-usable-return-route"]],
+      weights: { appetite: descentPolicy(lastPersona).appetite, towntrips: (lastPersona?.sliders.towntrips ?? 35) / 100, savings: (lastPersona?.sliders.savings ?? 50) / 100 },
       actionable,
       restockValue: value,
       restockCost: cost,
@@ -8663,6 +8852,17 @@ function createJourney(terrain, unseenDanger, levelsPersist = () => false, now =
       quirks: lastPersona?.quirks ?? null
     });
     if (!actionable) {
+      if (townTrip !== null && !townTrip.arrived) {
+        writeRecord(log, {
+          event: "town-cancelled",
+          id: townTrip.id,
+          character,
+          turn: view.turn(),
+          depth: playerSnapshot(view).depth,
+          reason: plan.purchases.length === 0 ? "no-affordable-unmet-purchases" : !worthwhile ? "trip-cost-exceeds-benefit" : "no-usable-return-route"
+        });
+        townTrip = null;
+      }
       returnCommitted = false;
       returnPlan = null;
       returnReason = null;
@@ -8670,16 +8870,22 @@ function createJourney(terrain, unseenDanger, levelsPersist = () => false, now =
       departure.end();
     }
     if (actionable) {
-      if (!returnCommitted) log(JSON.stringify({
-        event: "town-plan",
-        turn: view.turn(),
-        depth: playerSnapshot(view).depth,
-        route: plan.route,
-        purchases: plan.purchases.map((purchase) => [purchase.kind, purchase.quantity, purchase.price, purchase.confidence, Math.round(purchase.benefit)]),
-        gold: plan.gold,
-        value: Math.round(value),
-        cost: Math.round(cost)
-      }));
+      if (!returnCommitted) {
+        townTrip = { id: `trip${String(character)}:${String(view.turn())}`, plan, arrived: false, purchases: [] };
+        writeRecord(log, {
+          event: "town-plan",
+          id: townTrip.id,
+          character,
+          frame: tacticalKey(view),
+          turn: view.turn(),
+          depth: playerSnapshot(view).depth,
+          route: plan.route,
+          purchases: plan.purchases.map((purchase) => [purchase.kind, purchase.name, purchase.quantity, purchase.price, purchase.confidence, Math.round(purchase.benefit)]),
+          gold: plan.gold,
+          value,
+          cost
+        });
+      }
       returnCommitted = true;
       returnPlan = plan;
     }
@@ -8798,6 +9004,7 @@ function createJourney(terrain, unseenDanger, levelsPersist = () => false, now =
       exploredFrom.clear();
       explorationAt = null;
       if (turn < lastTurn) {
+        townTrip = null;
         returnPlan = null;
         returnReason = null;
         returnCommitted = false;
@@ -8832,10 +9039,30 @@ function createJourney(terrain, unseenDanger, levelsPersist = () => false, now =
       if (cell2?.inView === true && cell2.monster !== id) gazers.delete(id);
     }
     if (player.depth === 0) {
+      if (townTrip === null) {
+        const plan = restockPlan(view, lastPersona, departure.stock());
+        townTrip = { id: `town${String(character)}:${String(turn)}`, plan, arrived: true, purchases: [] };
+        writeRecord(log, { event: "town-plan", id: townTrip.id, character, turn, depth: 0, route: plan.route, purchases: plan.purchases, gold: plan.gold });
+      } else if (!townTrip.arrived) {
+        townTrip.arrived = true;
+        writeRecord(log, { event: "town-arrival", id: townTrip.id, character, turn, depth: 0, gold: player.gold });
+      }
       returnPlan = null;
       returnReason = null;
       returnCommitted = false;
       chosenReturn = false;
+    } else if (townTrip?.arrived === true) {
+      writeRecord(log, {
+        event: "town-return",
+        id: townTrip.id,
+        character,
+        turn,
+        depth: player.depth,
+        purchases: townTrip.purchases,
+        spent: townTrip.purchases.reduce((sum, purchase) => sum + purchase.spent, 0),
+        zeroBenefit: townTrip.purchases.length === 0
+      });
+      townTrip = null;
     }
     const stock = returnReason === null ? null : supplies(view);
     const replenished = stock !== null && returnStock !== null && (returnReason === "food" && stock.food > returnStock.food || returnReason === "healing" && stock.cures > returnStock.cures || returnReason === "a poison cure" && stock.poison > returnStock.poison || returnReason === "Phase Door" && stock.phase > returnStock.phase || returnReason === "long escapes" && stock.escapes > returnStock.escapes || returnReason === "healing and Phase Door" && (stock.cures > returnStock.cures || stock.phase > returnStock.phase) || returnReason === "light and fuel" && (stock.fuel > returnStock.fuel || stock.workingLight && !returnStock.workingLight || stock.lastingLight && !returnStock.lastingLight));
@@ -9589,6 +9816,8 @@ function createJourney(terrain, unseenDanger, levelsPersist = () => false, now =
     lastPersona = persona;
     pressure = exploration.observe(view, persona, !recovering && playerSnapshot(view).hp >= playerSnapshot(view).maxHp * descentPolicy(persona).hpShare && safeDelay(view));
     return pressure;
+  }, townTripId: () => townTrip?.id ?? null, purchased(purchase) {
+    if (townTrip !== null && purchase.trip === townTrip.id) townTrip.purchases.push(purchase);
   }, returning: () => returnReason !== null, apply, guarded, explore, emergency, watchdog, stairCommand, canStair, canLeave, canExplore: (view, wide = widened) => explorationStep(view, wide) !== null, safeDelay, checkedRoute, leashed, fetchView, blocked: blocked2, breederExit, exitWay, searching, searchingNow, depthMinutes, schedule, firstStair, refreshReturn, dive, preparation: missingPreparation2, exitFailure: () => routeFailure };
 }
 
@@ -11223,10 +11452,11 @@ function createGoalPlanner(options) {
     previous = { ...player };
     if (born) {
       options.decisionMemory?.reset();
-      planner = createCharacterPlanner(options);
       generation += 1;
+      planner = createCharacterPlanner(options, generation);
       options.log("A new character starts with fresh shopping, training and recovery decisions.");
     }
+    planner.observe?.(view);
     return born;
   }
   function bind(result) {
@@ -11243,6 +11473,12 @@ function createGoalPlanner(options) {
     } } };
   }
   return {
+    observe(view) {
+      observe(view);
+    },
+    death(view) {
+      planner.death?.(view);
+    },
     recover(view, reason) {
       observe(view);
       return bind(planner.recover(view, reason));
@@ -11271,7 +11507,7 @@ function createGoalPlanner(options) {
     }
   };
 }
-function createCharacterPlanner(options) {
+function createCharacterPlanner(options, character = 0) {
   const manual = createManual(options.birthOptions);
   const { cfg, terrain, log } = options;
   const levelsPersist = () => {
@@ -11281,8 +11517,64 @@ function createCharacterPlanner(options) {
       return false;
     }
   };
+  let actionId = 0;
+  let pendingAction = null;
+  const meaningful = [];
+  let lastExit = null;
+  let deathLogged = false;
+  const resources = (view) => {
+    const stock = supplies(view);
+    return [stock.cures, stock.poison, stock.phase + stock.escapes, stock.food, stock.fuel];
+  };
+  function observeActions(view) {
+    const player = view.player();
+    if (pendingAction !== null) {
+      const before = pendingAction;
+      pendingAction = null;
+      const delta = resources(view).map((count2, index) => count2 - before.resources[index]);
+      const elapsed = view.turn() - before.turn;
+      const changed = elapsed !== 0 || player.depth !== before.depth || player.hp !== before.hp || player.gold !== before.gold || key(player.grid) !== before.grid || delta.some((count2) => count2 !== 0);
+      writeRecord(log, {
+        event: "action-result",
+        id: before.id,
+        character,
+        decision: before.decision,
+        frame: before.frame,
+        token: view.inputToken?.() ?? null,
+        turn: view.turn(),
+        depth: player.depth,
+        levelId: view.knownLevel?.()?.levelId ?? null,
+        command: before.command,
+        result: changed ? "observed-change" : "no-observed-change",
+        elapsed,
+        hpDelta: player.hp - before.hp,
+        goldDelta: player.gold - before.gold,
+        resourcesDelta: delta,
+        moved: key(player.grid) !== before.grid
+      });
+      if (changed && !["hold", "rest"].includes(before.command)) {
+        meaningful.push([before.id, before.turn, before.depth, before.goal, before.command, player.hp - before.hp]);
+        if (meaningful.length > 20) meaningful.shift();
+      }
+    }
+    if (player.dead) recordDeath2(view);
+  }
+  function recordDeath2(view) {
+    if (deathLogged) return;
+    deathLogged = true;
+    writeRecord(log, {
+      event: "death-actions",
+      id: `death${String(character)}`,
+      character,
+      turn: view?.turn() ?? pendingAction?.turn ?? null,
+      depth: view?.player().depth ?? pendingAction?.depth ?? null,
+      actions: meaningful,
+      lastExit,
+      unobservedCommand: pendingAction === null ? null : { id: pendingAction.id, goal: pendingAction.goal, command: pendingAction.command, hpDelta: null }
+    });
+  }
   const observedDamage = /* @__PURE__ */ new Map();
-  const journey = createJourney(terrain, (view) => situationNow(view).unseenDamage > 0, levelsPersist, options.now, log, observedDamage, options.reflex !== false);
+  const journey = createJourney(terrain, (view) => situationNow(view).unseenDamage > 0, levelsPersist, options.now, log, observedDamage, options.reflex !== false, character);
   const preparationNow = (view, depth2, persona = personaOf()) => journey.preparation(view, depth2, persona);
   const personaOption = options.persona;
   const personaOf = typeof personaOption === "function" ? personaOption : () => personaOption ?? null;
@@ -11503,8 +11795,30 @@ function createCharacterPlanner(options) {
     const distance = flowFrom({ goals, canEnter: (grid) => isRoutable(view, terrain, grid) }).distance(view.player().grid);
     return Number.isFinite(distance) ? distance : null;
   }
-  function noteStalls(goal, plan, view, guard = true) {
+  function noteStalls(goal, plan, view, guard = true, offer) {
     const turn = view.turn();
+    const decision2 = `a${String(character)}:${String(++actionId)}`;
+    const frame = offer?.action?.frame ?? tacticalKey(view);
+    const target = situationNow(view).target;
+    let commandId = 0;
+    writeRecord(log, {
+      event: "action-offer",
+      id: decision2,
+      character,
+      frame,
+      token: view.inputToken?.() ?? null,
+      turn,
+      depth: view.player().depth,
+      levelId: view.knownLevel?.()?.levelId ?? null,
+      goal,
+      target: target?.id ?? null,
+      targetHp: target === null ? null : targetHp(target),
+      quantile: riskQuantile(personaOf()),
+      action: offer?.action ?? null,
+      forecast: offer?.forecast ?? null,
+      carried: resources(view)
+    });
+    const refusal = (v, command, reason) => writeRecord(log, { event: "action-refused", id: decision2, character, frame, token: v.inputToken?.() ?? null, turn: v.turn(), depth: v.player().depth, goal, command, reason });
     const route = plan.travel;
     const travel = route === void 0 ? null : createTravelWatch(view, { ...route, terrain, harmless: (m, v) => routineMonster(v, m) || seenOnLevel.get(m.id) === m.race });
     if (guard) plan = journey.guarded(goal, plan, view);
@@ -11547,7 +11861,8 @@ function createCharacterPlanner(options) {
       decisionMemory.observe(v);
       startTurn ??= v.turn();
       settle2(v);
-      let proposed = journey.stairCommand(v, plan.step(v, act));
+      const offeredCommand = plan.step(v, act);
+      let proposed = journey.stairCommand(v, offeredCommand);
       let unsafe = proposed === null || goal === null ? null : unsafeStep(goal, proposed, v);
       if (goal === "explore" && journey.breederExit(v) && (proposed === null || unsafe !== null)) {
         const why = unsafe ?? plan.refusal?.() ?? "the breeder exit has no executable exploration step";
@@ -11557,9 +11872,11 @@ function createCharacterPlanner(options) {
       }
       const handle = proposed?.args?.handle;
       const refusedItem = proposed?.code === "pickup" && refusedFloor.has(key(v.player().grid)) || proposed?.code === "wield" && handle !== void 0 && refusedWear.has(handle);
-      const command = proposed !== null && (unsafe !== null || refusedItem || distrustedUse(proposed, v, flourishesNow(), personaOf())) ? null : proposed;
+      const distrustedCommand = unsafe === null && !refusedItem && proposed !== null && distrustedUse(proposed, v, flourishesNow(), personaOf());
+      const command = proposed !== null && (unsafe !== null || refusedItem || distrustedCommand) ? null : proposed;
       lastSingle = command !== null && SINGLE_ACTION.has(command.code) ? { turn: v.turn(), depth: v.player().depth } : null;
       if (unsafe !== null) {
+        refusal(v, proposed, unsafe);
         if (issued === 0 && goal !== null) {
           refused.set(goal, { where: whereNow(v), turn: v.turn(), empty: true });
           log(`${goal} ended without a command: ${unsafe}`);
@@ -11569,6 +11886,7 @@ function createCharacterPlanner(options) {
       }
       const gone = command === null ? null : unboundTarget(command, v, chosenOn);
       if (gone !== null) {
+        refusal(v, proposed, gone);
         if (goal !== null) stalled.set(goal, v.turn());
         if (goal !== null && issued === 0) {
           refused.set(goal, { where: whereNow(v), turn: v.turn(), empty: true });
@@ -11577,7 +11895,12 @@ function createCharacterPlanner(options) {
         noteOutcome(`${plan.label} cancelled: ${gone}`);
         return null;
       }
+      if (command === null && unsafe === null && (issued === 0 || offeredCommand !== null || plan.refusal?.() != null)) refusal(v, offeredCommand, plan.refusal?.() ?? (refusedItem ? "item-refused-on-this-floor" : distrustedCommand ? "inherited-item-distrust" : offeredCommand !== null ? "stair-reversal-guard" : "no-executable-command"));
       if (command !== null) {
+        const player = v.player();
+        const id = `${decision2}.${String(++commandId)}`;
+        writeRecord(log, { event: "action-command", id, character, decision: decision2, frame, token: v.inputToken?.() ?? null, turn: v.turn(), depth: player.depth, levelId: v.knownLevel?.()?.levelId ?? null, goal, command });
+        pendingAction = { id, decision: decision2, frame, goal, command: command.code, turn: v.turn(), depth: player.depth, hp: player.hp, gold: player.gold, grid: key(player.grid), resources: resources(v) };
         idleWaits = goal === "wait" || goal === "endure" ? idleWaits + 1 : 0;
         quietTactics = ["wait", "endure", "step_aside"].includes(goal ?? "") && v.player().hp >= tacticHp ? quietTactics + 1 : 0;
         tacticHp = v.player().hp;
@@ -11967,7 +12290,7 @@ function createCharacterPlanner(options) {
         return watched(recallPlan(item), view);
       }
       case "shop":
-        return watched(shopping ??= townTripPlan(terrain, personaOf(), visitedShops, log, options.strategy?.().aims ?? [], flourishesNow, options.strategy, options.purchaseOrder, options.strategy?.().homeStock, options.strategy?.().saveHomeStock), view);
+        return watched(shopping ??= townTripPlan(terrain, personaOf(), visitedShops, log, options.strategy?.().aims ?? [], flourishesNow, options.strategy, options.purchaseOrder, options.strategy?.().homeStock, options.strategy?.().saveHomeStock, { character, trip: journey.townTripId, purchased: journey.purchased }), view);
       case "fight":
         return missionPlan("fight", autofight(action?.target ?? situationNow(view).target?.id), view, fightCfg);
       case "shoot": {
@@ -12553,13 +12876,13 @@ function createCharacterPlanner(options) {
         exploreUnleashed = progress.goal === "explore";
         full2.fallback = progress.goal;
         log(`goal: ${progress.goal}, after the descent was held`);
-        return { plan: noteStalls(progress.goal, build(progress.goal, view, progress.action), view) };
+        return { plan: noteStalls(progress.goal, build(progress.goal, view, progress.action), view, true, progress) };
       }
       return recover(view, "The held descent left no executable ordinary alternative.");
     }
     full2.trace ??= { best: probabilities, inCharacter: null, blended: probabilities, strength: 0, removed: [], advice: answer2.choice, pick: offer.goal };
     options.orders?.decided(offer.goal, view);
-    return { plan: noteStalls(offer.goal, build(offer.goal, view, offer.action), view) };
+    return { plan: noteStalls(offer.goal, build(offer.goal, view, offer.action), view, true, offer) };
   }
   let byRules = false;
   function recover(view, reason) {
@@ -12591,6 +12914,11 @@ function createCharacterPlanner(options) {
     return { reflex: reason, plan: noteStalls(null, plan, view, false), context: context2, answers: {} };
   }
   const planner = {
+    observe: observeActions,
+    death(view) {
+      if (view?.player().dead === true) observeActions(view);
+      recordDeath2(view);
+    },
     recover,
     watchdog(view, decision2) {
       journey.setPersona(personaOf());
@@ -12875,13 +13203,44 @@ function createCharacterPlanner(options) {
       const loop = loopFound;
       const passes = options.orders?.passes(view) ?? /* @__PURE__ */ new Set();
       const adjacent2 = s.target !== null && steps(player.grid, s.target.grid) <= 1;
+      const pricedOffers = offers;
       const { kept, pruned } = pruneDominated(offers, adjacent2, passes);
       if (pruned.length > 0) {
+        for (const removed of pruned) {
+          const by = offers.find((offer) => offer.goal === removed.by);
+          if (classOf2(removed.goal) === "escape") writeRecord(log, {
+            event: "escape-pruned",
+            id: `prune${String(turn)}:${removed.goal}`,
+            character,
+            frame: tacticalKey(view),
+            turn,
+            depth: player.depth,
+            goal: removed.goal,
+            by: removed.by,
+            endpoint: by?.forecast?.endpoint ?? "unresolved",
+            complete: by?.forecast?.complete ?? false,
+            recontact: by?.forecast?.recontact ?? null
+          });
+        }
         log(`goal: pruned ${pruned.map((p) => `${p.goal} (${p.by} does as well or better)`).join(", ")}`);
         offers = kept;
       }
+      const decisionFrame = tacticalKey(view);
+      const exit = offers.find((offer) => classOf2(offer.goal) === "escape" && offer.forecast?.viable === true && offer.forecast.endpoint !== void 0);
+      if (exit !== void 0) lastExit = { goal: exit.goal, endpoint: exit.forecast.endpoint, turn, frame: decisionFrame };
       for (const offer of offers) audit.set(offer.goal, "offered");
-      for (const [goal2, state2] of audit) if (state2 === "offered" && !offers.some((offer) => offer.goal === goal2)) audit.set(goal2, "excluded by final offer pruning");
+      for (const [goal2, state2] of audit) if (state2 === "offered" && !offers.some((offer) => offer.goal === goal2)) audit.set(goal2, `dominated-by:${pruned.find((removed) => removed.goal === goal2)?.by ?? "final-offer-policy"}`);
+      writeRecord(log, {
+        event: "offer-set",
+        id: `offers${String(turn)}:${String(actionId)}`,
+        character,
+        frame: decisionFrame,
+        token: view.inputToken?.() ?? null,
+        turn,
+        depth: player.depth,
+        candidates: pricedOffers.map((offer) => [offer.goal, offer.risk, offer.cost ?? 0, offer.survival ?? null, offer.forecast?.endpoint ?? null]),
+        exclusions: [...audit].filter(([, predicate]) => predicate !== "offered")
+      });
       lastOfferAudit = auditText;
       if (creatureDamageFor(s, player.grid, terrain) >= player.hp) log(lastOfferAudit());
       const ailingNow = player.hp < player.maxHp && (player.status.poisoned > 0 || player.status.cut > 0);
@@ -12964,7 +13323,7 @@ function createCharacterPlanner(options) {
         settleLoop(context2);
         const decided = {
           reflex: reflex.why,
-          plan: noteStalls(reflex.goal, build(reflex.goal, view, offers.find((offer) => offer.goal === reflex.goal)?.action), view),
+          plan: noteStalls(reflex.goal, build(reflex.goal, view, offers.find((offer) => offer.goal === reflex.goal)?.action), view, true, offers.find((offer) => offer.goal === reflex.goal)),
           context: context2,
           answers: { goal: { type: "choice", choice: reflex.goal, confidence: 1, probabilities: { [reflex.goal]: 1 } } }
         };
@@ -13089,7 +13448,7 @@ function createCharacterPlanner(options) {
         log(`goal: ${unsure}, the answer was unsure (${answer2.confidence.toFixed(2)}), so the safest ${classOf2(unsure)} option`);
         const offer2 = digest.offers.find((o) => o.goal === unsure);
         options.orders?.decided(offer2.goal, view);
-        return { plan: noteStalls(offer2.goal, build(offer2.goal, view, offer2.action), view) };
+        return { plan: noteStalls(offer2.goal, build(offer2.goal, view, offer2.action), view, true, offer2) };
       }
       const calm = survivalAllowed === null && (gate?.band === void 0 || gate.band === "stay") && !(gate !== void 0 && answer2.confidence < confidenceFloor2);
       let pick2 = decide(answer2, answers["in_character"], digest, answers, view, allowed, calm && unsure === null, failed);
@@ -13138,7 +13497,7 @@ function createCharacterPlanner(options) {
           digest.fallback = fallback;
           settleFallback(view);
           pendingFallback = { goal: fallback, hp: p.hp, depth: p.depth };
-          return { plan: noteStalls(fallback, build(fallback, view, fallbackOffer?.action), view) };
+          return { plan: noteStalls(fallback, build(fallback, view, fallbackOffer?.action), view, true, fallbackOffer) };
         }
         return ownChoice(digest, view);
       }
@@ -13178,7 +13537,7 @@ function createCharacterPlanner(options) {
       } else {
         log(`goal: ${pick2} (${String(Math.round((answer2.probabilities[pick2] ?? 0) * 100))}%)`);
       }
-      return { plan: noteStalls(offer.goal, build(offer.goal, view, offer.action), view) };
+      return { plan: noteStalls(offer.goal, build(offer.goal, view, offer.action), view, true, offer) };
     },
     trigger(view, plan) {
       observeLevel(view);
@@ -17117,78 +17476,6 @@ function indexedDbStore(dbName) {
   };
 }
 
-// src/memory/log.ts
-var CHUNK = 200;
-var LIMIT = 2e4;
-var PREFIX = "squire/log/";
-function prefix(runId) {
-  return `${PREFIX}${runId}/`;
-}
-function chunkKey(runId, index) {
-  return `${prefix(runId)}${String(index).padStart(8, "0")}`;
-}
-function createDecisionLog(store, runId) {
-  let entries = [];
-  let nextSeq = 0;
-  const dirty = /* @__PURE__ */ new Set();
-  const removed = /* @__PURE__ */ new Set();
-  return {
-    append(input) {
-      const seq = nextSeq++;
-      const id = `${runId}/${String(seq)}`;
-      entries.push({ ...input, id, runId, seq, outcome: input.outcome ?? null });
-      dirty.add(Math.floor(seq / CHUNK));
-      while (entries.length > LIMIT) {
-        const index = Math.floor(entries[0].seq / CHUNK);
-        entries = entries.filter((entry) => Math.floor(entry.seq / CHUNK) !== index);
-        removed.add(index);
-        dirty.delete(index);
-      }
-      return id;
-    },
-    attachOutcome(id, outcome, result) {
-      const index = entries.findIndex((entry) => entry.id === id);
-      if (index < 0) return;
-      const old = entries[index];
-      entries[index] = { ...old, outcome, ...result === void 0 ? {} : { result } };
-      dirty.add(Math.floor(old.seq / CHUNK));
-    },
-    records() {
-      return entries.slice();
-    },
-    async flush() {
-      for (const index of [...removed].sort((a, b) => a - b)) {
-        await store.delete(chunkKey(runId, index));
-        removed.delete(index);
-      }
-      for (const index of [...dirty].sort((a, b) => a - b)) {
-        const chunk = entries.filter((entry) => Math.floor(entry.seq / CHUNK) === index);
-        if (chunk.length) await store.set(chunkKey(runId, index), chunk);
-        dirty.delete(index);
-      }
-    },
-    exportJsonl() {
-      return entries.map((entry) => JSON.stringify(entry)).join("\n") + (entries.length ? "\n" : "");
-    },
-    async load() {
-      const keys = await store.keys(prefix(runId));
-      const loaded = [];
-      for (const key2 of keys.sort()) {
-        const chunk = await store.get(key2);
-        if (Array.isArray(chunk)) loaded.push(...chunk);
-      }
-      entries = loaded.sort((a, b) => a.seq - b.seq).slice(-LIMIT);
-      nextSeq = (entries.at(-1)?.seq ?? -1) + 1;
-      dirty.clear();
-      removed.clear();
-      for (const key2 of keys) {
-        const index = Number(key2.slice(prefix(runId).length));
-        if (Number.isInteger(index) && !entries.some((entry) => Math.floor(entry.seq / CHUNK) === index)) removed.add(index);
-      }
-    }
-  };
-}
-
 // src/birth.ts
 var ROLL_ON_KEY = "squire/rollOnAt";
 var HEIR_KEY = "squire/heirAt";
@@ -19477,6 +19764,7 @@ function createRuntime(host, options = {}) {
     void finishRun(report);
   });
   async function finishRun(report) {
+    if (report.outcome === "death") brain?.death?.(lastView ?? void 0);
     const passable = passableAims(strategy.ranked());
     strategy.reset();
     const creeds = orders.creeds();

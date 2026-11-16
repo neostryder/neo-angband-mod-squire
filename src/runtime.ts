@@ -1125,6 +1125,7 @@ export function createRuntime(host: SquireHost, options: { readonly store?: KvSt
   });
 
   async function finishRun(report: RunReportLike): Promise<void> {
+    if (report.outcome === "death") brain?.death?.(lastView ?? undefined);
     const passable = passableAims(strategy.ranked());
     strategy.reset();
     const creeds = orders.creeds();

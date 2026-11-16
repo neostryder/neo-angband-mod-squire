@@ -159,8 +159,9 @@ describe("brain", () => {
     { available: true, dead: true },
   ])("keeps host ownership through readiness blocks and death ($available, death $dead)", async ({ available, dead }) => {
     const release = vi.fn();
+    const logs: string[] = [];
     const host: SquireHost = {
-      log: () => {},
+      log: (line) => logs.push(line),
       /* A game older than the floor has no release; the cast stands in for it. */
       controller: { setStatus: () => {}, markNondeterministic: () => {}, ...(available ? { release } : {}) } as NonNullable<SquireHost["controller"]>,
       net: {
@@ -180,6 +181,7 @@ describe("brain", () => {
     controller(w.view, w.act);
     controller(w.view, w.act);
     expect(release).not.toHaveBeenCalled();
+    if (dead) expect(logs.some((line) => line.includes('"event":"death-actions"'))).toBe(true);
     expect(rt.brain()?.state()).toBe(dead ? "stopped" : "running");
     expect(rt.brain()?.stoppedBecause()).toBe(dead ? "The character has died." : null);
   });

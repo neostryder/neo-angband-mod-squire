@@ -11,6 +11,34 @@ import { readHomeStock, UNKNOWN_HOME, createHomeMemory, type HomeStock } from ".
 import { homeSpares, homeWithdrawal, sellList } from "./shop.js";
 import { readPack } from "../brain/pack.js";
 import { missingEssentials } from "../strategy/readiness.js";
+import { createJourney } from "../strategy/journey.js";
+
+it.each([true, false])("records the observed purchase quantity and town return with acceptance %s", (accepted) => {
+  const pack = ["5 Rations of Food", "2 Wooden Torches (5000 turns)"];
+  const store: StoreView = { feat: FEAT.ALCHEMY, featName: "Alchemy Shop", isHome: false, owner: { name: "Mauser", purse: 10000 },
+    stock: [{ ...itemNamed("a Potion of Cure Light Wounds", 0), index: 0, price: 20, number: 5 }] };
+  const w = world({ map: ["######", "#@A.>#", "######"], player: { cls: "Warrior", depth: 0, gold: 40 }, pack, worn: ["a Wooden Torch (5000 turns)"], stores: [store] });
+  const lines: string[] = [];
+  const log = (line: string) => lines.push(line);
+  const persona = defaultPersona();
+  const journey = createJourney(w.terrain, undefined, undefined, () => 0, log);
+  journey.apply([], w.view, persona, new Set(), false);
+  const trip = journey.townTripId();
+  const plan = townTripPlan(w.terrain, persona, new Set(), log, [], undefined, undefined, undefined, undefined, undefined,
+    { character: 0, trip: journey.townTripId, purchased: journey.purchased });
+  w.moveTo({ x: 2, y: 1 });
+  expect(plan.step(w.view, w.act)).toMatchObject({ code: "shop-buy", args: { quantity: 2 } });
+  if (accepted) applyTownCommand(w, pack, 40, [store]);
+  plan.end?.(w.view);
+  w.setPlayer({ depth: 1 });
+  journey.apply([], w.view, persona, new Set(), false);
+  const records = lines.filter((line) => line.startsWith("{")).map((line) => JSON.parse(line));
+  expect(records.find((record) => record.event === "town-purchase")).toMatchObject({ trip, requested: 2, quantity: accepted ? 2 : 0, spent: accepted ? 40 : 0 });
+  const returned = records.find((record) => record.event === "town-return");
+  expect(returned).toMatchObject({ id: trip, zeroBenefit: !accepted, spent: accepted ? 40 : 0 });
+  expect(returned.purchases).toHaveLength(accepted ? 1 : 0);
+  expect(lines.filter((line) => line.startsWith("{")).every((line) => line.length <= 1800)).toBe(true);
+});
 
 /** A stack's identity, so a second purchase of the same ware adds to it. */
 function stackKey(name: string): string {

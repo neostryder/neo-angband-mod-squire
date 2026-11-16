@@ -22,6 +22,51 @@ import { createDecisionMemory, stuckThresholds } from "./decision-memory.js";
 
 const CORRIDOR = ["########", "#.@....#", "#.#### #", "########"];
 
+it.each([true, false])("links twenty actions at death with a terminal input available %s", (terminal) => {
+  const w = world({ map: ["#######", "#.@...#", "#######"], player: { cls: "Warrior", depth: 1, level: 5, maxLevel: 5, hp: 100, maxHp: 100, blows: 100, gold: 0 },
+    worn: ["a Dagger (1d4) (+0,+0)", "a Wooden Torch (5000 turns)"], pack: ["5 Rations of Food"],
+    monsters: [{ grid: { x: 3, y: 1 }, hp: 2, maxHp: 2 }], monsterRecall: () => "It can bite to hurt (1d1)." });
+  const lines: string[] = [];
+  const p = createGoalPlanner({ cfg: defaultCfg(), terrain: w.terrain, reflex: false, log: (line) => lines.push(line) });
+  for (let index = 0; index < 21; index++) {
+    const q = p.ask(w.view);
+    if ("handBack" in q) throw new Error(q.handBack);
+    const choice = p.choose(pick("fight"), q.context, w.view);
+    if (!("plan" in choice)) throw new Error(choice.handBack);
+    expect(choice.plan.step(w.view, w.act)?.code).toBe("melee");
+    w.setPlayer({ hp: 99 - index, exp: w.view.player().exp + 1 });
+    w.setMonsters([{ id: index + 2, grid: { x: 3, y: 1 }, hp: 2, maxHp: 2, level: 1 }]);
+    w.advance(10);
+    choice.plan.end?.(w.view);
+  }
+  if (terminal) { w.setPlayer({ hp: 0, dead: true }); p.observe?.(w.view); }
+  else p.death?.(w.view);
+  const records = lines.filter((line) => line.startsWith("{")).map((line) => JSON.parse(line));
+  const command = records.find((record) => record.event === "action-command");
+  const offer = records.find((record) => record.event === "action-offer" && record.id === command.decision);
+  expect(offer.forecast).toMatchObject({ hp: { exact: true }, endpoint: "kill:1", horizon: expect.any(Number), recontact: expect.any(Number) });
+  expect(records.find((record) => record.event === "action-result" && record.id === command.id)).toMatchObject({ hpDelta: -1, elapsed: 10 });
+  const actions = records.filter((record) => record.event === "death-actions").flatMap((record) => record.actions ?? []);
+  expect(actions).toHaveLength(20);
+  expect(actions[0][0]).not.toBe(command.id);
+  expect(lines.filter((line) => line.startsWith("{")).every((line) => line.length <= 1800)).toBe(true);
+});
+
+it("records a refused offered item command with its exact reason", () => {
+  const w = world({ map: ["#######", "#.@...#", "#######"], player: { depth: 2, hp: 8, maxHp: 40 }, pack: ["a Scroll of Phase Door"],
+    monsters: [{ grid: { x: 3, y: 1 }, level: 10, hp: 100, maxHp: 100 }] });
+  const { p, logged } = planner(w);
+  const q = p.ask(w.view);
+  if ("handBack" in q) throw new Error(q.handBack);
+  const choice = p.choose(pick("phase"), q.context, w.view);
+  if (!("plan" in choice)) throw new Error(choice.handBack);
+  w.setPack([]);
+  expect(choice.plan.step(w.view, w.act)).toBeNull();
+  const refused = logged.filter((line) => line.startsWith("{")).map((line) => JSON.parse(line)).find((record) => record.event === "action-refused");
+  expect(refused).toMatchObject({ goal: "phase", command: { code: "read" } });
+  expect(refused.reason).toContain("no longer carried");
+});
+
 it("takes useful training while injured and prepared with another harmless creature awake", () => {
   const w = world({ map: ["#########", "#.@.....#", "#########"], player: { cls: "Warrior", depth: 1, level: 5, maxLevel: 5, hp: 35, maxHp: 40, blows: 100, gold: 0 },
     worn: ["a Dagger (1d4) (+0,+0)", "a Wooden Torch (5000 turns)"], pack: ["5 Rations of Food"],

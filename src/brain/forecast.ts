@@ -24,6 +24,9 @@ export interface ActionBinding {
 }
 
 export interface TacticalAlternative {
+  readonly hp?: HpRange;
+  readonly hpScenario?: number;
+  readonly horizon?: number;
   readonly escaped?: boolean;
   readonly recontact?: number;
   readonly endpoint?: string;
@@ -40,15 +43,19 @@ export interface TacticalAlternative {
 }
 
 export function fightAlternative(fight: FightForecast): TacticalAlternative {
-  return { healing: fight.healing, meanLoss: fight.loss.mean, scenarioLoss: fight.loss.upper, after: fight.after, actions: fight.actions, viable: fight.viable, unknown: fight.unknown, ...(Number.isFinite(fight.commands.mean) && !fight.unknown.includes("blows") && !fight.unknown.includes("hp-prior") && fight.loss.mean >= fight.after + fight.loss.upper ? { blocker: "loss" as const } : fight.loss.status > 0 ? { blocker: "status" as const } : {}) };
+  return { hp: fight.hp, hpScenario: fight.hpScenario, horizon: fight.horizon, endpoint: `kill:${String(fight.action.target)}`, complete: fight.complete, recontact: fight.recontact,
+    healing: fight.healing, meanLoss: fight.loss.mean, scenarioLoss: fight.loss.upper, after: fight.after, actions: fight.actions, viable: fight.viable, unknown: fight.unknown, ...(Number.isFinite(fight.commands.mean) && !fight.unknown.includes("blows") && !fight.unknown.includes("hp-prior") && fight.loss.mean >= fight.after + fight.loss.upper ? { blocker: "loss" as const } : fight.loss.status > 0 ? { blocker: "status" as const } : {}) };
 }
 
 export function escapeAlternative(escape: EscapeForecast, actions = 1): TacticalAlternative {
-  return { escaped: escape.escaped, recontact: escape.recontact, endpoint: escape.endpoint, complete: escape.complete,
+  return { horizon: escape.horizon, escaped: escape.escaped, recontact: escape.recontact, endpoint: escape.endpoint, complete: escape.complete,
     meanLoss: escape.loss.mean, scenarioLoss: escape.loss.upper, after: escape.after, actions, viable: escape.viable, unknown: escape.loss.unknown };
 }
 
 export interface FightForecast {
+  readonly hpScenario: number;
+  readonly horizon: number;
+  readonly recontact: number;
   readonly healing: number;
   readonly action: ActionBinding;
   readonly hp: HpRange;
@@ -65,6 +72,7 @@ export interface FightForecast {
 }
 
 export interface EscapeForecast {
+  readonly horizon: number;
   readonly endpoint: string;
   readonly loss: ExposureForecast;
   readonly after: number;
@@ -275,7 +283,7 @@ export function forecastFight(frame: TacticalFrame, target: MonsterView, attack:
   const required = Math.max(0, upper + escape.upper + poisonTail + reserve - player.hp);
   const spent = Math.min(healing, required);
   const after = required > 0 && spent === required ? reserve : player.hp + spent - upper - escape.upper - poisonTail;
-  const result: FightForecast = { action, hp, healing, commands: { low, mean, high }, actions,
+  const result: FightForecast = { action, hp, hpScenario: scenarioHp, healing, horizon, recontact: escape.upper, commands: { low, mean, high }, actions,
     loss: { ...loss, mean: loss.mean + meanTerminal, upper, worst: tail > 0 ? null : loss.worst }, after, reserve,
     viable: !(untreated && view.apiVersion.startsWith("2.")) && after >= reserve && high <= limit && loss.status === 0 && !loss.unknown.includes("terrain-damage") && Number.isFinite(actions),
     resources: mean, limit, complete: tail === 0 && hp.high <= 512 && !distribution.approximate && unknown.length === 0, unknown };
@@ -343,7 +351,7 @@ export function forecastWalk(frame: TacticalFrame, route: readonly Loc[], stair 
   const hidden = monsters.every((monster) => monster.raceFlags.includes("NEVER_MOVE") || !inLineOfFire(view, monster.grid, previous));
   const escaped = valid && (checkedStair || hidden && contact.upper === 0 && contact.status === 0);
   const loss = { mean, upper, worst, status, unknown: escaped ? [] : ["pursuit"] };
-  return { loss, after: player.hp - upper, viable: escaped && player.hp - upper >= Math.max(2, player.maxHp * 0.1) && status === 0,
+  return { horizon: route.length + (checkedStair ? 1 : 2), loss, after: player.hp - upper, viable: escaped && player.hp - upper >= Math.max(2, player.maxHp * 0.1) && status === 0,
     escaped, failure: valid ? 0 : 1, recontact: checkedStair ? 0 : contact.upper, complete: valid && escaped,
     endpoint: checkedStair ? `stair:${key(previous)}` : escaped ? `recovery:${key(previous)}` : `position:${key(previous)}` };
 }
@@ -395,7 +403,7 @@ export function forecastPhase(frame: TacticalFrame, failure: number | null = 0, 
   const landingUpper = Math.max(player.maxHp * (long ? 0.05 : 0.1), scenarios[Math.max(0, Math.ceil(scenarios.length * (frame.context.facts?.quantile ?? 0.85)) - 1)] ?? 0);
   const p = failure ?? 0.5;
   const upper = Math.max(landingUpper, p > 0 ? frame.one.upper : 0);
-  return { loss: { mean: (1 - p) * landingMean + p * frame.one.mean, upper, worst: null, status: p > 0 ? frame.one.status : 0, unknown: ["landing", ...(p > 0 ? frame.one.unknown : []), ...(failure === null ? ["escape-failure"] : [])] },
+  return { horizon: 2, loss: { mean: (1 - p) * landingMean + p * frame.one.mean, upper, worst: null, status: p > 0 ? frame.one.status : 0, unknown: ["landing", ...(p > 0 ? frame.one.unknown : []), ...(failure === null ? ["escape-failure"] : [])] },
     after: player.hp - upper, viable: player.hp - upper >= Math.max(2, player.maxHp * 0.1) && !(p > 0 && frame.one.unknown.includes("terrain-damage")), escaped: false, failure, recontact: landingUpper, complete: false, endpoint: long ? "teleport:unknown" : "phase:unknown" };
 }
 

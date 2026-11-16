@@ -67,6 +67,7 @@ import { arrivalFeeling, badLevelFeeling, lootOnlyFeeling } from "./level-feel.j
 import { fearedBand, feelingBelief, feelingLog, feelingToward, nudgeGrudges, type Feeling } from "../learning/grudges.js";
 import { priceGoal, type GoalGateMode, type RegretRecord } from "./regret.js";
 import { compareForecasts, allowedGoals, bandOf, classOf, CONFIDENCE_FLOOR, escapeQuestion, escapeThresholds, lowConfidencePick, pruneDominated, purposeClauses, type PackRecord } from "./tactics.js";
+import { writeRecord } from "../memory/log.js";
 import { createLoopGuard, type LoopFinding } from "./loops.js";
 import { createDecisionMemory, stuckThresholds, type DecisionMemory } from "./decision-memory.js";
 import { chokeLine, compass, hazardLine, hazardsNear, neighbourLine, seenBy, sightBreakLine, sightBreaks, stairLine, type SightBreak } from "./geometry.js";
@@ -1957,10 +1958,11 @@ export function createGoalPlanner(options: GoalPlannerOptions): Planner<GoalDige
     previous = { ...player };
     if (born) {
       options.decisionMemory?.reset();
-      planner = createCharacterPlanner(options);
       generation += 1;
+      planner = createCharacterPlanner(options, generation);
       options.log("A new character starts with fresh shopping, training and recovery decisions.");
     }
+    planner.observe?.(view);
     return born;
   }
 
@@ -1979,6 +1981,8 @@ export function createGoalPlanner(options: GoalPlannerOptions): Planner<GoalDige
   }
 
   return {
+    observe(view) { observe(view); },
+    death(view) { planner.death?.(view); },
     recover(view, reason) { observe(view); return bind(planner.recover!(view, reason)); },
     ask(view) { observe(view); return bind(planner.ask(view)); },
     choose(answers, context, view, answeredBy) {
@@ -1996,7 +2000,7 @@ export function createGoalPlanner(options: GoalPlannerOptions): Planner<GoalDige
   };
 }
 
-function createCharacterPlanner(options: GoalPlannerOptions): Planner<GoalDigest> {
+function createCharacterPlanner(options: GoalPlannerOptions, character = 0): Planner<GoalDigest> {
   const manual = createManual(options.birthOptions);
   const { cfg, terrain, log } = options;
   const levelsPersist = (): boolean => {
@@ -2006,8 +2010,37 @@ function createCharacterPlanner(options: GoalPlannerOptions): Planner<GoalDigest
       return false;
     }
   };
+  let actionId = 0;
+  let pendingAction: { id: string; decision: string; frame: string; goal: Goal | null; command: string; turn: number; depth: number; hp: number; gold: number; grid: string; resources: readonly number[] } | null = null;
+  const meaningful: unknown[][] = [];
+  let lastExit: { goal: Goal; endpoint: string; turn: number; frame: string } | null = null;
+  let deathLogged = false;
+  const resources = (view: AgentView): readonly number[] => { const stock = supplies(view); return [stock.cures, stock.poison, stock.phase + stock.escapes, stock.food, stock.fuel]; };
+  function observeActions(view: AgentView): void {
+    const player = view.player();
+    if (pendingAction !== null) {
+      const before = pendingAction;
+      pendingAction = null;
+      const delta = resources(view).map((count, index) => count - before.resources[index]!);
+      const elapsed = view.turn() - before.turn;
+      const changed = elapsed !== 0 || player.depth !== before.depth || player.hp !== before.hp || player.gold !== before.gold || key(player.grid) !== before.grid || delta.some((count) => count !== 0);
+      writeRecord(log, { event: "action-result", id: before.id, character, decision: before.decision, frame: before.frame, token: view.inputToken?.() ?? null, turn: view.turn(), depth: player.depth, levelId: view.knownLevel?.()?.levelId ?? null,
+        command: before.command, result: changed ? "observed-change" : "no-observed-change", elapsed, hpDelta: player.hp - before.hp, goldDelta: player.gold - before.gold, resourcesDelta: delta, moved: key(player.grid) !== before.grid });
+      if (changed && !["hold", "rest"].includes(before.command)) {
+        meaningful.push([before.id, before.turn, before.depth, before.goal, before.command, player.hp - before.hp]);
+        if (meaningful.length > 20) meaningful.shift();
+      }
+    }
+    if (player.dead) recordDeath(view);
+  }
+  function recordDeath(view?: AgentView): void {
+    if (deathLogged) return;
+    deathLogged = true;
+    writeRecord(log, { event: "death-actions", id: `death${String(character)}`, character, turn: view?.turn() ?? pendingAction?.turn ?? null, depth: view?.player().depth ?? pendingAction?.depth ?? null,
+      actions: meaningful, lastExit, unobservedCommand: pendingAction === null ? null : { id: pendingAction.id, goal: pendingAction.goal, command: pendingAction.command, hpDelta: null } });
+  }
   const observedDamage = new Map<string, number>();
-  const journey = createJourney(terrain, (view) => situationNow(view).unseenDamage > 0, levelsPersist, options.now, log, observedDamage, options.reflex !== false);
+  const journey = createJourney(terrain, (view) => situationNow(view).unseenDamage > 0, levelsPersist, options.now, log, observedDamage, options.reflex !== false, character);
   const preparationNow = (view: AgentView, depth: number, persona: Persona | null = personaOf()) => journey.preparation(view, depth, persona);
   const personaOption = options.persona;
   const personaOf = typeof personaOption === "function" ? personaOption : () => personaOption ?? null;
@@ -2293,8 +2326,16 @@ function createCharacterPlanner(options: GoalPlannerOptions): Planner<GoalDigest
     return Number.isFinite(distance) ? distance : null;
   }
 
-  function noteStalls(goal: Goal | null, plan: Plan, view: AgentView, guard = true): Plan {
+  function noteStalls(goal: Goal | null, plan: Plan, view: AgentView, guard = true, offer?: Offer): Plan {
     const turn = view.turn();
+    const decision = `a${String(character)}:${String(++actionId)}`;
+    const frame = offer?.action?.frame ?? tacticalKey(view);
+    const target = situationNow(view).target;
+    let commandId = 0;
+    writeRecord(log, { event: "action-offer", id: decision, character, frame, token: view.inputToken?.() ?? null, turn, depth: view.player().depth, levelId: view.knownLevel?.()?.levelId ?? null,
+      goal, target: target?.id ?? null, targetHp: target === null ? null : targetHp(target), quantile: riskQuantile(personaOf()),
+      action: offer?.action ?? null, forecast: offer?.forecast ?? null, carried: resources(view) });
+    const refusal = (v: AgentView, command: AgentCommand | null, reason: string) => writeRecord(log, { event: "action-refused", id: decision, character, frame, token: v.inputToken?.() ?? null, turn: v.turn(), depth: v.player().depth, goal, command, reason });
     const route = (plan as Plan & { travel?: TravelRoute }).travel;
     /* Safe travel never asks the model; it runs until one of the fixed travel interrupts fires. */
     const travel = route === undefined ? null : createTravelWatch(view, { ...route, terrain, harmless: (m, v) => routineMonster(v, m) || seenOnLevel.get(m.id) === m.race });
@@ -2340,7 +2381,8 @@ function createCharacterPlanner(options: GoalPlannerOptions): Planner<GoalDigest
       decisionMemory.observe(v);
       startTurn ??= v.turn();
       settle(v);
-      let proposed = journey.stairCommand(v, plan.step(v, act));
+      const offeredCommand = plan.step(v, act);
+      let proposed = journey.stairCommand(v, offeredCommand);
       let unsafe = proposed === null || goal === null ? null : unsafeStep(goal, proposed, v);
       if (goal === "explore" && journey.breederExit(v) && (proposed === null || unsafe !== null)) {
         const why = unsafe ?? plan.refusal?.() ?? "the breeder exit has no executable exploration step";
@@ -2350,9 +2392,11 @@ function createCharacterPlanner(options: GoalPlannerOptions): Planner<GoalDigest
       }
       const handle = (proposed?.args as { readonly handle?: number } | undefined)?.handle;
       const refusedItem = proposed?.code === "pickup" && refusedFloor.has(key(v.player().grid)) || proposed?.code === "wield" && handle !== undefined && refusedWear.has(handle);
-      const command = proposed !== null && (unsafe !== null || refusedItem || distrustedUse(proposed, v, flourishesNow(), personaOf())) ? null : proposed;
+      const distrustedCommand = unsafe === null && !refusedItem && proposed !== null && distrustedUse(proposed, v, flourishesNow(), personaOf());
+      const command = proposed !== null && (unsafe !== null || refusedItem || distrustedCommand) ? null : proposed;
       lastSingle = command !== null && SINGLE_ACTION.has(command.code) ? { turn: v.turn(), depth: v.player().depth } : null;
       if (unsafe !== null) {
+        refusal(v, proposed, unsafe);
         if (issued === 0 && goal !== null) {
           refused.set(goal, { where: whereNow(v), turn: v.turn(), empty: true });
           log(`${goal} ended without a command: ${unsafe}`);
@@ -2363,6 +2407,7 @@ function createCharacterPlanner(options: GoalPlannerOptions): Planner<GoalDigest
       /* The command answers the game's prompt with the target it was chosen for, and is never sent when that target is gone. */
       const gone = command === null ? null : unboundTarget(command, v, chosenOn);
       if (gone !== null) {
+        refusal(v, proposed, gone);
         if (goal !== null) stalled.set(goal, v.turn());
         if (goal !== null && issued === 0) {
           refused.set(goal, { where: whereNow(v), turn: v.turn(), empty: true });
@@ -2371,7 +2416,12 @@ function createCharacterPlanner(options: GoalPlannerOptions): Planner<GoalDigest
         noteOutcome(`${plan.label} cancelled: ${gone}`);
         return null;
       }
+      if (command === null && unsafe === null && (issued === 0 || offeredCommand !== null || plan.refusal?.() != null)) refusal(v, offeredCommand, plan.refusal?.() ?? (refusedItem ? "item-refused-on-this-floor" : distrustedCommand ? "inherited-item-distrust" : offeredCommand !== null ? "stair-reversal-guard" : "no-executable-command"));
       if (command !== null) {
+        const player = v.player();
+        const id = `${decision}.${String(++commandId)}`;
+        writeRecord(log, { event: "action-command", id, character, decision, frame, token: v.inputToken?.() ?? null, turn: v.turn(), depth: player.depth, levelId: v.knownLevel?.()?.levelId ?? null, goal, command });
+        pendingAction = { id, decision, frame, goal, command: command.code, turn: v.turn(), depth: player.depth, hp: player.hp, gold: player.gold, grid: key(player.grid), resources: resources(v) };
         idleWaits = goal === "wait" || goal === "endure" ? idleWaits + 1 : 0;
         quietTactics = ["wait", "endure", "step_aside"].includes(goal ?? "") && v.player().hp >= tacticHp ? quietTactics + 1 : 0;
         tacticHp = v.player().hp;
@@ -2842,7 +2892,7 @@ function createCharacterPlanner(options: GoalPlannerOptions): Planner<GoalDigest
         return watched(recallPlan(item), view);
       }
       case "shop":
-        return watched(shopping ??= townTripPlan(terrain, personaOf(), visitedShops, log, options.strategy?.().aims ?? [], flourishesNow, options.strategy, options.purchaseOrder, options.strategy?.().homeStock, options.strategy?.().saveHomeStock), view);
+        return watched(shopping ??= townTripPlan(terrain, personaOf(), visitedShops, log, options.strategy?.().aims ?? [], flourishesNow, options.strategy, options.purchaseOrder, options.strategy?.().homeStock, options.strategy?.().saveHomeStock, { character, trip: journey.townTripId, purchased: journey.purchased }), view);
       case "fight":
         return missionPlan("fight", autofight(action?.target ?? situationNow(view).target?.id), view, fightCfg);
       case "shoot": {
@@ -3520,13 +3570,13 @@ function createCharacterPlanner(options: GoalPlannerOptions): Planner<GoalDigest
         exploreUnleashed = progress.goal === "explore";
         full.fallback = progress.goal;
         log(`goal: ${progress.goal}, after the descent was held`);
-        return { plan: noteStalls(progress.goal, build(progress.goal, view, progress.action), view) };
+        return { plan: noteStalls(progress.goal, build(progress.goal, view, progress.action), view, true, progress) };
       }
       return recover(view, "The held descent left no executable ordinary alternative.");
     }
     full.trace ??= { best: probabilities, inCharacter: null, blended: probabilities, strength: 0, removed: [], advice: answer.choice, pick: offer.goal };
     options.orders?.decided(offer.goal, view);
-    return { plan: noteStalls(offer.goal, build(offer.goal, view, offer.action), view) };
+    return { plan: noteStalls(offer.goal, build(offer.goal, view, offer.action), view, true, offer) };
   }
 
   /* True while Squire picks by its own rules, which keep today's reflexes. */
@@ -3562,6 +3612,8 @@ function createCharacterPlanner(options: GoalPlannerOptions): Planner<GoalDigest
   }
 
   const planner: Planner<GoalDigest> = {
+    observe: observeActions,
+    death(view) { if (view?.player().dead === true) observeActions(view); recordDeath(view); },
     recover,
     watchdog(view, decision) {
       journey.setPersona(personaOf());
@@ -3861,13 +3913,25 @@ function createCharacterPlanner(options: GoalPlannerOptions): Planner<GoalDigest
       const passes = options.orders?.passes(view) ?? new Set<string>();
       /* A dominated option only splits the model's answer with a better one. An option an order lifts past the ceiling stays. */
       const adjacent = s.target !== null && steps(player.grid, s.target.grid) <= 1;
+      const pricedOffers = offers;
       const { kept, pruned } = pruneDominated(offers, adjacent, passes);
       if (pruned.length > 0) {
+        for (const removed of pruned) {
+          const by = offers.find((offer) => offer.goal === removed.by);
+          if (classOf(removed.goal) === "escape") writeRecord(log, { event: "escape-pruned", id: `prune${String(turn)}:${removed.goal}`, character, frame: tacticalKey(view), turn, depth: player.depth,
+            goal: removed.goal, by: removed.by, endpoint: by?.forecast?.endpoint ?? "unresolved", complete: by?.forecast?.complete ?? false, recontact: by?.forecast?.recontact ?? null });
+        }
         log(`goal: pruned ${pruned.map((p) => `${p.goal} (${p.by} does as well or better)`).join(", ")}`);
         offers = kept;
       }
+      const decisionFrame = tacticalKey(view);
+      const exit = offers.find((offer) => classOf(offer.goal) === "escape" && offer.forecast?.viable === true && offer.forecast.endpoint !== undefined);
+      if (exit !== undefined) lastExit = { goal: exit.goal, endpoint: exit.forecast!.endpoint!, turn, frame: decisionFrame };
       for (const offer of offers) audit.set(offer.goal, "offered");
-      for (const [goal, state] of audit) if (state === "offered" && !offers.some((offer) => offer.goal === goal)) audit.set(goal, "excluded by final offer pruning");
+      for (const [goal, state] of audit) if (state === "offered" && !offers.some((offer) => offer.goal === goal)) audit.set(goal, `dominated-by:${pruned.find((removed) => removed.goal === goal)?.by ?? "final-offer-policy"}`);
+      writeRecord(log, { event: "offer-set", id: `offers${String(turn)}:${String(actionId)}`, character, frame: decisionFrame, token: view.inputToken?.() ?? null, turn, depth: player.depth,
+        candidates: pricedOffers.map((offer) => [offer.goal, offer.risk, offer.cost ?? 0, offer.survival ?? null, offer.forecast?.endpoint ?? null]),
+        exclusions: [...audit].filter(([, predicate]) => predicate !== "offered") });
       lastOfferAudit = auditText;
       if (creatureDamageFor(s, player.grid, terrain) >= player.hp) log(lastOfferAudit());
       /* The gate is asked in any fight where getting out is on offer. The persona sets
@@ -3952,7 +4016,7 @@ function createCharacterPlanner(options: GoalPlannerOptions): Planner<GoalDigest
         settleLoop(context);
         const decided: Reflex<GoalDigest> = {
           reflex: reflex.why,
-          plan: noteStalls(reflex.goal, build(reflex.goal, view, offers.find((offer) => offer.goal === reflex.goal)?.action), view),
+          plan: noteStalls(reflex.goal, build(reflex.goal, view, offers.find((offer) => offer.goal === reflex.goal)?.action), view, true, offers.find((offer) => offer.goal === reflex.goal)),
           context,
           answers: { goal: { type: "choice", choice: reflex.goal, confidence: 1, probabilities: { [reflex.goal]: 1 } } },
         };
@@ -4088,7 +4152,7 @@ function createCharacterPlanner(options: GoalPlannerOptions): Planner<GoalDigest
         log(`goal: ${unsure}, the answer was unsure (${answer.confidence.toFixed(2)}), so the safest ${classOf(unsure)} option`);
         const offer = digest.offers.find((o) => o.goal === unsure)!;
         options.orders?.decided(offer.goal, view);
-        return { plan: noteStalls(offer.goal, build(offer.goal, view, offer.action), view) };
+        return { plan: noteStalls(offer.goal, build(offer.goal, view, offer.action), view, true, offer) };
       }
       /* Chaos yields to danger and to doubt: once the gate narrows the choice, or the answer was unsure, the top option is taken. */
       const calm = survivalAllowed === null && (gate?.band === undefined || gate.band === "stay") && !(gate !== undefined && answer.confidence < confidenceFloor);
@@ -4125,7 +4189,7 @@ function createCharacterPlanner(options: GoalPlannerOptions): Planner<GoalDigest
           digest.fallback = fallback;
           settleFallback(view);
           pendingFallback = { goal: fallback, hp: p.hp, depth: p.depth };
-          return { plan: noteStalls(fallback, build(fallback, view, fallbackOffer?.action), view) };
+          return { plan: noteStalls(fallback, build(fallback, view, fallbackOffer?.action), view, true, fallbackOffer) };
         }
         return ownChoice(digest, view);
       }
@@ -4168,7 +4232,7 @@ function createCharacterPlanner(options: GoalPlannerOptions): Planner<GoalDigest
       } else {
         log(`goal: ${pick} (${String(Math.round((answer.probabilities[pick] ?? 0) * 100))}%)`);
       }
-      return { plan: noteStalls(offer.goal, build(offer.goal, view, offer.action), view) };
+      return { plan: noteStalls(offer.goal, build(offer.goal, view, offer.action), view, true, offer) };
     },
 
     trigger(view, plan) {

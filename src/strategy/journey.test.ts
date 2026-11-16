@@ -90,7 +90,17 @@ describe("round 13 town and descent progress", () => {
     const w = world({ map: ["######", "#.@>.#", "######"], player: { depth: 1, level: 4, maxLevel: 4, hp: 31, maxHp: 31, gold: 0 }, pack: ["3 Rations of Food"], worn: ["a Wooden Torch (5000 turns)"] });
     const journey = createJourney(w.terrain, undefined, undefined, () => time, (line) => logs.push(line));
     for (let i = 0; i < 10; i++) journey.dive(w.view, defaultPersona());
-    const events = () => logs.filter((line) => line.startsWith("{")).map((line) => JSON.parse(line));
+    const events = () => {
+      const joined = new Map<string, ReturnType<typeof JSON.parse>>();
+      for (const line of logs.filter((line) => line.startsWith("{"))) {
+        const row = JSON.parse(line);
+        const key = String(row.event) + ":" + String(row.id);
+        const before = joined.get(key) ?? {};
+        for (const [name, value] of Object.entries(row)) before[name] = Array.isArray(value) && Array.isArray(before[name]) ? [...before[name], ...value] : value;
+        joined.set(key, before);
+      }
+      return [...joined.values()];
+    };
     expect(events().filter((event) => event.event === "descent-decision")).toHaveLength(1);
     expect(events().find((event) => event.event === "level-arrival").requirements).toHaveLength(10);
     expect(events().find((event) => event.event === "descent-decision").requirements).toEqual(expect.arrayContaining([expect.objectContaining({ name: "healing", value: 0, threshold: 1, satisfiable: false })]));
@@ -98,9 +108,10 @@ describe("round 13 town and descent progress", () => {
       const line = logs.find((entry) => entry.includes(`"event":"${event}"`));
       expect(line).toBeDefined();
       expect(line!.length).toBeLessThan(1900);
-      const data = JSON.parse(line!);
+      const data = events().find((entry) => entry.event === event);
       expect(data.unmet).toEqual(expect.arrayContaining([expect.objectContaining({ name: "healing", value: 0, threshold: 1 })]));
-      expect(line!.indexOf('"unmet"')).toBeLessThan(line!.indexOf('"requirements"'));
+      expect(line!.indexOf('"unmet"')).toBeGreaterThan(0);
+      expect(logs.filter((entry) => entry.startsWith("{")).every((entry) => entry.length <= 1800)).toBe(true);
     }
     time = 11000;
     w.advance(600);

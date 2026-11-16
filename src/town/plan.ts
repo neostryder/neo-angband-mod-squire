@@ -19,7 +19,8 @@ import { matchesSupplyName, PRICE_FLOOR, shownName, supplyNeeds } from "./needs.
 import { basketNeeds } from "./departure.js";
 import { homeSpares, homeWithdrawal, saleFits, sellList, shoppingList, storesFor } from "./shop.js";
 import { emptyFlourishes, trophyHandles, type Flourishes } from "../learning/family-ways.js";
-import { stockConfidence, type StoreMemory } from "./memory.js";
+import { stockConfidence, wareName, type StoreMemory } from "./memory.js";
+import { writeRecord } from "../memory/log.js";
 import { createHomeMemory, type HomeStock } from "./home.js";
 import type { Steering } from "../strategy/steer.js";
 import type { PurchaseKind } from "../strategy/judgment.js";
@@ -101,8 +102,16 @@ export function neededEntrances(view: AgentView, terrain: Terrain, persona: Pers
 /** Turns a town trip waits for a creature to clear the only way to a shop before skipping that shop for the visit. */
 const BLOCKED_WAIT_TURNS = 5;
 
+export interface TownPurchase {
+  readonly trip: string | null;
+  readonly name: string;
+  readonly quantity: number;
+  readonly price: number;
+  readonly spent: number;
+}
+
 /** Re-read the entered shop after each command; buying can move its stock slots. */
-export function townTripPlan(terrain: Terrain, persona: Persona | null, visited: Set<number> = new Set(), log: (line: string) => void = () => {}, aims: readonly Aim[] = [], flourishes: () => Flourishes = emptyFlourishes, strategy?: () => Steering, purchaseOrder?: () => readonly PurchaseKind[] | null, home?: HomeStock, saveHome?: (stock: HomeStock) => void): Plan {
+export function townTripPlan(terrain: Terrain, persona: Persona | null, visited: Set<number> = new Set(), log: (line: string) => void = () => {}, aims: readonly Aim[] = [], flourishes: () => Flourishes = emptyFlourishes, strategy?: () => Steering, purchaseOrder?: () => readonly PurchaseKind[] | null, home?: HomeStock, saveHome?: (stock: HomeStock) => void, telemetry?: { readonly character: number; trip(): string | null; purchased(purchase: TownPurchase): void }): Plan {
   const progress = newProgress(0);
   /* An aim is bought for once per trip: its list was ranked before the trip,
    * so after one purchase it would still ask for more of the same. */
@@ -122,9 +131,23 @@ export function townTripPlan(terrain: Terrain, persona: Persona | null, visited:
   const refusedSteps = new Set<string>();
   let lastWalk: { from: string; to: string } | null = null;
   let searchSteps = 0;
+  let purchaseId = 0;
+  let pendingPurchase: { id: string; trip: string | null; name: string; quantity: number; price: number; have: number; gold: number } | null = null;
+  const count = (view: AgentView, name: string) => [...view.inventory(), ...(view.quiver?.() ?? [])].reduce((sum, item) => sum + (wareName(shownName(item) ?? "") === wareName(name) ? item.number : 0), 0);
+  function observePurchase(view: AgentView): void {
+    if (pendingPurchase === null) return;
+    const before = pendingPurchase;
+    pendingPurchase = null;
+    const purchase = { trip: before.trip, name: before.name, quantity: Math.min(before.quantity, Math.max(0, count(view, before.name) - before.have)), price: before.price, spent: Math.max(0, before.gold - view.player().gold) };
+    writeRecord(log, { event: "town-purchase", id: before.id, character: telemetry?.character ?? 0, turn: view.turn(), depth: view.player().depth,
+      ...purchase, requested: before.quantity, result: purchase.quantity > 0 ? "inventory-gained" : "no-inventory-gain" });
+    if (purchase.quantity > 0) telemetry?.purchased(purchase);
+  }
   return {
     label: "shop for supplies",
+    end(view) { if (view !== undefined) observePurchase(view); },
     step(view, act) {
+      observePurchase(view);
       if (view.player().depth !== 0) return null;
       const at = view.player().grid;
       if (lastWalk !== null && key(at) === lastWalk.from) refusedSteps.add(lastWalk.to);
@@ -166,6 +189,13 @@ export function townTripPlan(terrain: Terrain, persona: Persona | null, visited:
          * the surplus from a deep pack can ride home. */
         const trade = (command: ReturnType<typeof act.shopBuy>): ReturnType<typeof act.shopBuy> => {
           pending = { feat: cell.feat, snapshot: packSnapshot(view) };
+          if (command.code === "shop-buy" && !store.isHome) {
+            const index = command.args?.["index"];
+            const quantity = command.args?.["quantity"];
+            const ware = store.stock.find((item) => item.index === index);
+            if (ware !== undefined && typeof quantity === "number") pendingPurchase = { id: `buy${String(view.turn())}:${String(++purchaseId)}`, trip: telemetry?.trip() ?? null,
+              name: shownName(ware) ?? "unknown ware", quantity, price: ware.price ?? 0, have: count(view, shownName(ware) ?? ""), gold: view.player().gold };
+          }
           return command;
         };
         if (store.isHome) {

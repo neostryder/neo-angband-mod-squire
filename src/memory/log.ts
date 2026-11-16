@@ -3,6 +3,48 @@ import type { ChaosRecord } from "../brain/chaos.js";
 import type { RegretRecord } from "../brain/regret.js";
 import type { KvStore } from "./kv.js";
 
+/** Related parts retain their fields because the host truncates individual log lines. */
+export function writeRecord(log: (line: string) => void, record: Readonly<Record<string, unknown>>): void {
+  const encode = (value: unknown) => JSON.stringify(value, (_key, entry: unknown) => typeof entry === "number" ? Number.isFinite(entry) ? Math.round(entry * 1000) / 1000 : "unknown" : entry);
+  const names = new Set(["event", "id", "character", "frame", "token", "turn", "depth", "levelId"]);
+  const base = Object.fromEntries(Object.entries(record).filter(([name]) => names.has(name)));
+  let index = 0;
+  let part: Record<string, unknown> = { ...base, part: index };
+  const fits = (value: unknown) => encode(value).length <= 1800;
+  const flush = () => {
+    if (Object.keys(part).length <= Object.keys(base).length + 1) return;
+    log(encode(part));
+    part = { ...base, part: ++index };
+  };
+  for (const [name, value] of Object.entries(record)) {
+    if (names.has(name)) continue;
+    if (fits({ ...part, [name]: value })) { part[name] = value; continue; }
+    flush();
+    if (fits({ ...part, [name]: value })) { part[name] = value; continue; }
+    if (Array.isArray(value)) {
+      for (const [rowIndex, row] of value.entries()) {
+        const rows = [...(part[name] as unknown[] | undefined ?? []), row];
+        if (!fits({ ...part, [name]: rows })) flush();
+        if (fits({ ...part, [name]: [row] })) part[name] = [...(part[name] as unknown[] | undefined ?? []), row];
+        else {
+          const json = encode(row);
+          for (let offset = 0; offset < json.length; offset += 500) {
+            part = { ...base, part: index, field: name, row: rowIndex, offset, json: json.slice(offset, offset + 500) };
+            flush();
+          }
+        }
+      }
+    } else {
+      const json = encode(value);
+      for (let offset = 0; offset < json.length; offset += 500) {
+        part = { ...base, part: index, field: name, offset, json: json.slice(offset, offset + 500) };
+        flush();
+      }
+    }
+  }
+  flush();
+}
+
 export interface LoggedDecision {
   readonly id: string;
   readonly runId: string;

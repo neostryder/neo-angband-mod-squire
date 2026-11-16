@@ -71,6 +71,8 @@ export interface Reflex<C> {
 
 /** The game-specific half of the brain: what to ask, and what an answer means. */
 export interface Planner<C> {
+  observe?(view: AgentView): void;
+  death?(view?: AgentView): void;
   recover?(view: AgentView, reason: string): Reflex<C>;
   /** Recovery runs before goals, pending answers and plan triggers can keep the controller idle. */
   watchdog?(view: AgentView, decision: boolean): Reflex<C> | null;
@@ -208,6 +210,7 @@ type State<C> =
 
 export interface Brain {
   readonly controller: AgentController;
+  death?(view?: AgentView): void;
   /** The state name, for tests and the dashboard. */
   state(): "idle" | "asking" | "running" | "waiting" | "stopped";
   /** Why Squire stopped, or null while it is still playing. */
@@ -430,6 +433,7 @@ export function createBrain<C>(deps: BrainDeps<C>): Brain {
   }
 
   const advance: AgentController = (view, act) => {
+    planner.observe?.(view);
     if (view.player?.().dead === true || view.player?.().winner === true) return state.kind === "stopped" ? null : stopWith(view.player().dead ? "The character has died." : "The character has won.", view);
     if (state.kind === "stopped") return null;
     const urgent = recoveryPending;
@@ -574,6 +578,7 @@ export function createBrain<C>(deps: BrainDeps<C>): Brain {
 
   return {
     controller,
+    death: (view) => planner.death?.(view),
     state: () => state.kind,
     stoppedBecause: () => (state.kind === "stopped" ? state.message : null),
     noOpGoals: () => ({ last100: noOpHistory.filter(Boolean).length, consecutive: emptyDecisions }),
