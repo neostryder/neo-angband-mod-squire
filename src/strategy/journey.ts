@@ -219,7 +219,7 @@ export function createJourney(terrain: Terrain, unseenDanger?: (view: AgentView)
     const pressure = schedule(view).stage;
     if (pressure === 0) return false;
     const stock = supplies(view);
-    return recoveryHealthy(view, true) && stock.cures >= descentPolicy(lastPersona).reserve && stock.phase + stock.escapes >= descentPolicy(lastPersona).reserve;
+    return recoveryHealthy(view, true) && stock.cures >= descentPolicy(lastPersona).reserve && stock.phase + stock.escapes >= escapeReserve(view, playerSnapshot(view).depth + 1, lastPersona, descentPolicy(lastPersona).reserve);
   }
 
   function recoverySafe(view: AgentView, urgent = false): boolean {
@@ -747,7 +747,7 @@ export function createJourney(terrain: Terrain, unseenDanger?: (view: AgentView)
     const stockNow = supplies(view);
     const canBuyReserve = departure.reserveAffordable(view);
     const reserve = descentPolicy(lastPersona).reserve;
-    const reserveMissing = stockNow.cures < reserve || stockNow.phase + stockNow.escapes < reserve;
+    const reserveMissing = stockNow.cures < reserve || stockNow.phase + stockNow.escapes < escapeReserve(view, player.depth, lastPersona, reserve);
     if (turn < lastTurn || !reserveMissing || canBuyReserve) {
       reserveSince = null;
       reserveDecisions = 0;

@@ -612,6 +612,8 @@ it("lets shallow cures replace median escape reserves while cautious personas re
   expect(missingEssentials(w.view, persona).map((gap) => gap.kind)).not.toContain("phase");
   expect(missingPreparation(w.view, 2, persona).map((gap) => gap.kind)).not.toContain("phase");
   expect(supplyMargin(w.view, persona)).toBeNull();
+  const assessment = assessDescent(w.view, 2, persona, { minutes: 10, turns: 6000, overdue: true, sources: {} });
+  expect(assessment.requirements.find((row) => row.name === "escapes")).toMatchObject({ threshold: 0, effective: 0, accepted: true });
   expect(missingEssentials(w.view, archetype("coward")).map((gap) => gap.kind)).toContain("phase");
   w.setPack(["5 Rations of Food", "3 Wooden Torches"]);
   expect(missingPreparation(w.view, 2, persona).map((gap) => gap.kind)).toContain("phase");

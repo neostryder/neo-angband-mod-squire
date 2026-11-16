@@ -236,7 +236,7 @@ export function assessDescent(view: AgentView, depth: number, persona: Persona |
     const source = context.sources[row.kind] ?? { satisfiable: false, why: "no checked source on this level" };
     const relaxation = depth <= 10 && readiness ? context.overdue ? 1 : Math.min(1, restlessness * (source.satisfiable ? 0.35 : 1)) : 0;
     const floor = row.name === "level" ? checks.levelFloor : row.name === "maxHp" ? checks.maxHpFloor :
-      row.name === "healing" || row.name === "escapes" ? Math.min(1, reserve) : row.threshold;
+      row.name === "healing" || row.name === "escapes" ? Math.min(1, row.threshold) : row.threshold;
     const effective = Math.max(floor, row.threshold * (1 - relaxation));
     return { ...row, effective, levers, ...source, met: row.value >= row.threshold, accepted: row.value >= effective };
   });
@@ -279,8 +279,8 @@ export function shallowDiveChecks(view: AgentView, persona: Persona | null = nul
     reserves: stock.cures + stock.phase + stock.escapes, levelFloor, maxHpFloor,
     tripLight: tripLight(view, persona), food: stock.food, hungry: hungry(view),
     statusReady: earlyDescentReady(view, 0, policy.hpShare),
-    arrivalSupplies: stock.cures >= policy.reserve && stock.phase + stock.escapes >= policy.reserve &&
-      (policy.reserve === 0 || canRead(view) || reliableEscapeSpell(view)),
+    arrivalSupplies: stock.cures >= policy.reserve && stock.phase + stock.escapes >= escapeReserve(view, depth, persona, policy.reserve) &&
+      (escapeReserve(view, depth, persona, policy.reserve) === 0 || canRead(view) || reliableEscapeSpell(view)),
   };
 }
 
@@ -290,7 +290,7 @@ function relaxationReady(view: AgentView, depth: number, persona: Persona | null
   const policy = descentPolicy(persona);
   const usableEscapes = canRead(view) || reliableEscapeSpell(view) ? stock.phase + stock.escapes : 0;
   return checks.statusReady && view.player().maxHp >= checks.maxHpFloor && view.player().maxLevel >= checks.levelFloor &&
-    checks.casterAttack && checks.tripLight && !checks.hungry && stock.food >= policy.food && stock.cures >= Math.min(1, descentReserve(view, depth, persona)) && usableEscapes >= Math.min(1, descentReserve(view, depth, persona));
+    checks.casterAttack && checks.tripLight && !checks.hungry && stock.food >= policy.food && stock.cures >= Math.min(1, descentReserve(view, depth, persona)) && usableEscapes >= Math.min(1, escapeReserve(view, depth, persona));
 }
 
 export function shallowDiveReady(view: AgentView, depth = view.player().depth + 1, persona: Persona | null = null): boolean {
