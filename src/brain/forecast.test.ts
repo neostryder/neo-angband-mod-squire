@@ -9,6 +9,24 @@ import { attackLaw, forecastFight, forecastHeal, forecastPhase, forecastWalk, st
 
 const ROOM = ["############", "#..........#", "#.@........#", "#..........#", "############"];
 
+it("funds a shallow physical fight with usable cures and charges their retaliation", () => {
+  const w = world({ map: ROOM, player: { hp: 36, maxHp: 36, level: 2, depth: 1, blows: 100 },
+    worn: ["a Dagger (1d4) (+0,+0)"], monsters: [{ grid: { x: 3, y: 2 }, level: 1, hp: 30, maxHp: 30 }],
+    monsterRecall: () => "It can bite to hurt (1d4)." });
+  const fight = () => {
+    const frame = tacticalFrame(w.view, { terrain: w.terrain });
+    const target = w.view.monsters()[0]!;
+    return forecastFight(frame, target, attackOptions(w.view, target, "fight")[0]!);
+  };
+  expect(fight().viable).toBe(false);
+  w.setPack(["5 Potions of Cure Light Wounds"]);
+  const funded = fight();
+  expect(funded.viable).toBe(true);
+  expect(funded.after).toBeGreaterThanOrEqual(funded.reserve);
+  w.setPlayer({ hp: 3 });
+  expect(fight().viable).toBe(false);
+});
+
 it("charges retaliation after attacking a sleeper without declaring it an immediate attacker", () => {
   const w = world({ map: ROOM, monsters: [{ grid: { x: 3, y: 2 }, asleep: true, level: 5, hp: 80, maxHp: 80 }], monsterRecall: () => "It can hit to hurt (2d6)." });
   const frame = tacticalFrame(w.view, { terrain: w.terrain });

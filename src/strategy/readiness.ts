@@ -176,6 +176,13 @@ function descentReserve(view: AgentView, depth: number, persona: Persona | null)
   return Math.max(0, policy.reserve - Math.floor(spare / (1 + 2 * policy.scale)));
 }
 
+/** Cures can fund shallow contact; cautious personas still keep an independent escape. */
+export function escapeReserve(view: AgentView, depth: number, persona: Persona | null, reserve = descentReserve(view, depth, persona)): number {
+  const policy = descentPolicy(persona);
+  return persona !== null && depth <= Math.ceil(1 + 2 * policy.appetite) && supplies(view).cures > policy.reserve
+    ? Math.ceil(reserve * Math.max(0, 1 - 3 * policy.appetite)) : reserve;
+}
+
 /** A supply shortage permits earning only with spare capacity for this depth. */
 export function earningCapacity(view: AgentView, persona: Persona | null): boolean {
   const player = view.player();
@@ -222,7 +229,7 @@ export function assessDescent(view: AgentView, depth: number, persona: Persona |
     { name: "food", kind: "food", value: hungry(view) ? 0 : stock.food, threshold: policy.food },
     { name: "healing", kind: "healing", value: stock.cures, threshold: reserve },
     { name: "poison", kind: "poison", value: stock.poison, threshold: depth >= policy.poisonDepth ? policy.reserve : 0 },
-    { name: "escapes", kind: "phase", value: canRead(view) || reliableEscapeSpell(view) ? stock.phase + stock.escapes : 0, threshold: reserve },
+    { name: "escapes", kind: "phase", value: canRead(view) || reliableEscapeSpell(view) ? stock.phase + stock.escapes : 0, threshold: escapeReserve(view, depth, persona, reserve) },
     { name: "ranged", kind: "protection", value: checks.ranged || !["Mage", "Necromancer"].includes(player.cls) || player.maxLevel >= 8 * policy.scale || policy.appetite > 0.85 ? 1 : 0, threshold: 1 },
   ] as const;
   const requirements = rows.map((row) => {
@@ -333,7 +340,8 @@ export function missingPreparation(view: AgentView, depth: number, persona: Pers
   need("food", stock.food >= policy.food && !hungry(view), `${String(policy.food)} food units and no hunger`);
   if (depth <= 10 || level < 30) need("healing", stock.cures >= reserve, `${String(reserve)} healing potion${reserve === 1 ? "" : "s"}`);
   if (depth >= policy.poisonDepth) need("poison", stock.poison >= policy.reserve, "a poison cure", true);
-  need("phase", stock.phase + stock.escapes >= reserve && (reserve === 0 || canRead(view) || reliableEscapeSpell(view)), `${String(reserve)} usable escape${reserve === 1 ? "" : "s"}`);
+  const escapes = escapeReserve(view, depth, persona, reserve);
+  need("phase", stock.phase + stock.escapes >= escapes && (escapes === 0 || canRead(view) || reliableEscapeSpell(view)), `${String(escapes)} usable escape${escapes === 1 ? "" : "s"}`);
   need("protection", !caster || ranged || level >= 8 * policy.scale || policy.appetite > 0.85, "an affordable ranged attack", true);
   if (depth > 10) {
     need("recall", stock.recall >= Math.round(policy.scale) && canRead(view), "usable Word of Recall");
@@ -449,7 +457,7 @@ export function essentialNeeds(view: AgentView, persona: Persona | null = null):
   const lantern = view.equipment().some((item) => item !== null && /\bLantern\b/i.test(shownName(item) ?? ""));
   return [
     { kind: "healing", name: "Cure Light Wounds", have: stock.cures, want: wants.healing, essential: true },
-    { kind: "phase", name: "Phase Door", have: canRead(view) ? stock.phase + stock.escapes : 0, want: wants.phase, essential: true },
+    { kind: "phase", name: "Phase Door", have: canRead(view) ? stock.phase + stock.escapes : 0, want: escapeReserve(view, Math.max(1, view.player().depth), persona, wants.phase), essential: true },
     { kind: "food", name: "Ration of Food", have: stock.food, want: wants.food, essential: true },
     ...(Math.max(view.player().depth + 1, view.player().maxDepth + 1) >= descentPolicy(persona).poisonDepth
       ? [{ kind: "poison" as const, name: "Neutralize Poison", have: stock.poison, want: descentPolicy(persona).reserve, essential: true }] : []),
@@ -494,7 +502,7 @@ export function supplyMargin(view: AgentView, persona: Persona | null = null): s
     if (stock.food < policy.food || hungry(view)) return "food";
     if (player.depth >= policy.poisonDepth && stock.poison < policy.reserve) return "a poison cure";
     if (!tripLight(view, persona)) return "light and fuel";
-    if (player.depth <= 2) return stock.cures < policy.reserve || stock.phase + stock.escapes < policy.reserve ? "healing and Phase Door" : null;
+    if (player.depth <= 2) return stock.cures < policy.reserve || stock.phase + stock.escapes < escapeReserve(view, player.depth, persona, policy.reserve) ? "healing and Phase Door" : null;
     if (stock.cures < policy.reserve) return "healing";
     return stock.phase + stock.escapes < policy.reserve ? "Phase Door" : null;
   }

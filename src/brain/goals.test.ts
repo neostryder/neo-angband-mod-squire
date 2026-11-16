@@ -21,6 +21,19 @@ import { createDecisionMemory, stuckThresholds } from "./decision-memory.js";
 
 const CORRIDOR = ["########", "#.@....#", "#.#### #", "########"];
 
+it.each([36, 16])("spends cures before escapes in a winnable physical fight at %i HP", (hp) => {
+  const w = world({ map: ["#########", "#.......#", "#..@....#", "#.......#", "#########"],
+    player: { cls: "Warrior", depth: 1, level: 2, maxLevel: 2, hp, maxHp: 36, blows: 100 },
+    pack: ["5 Potions of Cure Light Wounds", "2 Scrolls of Phase Door", "5 Rations of Food"],
+    worn: ["a Dagger (1d4) (+0,+0)", "a Wooden Torch (5000 turns)"],
+    monsters: [{ grid: { x: 4, y: 2 }, race: "giant yellow centipede", level: 1, hp: 30, maxHp: 30 }],
+    monsterRecall: () => "It can bite to hurt (1d4)." });
+  const p = createGoalPlanner({ cfg: defaultCfg(), terrain: w.terrain, persona: defaultPersona(), log: () => {}, chaos: false });
+  const q = reflexed(p.rules!(w.view, "shallow fight"));
+  expect(q.answers["goal"]).toMatchObject({ choice: hp === 36 ? "fight" : "heal" });
+  expect(q.plan.step(w.view, w.act)?.code).toBe(hp === 36 ? "melee" : "quaff");
+});
+
 describe("round 13 hunger and progress", () => {
   it.each([archetype("coward"), defaultPersona(), archetype("diver"), archetype("berserker")])("never idles during 60 hungry turns with a reachable frontier for $name", (persona) => {
     const row = `#.@${".".repeat(80)},#`;

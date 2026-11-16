@@ -6,7 +6,7 @@ import { deviceFail, readPack } from "./pack.js";
 import { poisonCures, shownName } from "../town/needs.js";
 import { turnEnergy } from "../energy.js";
 import { stateHash } from "./context.js";
-import { attackOptions, targetHp, type AttackContext, type AttackOutcome, type HpRange } from "./combat-kit.js";
+import { attackOptions, healingAmount, targetHp, type AttackContext, type AttackOutcome, type HpRange } from "./combat-kit.js";
 import { inLineOfFire, forecastExposure, type ExposureForecast, type ThreatFacts } from "./threat-model.js";
 
 export type DamageLaw = readonly (readonly [number, number])[];
@@ -20,6 +20,7 @@ export interface ActionBinding {
 }
 
 export interface TacticalAlternative {
+  readonly healing?: number;
   readonly meanLoss: number;
   readonly scenarioLoss: number;
   readonly after: number;
@@ -30,7 +31,7 @@ export interface TacticalAlternative {
 }
 
 export function fightAlternative(fight: FightForecast): TacticalAlternative {
-  return { meanLoss: fight.loss.mean, scenarioLoss: fight.loss.upper, after: fight.after, actions: fight.actions, viable: fight.viable, unknown: fight.unknown, ...(Number.isFinite(fight.commands.mean) && !fight.unknown.includes("blows") && !fight.unknown.includes("hp-prior") && fight.loss.mean >= fight.after + fight.loss.upper ? { blocker: "loss" as const } : fight.loss.status > 0 ? { blocker: "status" as const } : {}) };
+  return { healing: fight.healing, meanLoss: fight.loss.mean, scenarioLoss: fight.loss.upper, after: fight.after, actions: fight.actions, viable: fight.viable, unknown: fight.unknown, ...(Number.isFinite(fight.commands.mean) && !fight.unknown.includes("blows") && !fight.unknown.includes("hp-prior") && fight.loss.mean >= fight.after + fight.loss.upper ? { blocker: "loss" as const } : fight.loss.status > 0 ? { blocker: "status" as const } : {}) };
 }
 
 export function escapeAlternative(escape: EscapeForecast, actions = 1): TacticalAlternative {
@@ -38,6 +39,7 @@ export function escapeAlternative(escape: EscapeForecast, actions = 1): Tactical
 }
 
 export interface FightForecast {
+  readonly healing: number;
   readonly action: ActionBinding;
   readonly hp: HpRange;
   readonly commands: { readonly low: number; readonly mean: number; readonly high: number };
@@ -247,8 +249,17 @@ export function forecastFight(frame: TacticalFrame, target: MonsterView, attack:
   const escape = forecastExposure(view, view.player().grid, 2, frame.context.terrain, pursuitFacts(frame, remaining, Math.min(4, Number.isFinite(actions) ? actions : 4)));
   const untreated = view.player().status.poisoned > 0 && poisonCures(view) === 0;
   const poisonTail = untreated ? Math.max(0, view.player().status.poisoned - horizon) : 0;
-  const after = view.player().hp - upper - escape.upper - poisonTail;
-  const result: FightForecast = { action, hp, commands: { low, mean, high }, actions,
+  const player = view.player();
+  const cureView = { ...view, player: () => ({ ...player, hp: 0 }) };
+  const healing = !target.raceFlags.includes("UNIQUE") && loss.status === 0 && one.status === 0 && two.upper + reserve < player.hp && !untreated
+    ? readPack(view).heal.reduce((sum, potion) => {
+      const count = view.inventory().find((item) => item.handle === potion.handle)?.number ?? 0;
+      const restored = Math.min(healingAmount(cureView, potion), Math.max(0, player.maxHp - one.upper - reserve));
+      return sum + count * Math.max(0, restored - one.upper);
+    }, 0) : 0;
+  const spent = Math.min(healing, Math.max(0, upper + escape.upper + poisonTail + reserve - player.hp));
+  const after = player.hp + spent - upper - escape.upper - poisonTail;
+  const result: FightForecast = { action, hp, healing, commands: { low, mean, high }, actions,
     loss: { ...loss, mean: loss.mean + meanTerminal, upper, worst: tail > 0 ? null : loss.worst }, after, reserve,
     viable: !(untreated && view.apiVersion.startsWith("2.")) && after >= reserve && high <= limit && loss.status === 0 && !loss.unknown.includes("terrain-damage") && Number.isFinite(actions),
     resources: mean, limit, complete: tail === 0 && hp.high <= 512 && !distribution.approximate && unknown.length === 0, unknown };

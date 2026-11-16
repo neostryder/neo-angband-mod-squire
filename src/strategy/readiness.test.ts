@@ -601,3 +601,18 @@ it("uses spare shallow capacity for median reserves without waiving a novice's k
   w.setPlayer({ level: 2, maxLevel: 2, hp: 15, maxHp: 15 });
   expect(missingPreparation(w.view, 3, defaultPersona()).map((gap) => gap.kind)).toEqual(expect.arrayContaining(["healing", "phase"]));
 });
+
+
+it("lets shallow cures replace median escape reserves while cautious personas retain them", () => {
+  const w = world({ map: ROOM, player: { cls: "Warrior", depth: 1, level: 2, maxLevel: 2, hp: 36, maxHp: 36 },
+    pack: ["5 Potions of Cure Light Wounds", "5 Rations of Food", "3 Wooden Torches"], worn: ["a Wooden Torch (5000 turns)"] });
+  const persona = defaultPersona();
+  persona.sliders.boldness = 63;
+  persona.sliders.paranoia = 52;
+  expect(missingEssentials(w.view, persona).map((gap) => gap.kind)).not.toContain("phase");
+  expect(missingPreparation(w.view, 2, persona).map((gap) => gap.kind)).not.toContain("phase");
+  expect(supplyMargin(w.view, persona)).toBeNull();
+  expect(missingEssentials(w.view, archetype("coward")).map((gap) => gap.kind)).toContain("phase");
+  w.setPack(["5 Rations of Food", "3 Wooden Torches"]);
+  expect(missingPreparation(w.view, 2, persona).map((gap) => gap.kind)).toContain("phase");
+});

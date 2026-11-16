@@ -25,7 +25,7 @@ import type { Terrain } from "../terrain.js";
 import { recallItem, RECALL_FROM_DEPTH, shownName, PRICE_FLOOR } from "../town/needs.js";
 import { createDeparture, EARNING_LEASH, EARNING_TURNS } from "../town/departure.js";
 import { createExplorationPressure, createLevelPacing, diveSchedule, stairLeash, type ExplorationPressure } from "./pacing.js";
-import { deepDescentReady, unknownScrollReady, assessDescent, HEALING_POTION, type PreparationSource, type Requirement, missingPreparation as preparationAt, poisonRecovery, descentPolicy, earningCapacity, supplies, supplyMargin, tripLight, shallowDiveChecks, shallowDiveReady } from "./readiness.js";
+import { deepDescentReady, unknownScrollReady, assessDescent, HEALING_POTION, type PreparationSource, type Requirement, escapeReserve, missingPreparation as preparationAt, poisonRecovery, descentPolicy, earningCapacity, supplies, supplyMargin, tripLight, shallowDiveChecks, shallowDiveReady } from "./readiness.js";
 import { stepsBand, turnsBand } from "../brain/bands.js";
 
 const OPTIONAL: ReadonlySet<Goal> = new Set(["explore", "fetch", "pick_up", "tunnel"]);
@@ -709,7 +709,7 @@ export function createJourney(terrain: Terrain, unseenDanger?: (view: AgentView)
       if (!tripLight(view, lastPersona)) return "light and fuel";
       if (player.depth + 1 >= policy.poisonDepth && stock.poison < policy.reserve) return "a poison cure";
       if (stock.cures < policy.reserve) return "healing";
-      if (stock.phase + stock.escapes < policy.reserve) return "Phase Door";
+      if (stock.phase + stock.escapes < escapeReserve(view, player.depth, lastPersona, policy.reserve)) return "Phase Door";
       return null;
     }
     return supplyMargin(view, lastPersona);
