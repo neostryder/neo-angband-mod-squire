@@ -1807,11 +1807,11 @@ describe("town goals", () => {
     expect(recallPending({ depth: 6 }, { turn: 0, depth: 6 }, RECALL_WAIT_TURNS + 1)).toBe(false);
   });
 
-  it("starts a supply-margin recall near the surface and without restocking gold", () => {
+  it("recalls for an affordable purchase and continues when gold cannot fund the trip", () => {
     const pack = ["a Scroll of Word of Recall", "a Potion of Cure Light Wounds", "a Scroll of Phase Door"];
     for (const player of [{ depth: 2, maxDepth: 2, gold: 300 }, { depth: 6, maxDepth: 6, gold: 10 }]) {
       const w = world({ map: CORRIDOR, player, pack });
-      expect(asked(planner(w).p.ask(w.view)).context.offers.map((offer) => offer.goal)).toContain("recall_town");
+      expect(offered(planner(w).p.ask(w.view)).includes("recall_town")).toBe(player.gold === 300);
     }
   });
 

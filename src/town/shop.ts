@@ -63,14 +63,13 @@ export function shoppingList(needs: readonly SupplyNeed[], store: StoreView, gol
       boughtFor.set(covered.kind, (boughtFor.get(covered.kind) ?? 0) + quantity);
     }
   }
-  if (needs.some((need) => need.essential && need.have < need.want)) return out;
   const bought = new Set<number>();
   const saveAt = order === null ? -1 : order.indexOf("save");
   const kinds = order === null ? PRIORITY : [...PRIORITY].filter((kind) => saveAt === -1 || !order.includes(kind) || order.indexOf(kind) < saveAt)
     .sort((a, b) => (order.includes(a) ? order.indexOf(a) : order.length) - (order.includes(b) ? order.indexOf(b) : order.length));
   for (const kind of kinds) {
     const need = needs.find((entry) => entry.kind === kind);
-    if (need === undefined || need.have >= need.want || !storesFor(kind).includes(store.featName)) continue;
+    if (need === undefined || need.essential || need.have >= need.want || !storesFor(kind).includes(store.featName)) continue;
     const ware = store.stock.find((item) => {
       const name = shownName(item);
       return !bought.has(item.index) && name !== null && matchesSupplyName(name, need.name) &&

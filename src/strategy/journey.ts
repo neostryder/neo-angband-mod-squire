@@ -26,6 +26,7 @@ import { recallItem, RECALL_FROM_DEPTH, shownName, PRICE_FLOOR } from "../town/n
 import { createDeparture, EARNING_LEASH, EARNING_TURNS } from "../town/departure.js";
 import { createExplorationPressure, createLevelPacing, diveSchedule, stairLeash, type ExplorationPressure } from "./pacing.js";
 import { deepDescentReady, unknownScrollReady, assessDescent, assessShallowTravel, HEALING_POTION, type PreparationSource, type Requirement, escapeReserve, missingPreparation as preparationAt, poisonRecovery, descentPolicy, earningCapacity, supplies, supplyMargin, tripLight, shallowDiveChecks, shallowDiveReady } from "./readiness.js";
+import { restockPlan, type RestockPlan } from "./judgment.js";
 import { stepsBand, turnsBand } from "../brain/bands.js";
 
 const OPTIONAL: ReadonlySet<Goal> = new Set(["explore", "fetch", "pick_up", "tunnel"]);
@@ -105,6 +106,7 @@ export function createJourney(terrain: Terrain, unseenDanger?: (view: AgentView)
   let returnCommitted = false;
   /* Set when the persona chose the trip home; the margin did not force it. */
   let chosenReturn = false;
+  let returnPlan: RestockPlan | null = null;
   let previousHp: number | null = null;
   let unseenUntil = -1;
   let lastTurn = -1;
@@ -639,20 +641,20 @@ export function createJourney(terrain: Terrain, unseenDanger?: (view: AgentView)
     return value;
   }
 
-  function restockTrip(view: AgentView, reason: string, routeLength: number) {
+  function restockTrip(view: AgentView, _reason: string, routeLength: number) {
     const policy = descentPolicy(lastPersona);
+    const purchase = restockPlan(view, lastPersona, departure.stock(), returnPlan);
+    const recall = canRead(view) && recallItem(view) !== null && safeDelay(view);
+    const kind = recall && routeLength > 34 ? "recall" : "stairs";
+    const actions = kind === "recall" ? 34 : routeLength;
+    const route = { kind, depth: playerSnapshot(view).depth, steps: Number.isFinite(actions) ? actions : null } as const;
+    const plan = { ...purchase, route };
+    const travel = (2 * actions + 20 * playerSnapshot(view).depth) * turnsPerAction(playerSnapshot(view).speed);
+    const value = plan.benefit * (0.5 + (lastPersona?.sliders.towntrips ?? 35) / 100);
     const stock = supplies(view);
-    const reserveTrip = ["healing", "Phase Door", "healing and Phase Door", "the earning trip's limit or return route"].includes(reason);
-    const replacements = (stock.cures < policy.reserve && departure.supplyAffordable(view, "healing") ? policy.reserve - stock.cures : 0) +
-      (stock.phase + stock.escapes < policy.reserve && departure.supplyAffordable(view, "phase") ? policy.reserve - stock.phase - stock.escapes : 0);
-    const value = replacements * EARNING_TURNS * (0.25 + (lastPersona?.sliders.towntrips ?? 35) / 100) * policy.scale;
-    const cost = (2 * routeLength + 20 * playerSnapshot(view).depth) * turnsPerAction(playerSnapshot(view).speed);
-    const player = playerSnapshot(view);
-    const needsRecovery = player.hp < player.maxHp * policy.hpShare ||
-      [player.status.poisoned, player.status.cut, player.status.blind, player.status.confused, player.status.afraid, player.status.stun].some((status) => status > 0);
-    const recovered: AgentView = { ...view, player: () => ({ ...player, hp: player.maxHp }) };
-    const worthwhile = !reserveTrip || chosenReturn || needsRecovery || replacements > 0 && (!earningCapacity(recovered, lastPersona) || value >= cost);
-    return { value, cost, worthwhile };
+    const continuation = hungry(view) && stock.food === 0 || !stock.workingLight && !stock.lastingLight ? 0 : EARNING_TURNS * policy.appetite;
+    const cost = travel + plan.cost * (0.5 + (lastPersona?.sliders.savings ?? 50) / 100) + continuation;
+    return { value, cost, worthwhile: plan.purchases.length > 0 && value > cost, plan };
   }
 
   function resolveTown(view: AgentView): void {
@@ -660,21 +662,22 @@ export function createJourney(terrain: Terrain, unseenDanger?: (view: AgentView)
     if (returnReason === null) return;
     const readiness = assessment(view);
     const route = checkedRoute(view, upStairs(view));
-    const policy = descentPolicy(lastPersona);
-    const stock = supplies(view);
-    const { value, cost, worthwhile } = restockTrip(view, returnReason, route?.length ?? 17);
+    const { value, cost, worthwhile, plan } = restockTrip(view, returnReason, route?.length ?? Infinity);
     const actionable = worthwhile && (route !== null || canRead(view) && recallItem(view) !== null && safeDelay(view));
-    const starving = hungry(view) && stock.food === 0;
-    const preferDive = !returnCommitted && !starving && (returnMargin(view) === null && (readiness.override || readiness.relaxed && readiness.hard.length === 0 && readiness.soft.length === 0) ||
-      policy.appetite > 0.85);
-    diagnostic("town-decision", view, { reason: returnReason, decision: returnCommitted ? "continue the committed town return" : !actionable ? "rank town lower; search or descend" : preferDive ? "rank town lower; preparation softened" : "return to town",
+    diagnostic("town-decision", view, { reason: returnReason, decision: !actionable ? "rank town lower; purchase or route lost value" : returnCommitted ? "continue the committed purchase route" : "return to town",
       actionable, restockValue: value, restockCost: cost, restlessness: Number(readiness.restlessness.toFixed(1)), requirements: readiness.requirements, persona: lastPersona?.sliders ?? null, quirks: lastPersona?.quirks ?? null });
-    if ((!actionable || preferDive) && !returnCommitted) {
+    if (!actionable) {
+      returnCommitted = false;
+      returnPlan = null;
       returnReason = null;
       chosenReturn = false;
       departure.end();
     }
-    if (actionable && !preferDive) returnCommitted = true;
+    if (actionable) {
+      if (!returnCommitted) log(JSON.stringify({ event: "town-plan", turn: view.turn(), depth: playerSnapshot(view).depth, route: plan.route,
+        purchases: plan.purchases.map((purchase) => [purchase.kind, purchase.quantity, purchase.price, purchase.confidence, Math.round(purchase.benefit)]), gold: plan.gold, value: Math.round(value), cost: Math.round(cost) }));
+      returnCommitted = true; returnPlan = plan;
+    }
   }
 
   function breederExit(view: AgentView, persona = lastPersona): boolean {
@@ -796,6 +799,7 @@ export function createJourney(terrain: Terrain, unseenDanger?: (view: AgentView)
       exploredFrom.clear();
       explorationAt = null;
       if (turn < lastTurn) {
+        returnPlan = null;
         returnReason = null;
         returnCommitted = false;
         chosenReturn = false;
@@ -832,6 +836,7 @@ export function createJourney(terrain: Terrain, unseenDanger?: (view: AgentView)
     }
     /* The trip is over the moment the character stands in town, whatever brought it there. */
     if (player.depth === 0) {
+      returnPlan = null;
       returnReason = null;
       returnCommitted = false;
       chosenReturn = false;
@@ -846,7 +851,7 @@ export function createJourney(terrain: Terrain, unseenDanger?: (view: AgentView)
       returnReason === "healing and Phase Door" && (stock.cures > returnStock.cures || stock.phase > returnStock.phase) ||
       returnReason === "light and fuel" && (stock.fuel > returnStock.fuel || stock.workingLight && !returnStock.workingLight || stock.lastingLight && !returnStock.lastingLight));
     const originView: AgentView = returnCommitted && returnDepth > 0 ? { ...view, player: () => ({ ...player, depth: returnDepth }) } : view;
-    if ((returnCommitted || chosenReturn || replenished || returnReason === "healing and Phase Door" && player.depth === returnDepth) && returnMargin(originView) === null) {
+    if (returnPlan === null && (returnCommitted || chosenReturn || replenished || returnReason === "healing and Phase Door" && player.depth === returnDepth) && returnMargin(originView) === null) {
       returnReason = null;
       returnCommitted = false;
       chosenReturn = false;
@@ -961,7 +966,7 @@ export function createJourney(terrain: Terrain, unseenDanger?: (view: AgentView)
         .flatMap((monster) => (["fight", "shoot", "throw_oil", "aim_wand", "cast_attack"] as const).flatMap((kind) => attackOptions(view, monster, kind, context).map((attack) => forecastFight(frame, monster, attack))))
         .filter((fight) => fight.viable).sort((a, b) => a.loss.upper - b.loss.upper);
       const homeRoute = checkedRoute(view, upStairs(view));
-      const trip = returnReason === null ? null : restockTrip(view, returnReason, homeRoute?.length ?? 17);
+      const trip = returnReason === null ? null : restockTrip(view, returnReason, homeRoute?.length ?? Infinity);
       const result = assessShallowTravel({ ...view, player: () => player }, persona, { route: route?.length ?? null,
         recover: safeDelay(view) && (player.hp < player.maxHp || player.cls !== "Blackguard" && player.sp < player.maxSp),
         fight: fights[0] === undefined ? null : { loss: fights[0].loss.upper, actions: fights[0].actions },
@@ -1204,7 +1209,7 @@ export function createJourney(terrain: Terrain, unseenDanger?: (view: AgentView)
     return knownStairs(view, terrain);
   }
 
-  function apply(offers: readonly Offer[], view: AgentView, persona: Persona | null, visited: ReadonlySet<number>, recalling: boolean, widen = false, chosen: string | null = null): Offer[] {
+  function apply(offers: readonly Offer[], view: AgentView, persona: Persona | null, visited: ReadonlySet<number>, recalling: boolean, widen = false, chosen: string | RestockPlan | null = null): Offer[] {
     widened = widen;
     footOffered = false;
     recallActive = recalling;
@@ -1212,8 +1217,9 @@ export function createJourney(terrain: Terrain, unseenDanger?: (view: AgentView)
     observe(view);
     const player = playerSnapshot(view);
     /* An early restock preference must not forbid progress while the pack can last. */
-    if (player.depth > 0 && chosen !== null && returnReason === null && returnMargin(view) !== null) {
-      returnReason = chosen;
+    if (player.depth > 0 && chosen !== null && returnReason === null) {
+      returnPlan = typeof chosen === "string" ? null : chosen;
+      returnReason = typeof chosen === "string" ? chosen : `purchases: ${chosen.purchases.map((purchase) => purchase.name).join(", ")}`;
       chosenReturn = true;
       resolveTown(view);
     }
@@ -1244,6 +1250,7 @@ export function createJourney(terrain: Terrain, unseenDanger?: (view: AgentView)
       if (offer.goal === "leave_level" && unfinished && player.hp >= player.maxHp * descentPolicy(lastPersona).hpShare && safeDelay(view)) return false;
       if (offer.goal === "leave_level" && !home && !breederLevel && !monsterSnapshot(view).some((monster) => monster.visible && !monster.asleep) &&
         (quietRefreshes.get(player.depth) ?? 0) >= descentPolicy(persona).refreshes) return false;
+      if (home && returnPlan?.route.kind === "recall" && offer.goal === "leave_level") return false;
       if (breederLevel && offer.goal === "leave_level") return checkedRoute(view, exitTargets(view)) !== null;
       if (breederLevel && !(offer.goal === "explore" && search()) && (OPTIONAL.has(offer.goal) || offer.goal === "rest")) return false;
       if (breederLevel && offer.goal === "fight" && (target === null || steps(target.grid, player.grid) > 1)) return false;
@@ -1275,7 +1282,7 @@ export function createJourney(terrain: Terrain, unseenDanger?: (view: AgentView)
       const walkable = departure.active() && player.depth < RECALL_FROM_DEPTH && (checkedRoute(view, exitTargets(view)) !== null || search());
       out = out.map((offer) => offer.goal === "explore" ? { ...offer, criteria: `Search this level for food or the up stairs; walking home from here is cheaper than a Recall scroll. ${reason}` } : offer);
       if (!walkable && !recalling && safeDelay(view) && canRead(view) && recallItem(view) !== null && !out.some((offer) => offer.goal === "recall_town")) out.push({ goal: "recall_town", criteria: `Read Word of Recall to return to town while waiting is safe. ${reason}`, risk: 0.02 });
-      if ((home || (quietRefreshes.get(player.depth) ?? 0) < descentPolicy(lastPersona).refreshes) && checkedRoute(view, exitTargets(view)) !== null) {
+      if (returnPlan?.route.kind !== "recall" && (home || (quietRefreshes.get(player.depth) ?? 0) < descentPolicy(lastPersona).refreshes) && checkedRoute(view, exitTargets(view)) !== null) {
         footOffered = true;
         out = out.filter((offer) => offer.goal !== "leave_level");
         out.push({ goal: "leave_level", criteria: home ? `Take the checked route to the up stairs and continue toward town. ${reason}` : `Take a checked staircase to a fresh or safer level. ${reason}`, risk: 0.02, survival: player.hp });
@@ -1613,6 +1620,7 @@ export function createJourney(terrain: Terrain, unseenDanger?: (view: AgentView)
    */
   function exitWay(view: AgentView): "up" | "down" | null {
     observe(view);
+    if (returnPlan?.route.kind === "recall") return null;
     if (unseenDanger?.(view) || !breederLevel && !footOffered && monsterSnapshot(view).some((monster) => monster.visible && !monster.asleep)) return null;
     const route = checkedRoute(view, exitTargets(view));
     if (route === null) return null;

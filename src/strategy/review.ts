@@ -27,7 +27,7 @@ import { UNKNOWN_HOME, type HomeStock } from "../town/home.js";
 import type { Persona } from "../persona/persona.js";
 import type { Terrain } from "../terrain.js";
 import { leadPursuits, longDue, longGoalRequest, longProgress, pursuitFacts, pursuitsFor, type FamilyFacts, type LongStamp, type Pursuit, type PursuitKind } from "./pursuits.js";
-import { judgmentsFor, purchaseOrder, townChance, type Judgments, type PurchaseKind } from "./judgment.js";
+import { judgmentsFor, purchaseOrder, townChance, type RestockPlan, type Judgments, type PurchaseKind } from "./judgment.js";
 import { NEAR_ORDER, nearCandidates, nearEnded, nearGoalRequest, nearProgress, pickNear, type LeaveDanger, type NearFacts, type NearKind } from "./near.js";
 import { goalSentence, outcomeSentence, type GoalEnd, type GoalLevel, type GoalOutcome } from "./outcomes.js";
 import {
@@ -170,7 +170,7 @@ export interface Strategy {
   /** The long goals the persona holds now, most wanted first, with the chosen goal in the lead. */
   pursuits(): readonly Pursuit[];
   /** Why the persona chose to head home before the supply margin forced it, or null. */
-  townCall(): string | null;
+  townCall(): RestockPlan | null;
   /** The buying order the persona chose for this town visit, or null for the fixed order. */
   purchaseOrder(): readonly PurchaseKind[] | null;
   last(): ReviewSummary | null;
@@ -266,7 +266,7 @@ export function createStrategy(deps: StrategyDeps): Strategy {
   let answers: Readonly<Record<string, Answer>> | null = null;
   let deepest = 0;
   /* The persona's own call to go home before the margin forces it, and its buying order for this town visit. */
-  let townCall: string | null = null;
+  let townCall: RestockPlan | null = null;
   let buying: readonly PurchaseKind[] | null = null;
   let terrain: Terrain | null = null;
   let lastView: AgentView | null = null;
@@ -462,7 +462,7 @@ export function createStrategy(deps: StrategyDeps): Strategy {
     if (judgments.town !== null) {
       const chance = townChance(persona, pursuits, judgments.town.short);
       const go = rng() < chance;
-      if (go) townCall = "a restock it chose before supplies ran low";
+      if (go) townCall = judgments.town.plan;
       deps.log(go ? "Squire turned back for town early to restock, though the pack was not yet low." : "Squire thought about a trip to town and stayed below; the pack can last a while yet.");
     }
     if (judgments.purchases.length > 1 && depth === 0) {
@@ -747,7 +747,7 @@ export function createStrategy(deps: StrategyDeps): Strategy {
       const reason = nearEndText ?? (arrival ? "on reaching a new level" : revised ? "because the mid-term goal was given up" : null);
       const longAsk = due !== null && pursuits.length >= 2;
       if (midTrigger === null && !longAsk && (reason === null || nearList.length === 0)) return;
-      const judgments = judgmentsFor(view, deps.persona?.() ?? null, candidates, townCall === null, pursuitsNow());
+      const judgments = judgmentsFor(view, deps.persona?.() ?? null, candidates, townCall === null, pursuitsNow(), shops.all());
       if (longAsk) longAsking = true;
       const kept = keep({
         view, mine: generation, turn, depth: player.depth, candidates, midTrigger, judgments, pursuits,

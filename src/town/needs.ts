@@ -79,7 +79,7 @@ export function supplyNeeds(view: AgentView, pack: Pack, persona: Persona | null
   const consumables = persona?.sliders.consumables ?? 50;
   const escapes = persona?.sliders.escapes ?? 50;
   const healAt = persona?.sliders.healat ?? 50;
-  const make = (kind: SupplyKind, want: number, extra: Pick<SupplyNeed, "hungry"> = {}): SupplyNeed => {
+  const make = (kind: SupplyKind, want: number, extra: Pick<SupplyNeed, "hungry" | "essential"> = {}): SupplyNeed => {
     const name = kind === "healing" && destination >= 10 ? "Cure Critical Wounds" : supplyName(kind, level, lantern, launcher);
     return { kind, want, have: count(items, name), name, ...extra };
   };
@@ -98,7 +98,7 @@ export function supplyNeeds(view: AgentView, pack: Pack, persona: Persona | null
     ...(destination >= 10 ? [make("escape", destination > 25 ? 6 : 2)] : []),
     make("recall", recall),
     ...(["Mage", "Necromancer"].includes(view.player().cls) && pack.attackSpell.length === 0 && pack.attackWand.length === 0 && !(pack.launcher && pack.ammo.length > 0)
-      ? [make("oil", Math.ceil(3 * descentPolicy(persona).scale))] : []),
+      ? [make("oil", Math.ceil(3 * descentPolicy(persona).scale), { essential: true })] : []),
     make("food", scale(5, consumables, 5), { hungry: hungry(view) }),
     ...(!view.player().objectFlags.includes("NO_FUEL") && !view.player().classFlags.includes("UNLIGHT") ? [make("light", lightTarget)] : []),
     ...(pack.launcher && launcher !== null ? [make("ammo", scale(40, consumables, 1))] : []),

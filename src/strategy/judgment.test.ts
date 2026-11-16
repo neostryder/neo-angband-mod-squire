@@ -8,13 +8,28 @@ import { archetype, defaultPersona, type Persona } from "../persona/persona.js";
 import { readPack } from "../brain/pack.js";
 import { supplyNeeds } from "../town/needs.js";
 import { shoppingList } from "../town/shop.js";
-import { judgmentsFor, purchaseCandidates, purchaseOrder, townChance, townReason, type PurchaseKind } from "./judgment.js";
+import { judgmentsFor, restockPlan, purchaseCandidates, purchaseOrder, townChance, townReason, type PurchaseKind } from "./judgment.js";
 import { drive, pursuitsFor, readinessExtra } from "./pursuits.js";
 import { missingEssentials } from "./readiness.js";
 import { createStrategy } from "./review.js";
 import { candidateAims } from "./aims.js";
 
 const ROOM = ["#####", "#.@.#", "#####"];
+
+it("plans affordable quantities jointly and invalidates satisfied or unavailable purchases", () => {
+  const w = world({ map: ROOM, player: { depth: 2, gold: 35 }, pack: ["5 Rations of Food", "2 Wooden Torches (5000 turns)"], worn: ["a Wooden Torch (5000 turns)"] });
+  const memory = [{ feat: 7, name: "Alchemy Shop", owner: null, turn: w.view.turn(), lifetime: 1000, stock: [
+    { name: "a Potion of Cure Light Wounds", tval: 26, price: 20, count: 5 }, { name: "a Scroll of Phase Door", tval: 25, price: 15, count: 5 },
+  ] }];
+  const plan = restockPlan(w.view, defaultPersona(), memory);
+  expect(plan.cost).toBe(35);
+  expect(plan.purchases.map((purchase) => [purchase.kind, purchase.quantity, purchase.price, purchase.confidence])).toEqual([["healing", 1, 20, 1], ["phase", 1, 15, 1]]);
+  expect(restockPlan(w.view, defaultPersona(), [{ ...memory[0]!, stock: [] }], plan).purchases).toEqual([]);
+  w.setPack(["5 Rations of Food", "2 Wooden Torches (5000 turns)", "a Potion of Cure Light Wounds", "a Scroll of Phase Door"]);
+  expect(restockPlan(w.view, defaultPersona(), memory, plan).purchases).toEqual([]);
+  w.setPlayer({ gold: 0 });
+  expect(restockPlan(w.view, defaultPersona(), memory).cost).toBe(0);
+});
 
 function seeded(seed: number): () => number {
   let s = seed >>> 0;

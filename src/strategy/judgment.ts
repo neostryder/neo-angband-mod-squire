@@ -12,12 +12,63 @@
 import type { AgentView } from "../host-adapter.js";
 import { readPack } from "../brain/pack.js";
 import type { Persona } from "../persona/persona.js";
-import { PRICE_FLOOR, recallItem, RECALL_FROM_DEPTH, supplyNeeds, type SupplyKind } from "../town/needs.js";
+import { PRICE_FLOOR, matchesSupplyName, recallItem, RECALL_FROM_DEPTH, supplyNeeds, type SupplyKind } from "../town/needs.js";
+import type { StoreMemory } from "../town/memory.js";
+import { storesFor } from "../town/shop.js";
 import { affordable, type Aim } from "./aims.js";
 import { drive, pursuitWeight, type Pursuit } from "./pursuits.js";
 import { missingEssentials, supplyMargin } from "./readiness.js";
 
 export type PurchaseKind = SupplyKind | "gear" | "save";
+
+export interface RestockPlan {
+  readonly turn: number;
+  readonly purchases: readonly { readonly kind: SupplyKind; readonly name: string; readonly have: number; readonly quantity: number; readonly price: number; readonly confidence: number; readonly benefit: number }[];
+  readonly gold: number;
+  readonly cost: number;
+  readonly benefit: number;
+  readonly route: { readonly kind: "stairs" | "recall"; readonly depth: number; readonly steps: number | null };
+}
+
+/** The budget funds marginal purchases before a return can become a commitment. */
+export function restockPlan(view: AgentView, persona: Persona | null, memory: readonly StoreMemory[] = [], previous: RestockPlan | null = null): RestockPlan {
+  const player = view.player();
+  let gold = player.gold * (1 - Math.max(0, (persona?.sliders.savings ?? 50) - 50) / 200);
+  const needs = supplyNeeds(view, readPack(view), persona).filter((need) => need.have < need.want && need.kind !== "recall");
+  const candidates = needs.flatMap((need) => {
+    const prior = previous?.purchases.find((purchase) => purchase.kind === need.kind);
+    if (previous !== null && prior === undefined) return [];
+    const target = Math.min(need.want, prior === undefined ? need.want : prior.have + prior.quantity);
+    const stores = memory.filter((store) => storesFor(need.kind).includes(store.name) && view.turn() - store.turn <= store.lifetime);
+    const wares = stores.flatMap((store) => store.stock.filter((ware) => ware.count > 0 && ware.price > 0 && matchesSupplyName(ware.name, need.name))).sort((a, b) => a.price - b.price);
+    if (stores.length > 0 && wares.length === 0) return [];
+    const price = wares[0]?.price ?? prior?.price ?? PRICE_FLOOR[need.kind];
+    const confidence = stores.length > 0 ? 1 : 0.5;
+    const value = need.kind === "oil" || need.kind === "ammo" ? 0.5 + (persona?.sliders.range ?? 50) / 100 :
+      need.kind === "food" ? need.hungry ? 2 : 0.4 : need.kind === "light" ? 0.6 : need.kind === "poison" ? (player.depth + 1) / 10 : 1;
+    return [{ ...need, target, price, confidence, stock: wares[0]?.count ?? Infinity, value }];
+  });
+  const quantities = new Map<SupplyKind, number>();
+  const benefits = new Map<SupplyKind, number>();
+  while (true) {
+    const marginal = candidates.filter((need) => {
+      const quantity = quantities.get(need.kind) ?? 0;
+      return need.have + quantity < need.target && quantity < need.stock && need.price <= gold;
+    }).map((need) => ({ need, benefit: 1000 * need.confidence * need.value * (need.have + (quantities.get(need.kind) ?? 0) === 0 ? 2 : 1) / (1 + need.have + (quantities.get(need.kind) ?? 0)) }))
+      .sort((a, b) => b.benefit / b.need.price - a.benefit / a.need.price);
+    const best = marginal[0];
+    if (best === undefined || best.benefit <= best.need.price * (0.5 + (persona?.sliders.savings ?? 50) / 100)) break;
+    quantities.set(best.need.kind, (quantities.get(best.need.kind) ?? 0) + 1);
+    benefits.set(best.need.kind, (benefits.get(best.need.kind) ?? 0) + best.benefit);
+    gold -= best.need.price;
+  }
+  const purchases = candidates.flatMap((need) => {
+    const quantity = quantities.get(need.kind) ?? 0;
+    return quantity === 0 ? [] : [{ kind: need.kind, name: need.name, have: need.have, quantity, price: need.price, confidence: need.confidence, benefit: benefits.get(need.kind)! }];
+  });
+  return { turn: previous?.turn ?? view.turn(), purchases, gold: player.gold, cost: purchases.reduce((sum, purchase) => sum + purchase.quantity * purchase.price, 0),
+    benefit: purchases.reduce((sum, purchase) => sum + purchase.benefit, 0), route: { kind: recallItem(view) !== null && player.depth >= RECALL_FROM_DEPTH ? "recall" : "stairs", depth: player.depth, steps: null } };
+}
 
 /** Today's fixed buying order beyond the basket: supplies by priority, then gear. Saving is never chosen by code. */
 export const FIXED_PURCHASE_ORDER: readonly PurchaseKind[] = ["healing", "poison", "phase", "food", "light", "escape", "recall", "oil", "ammo", "gear"];
@@ -114,13 +165,14 @@ export function purchaseOrder(candidates: readonly PurchaseKind[], persona: Pers
 
 /** What one review decides in code: the trip home, and the buying order for this town visit. */
 export interface Judgments {
-  readonly town: { readonly reason: string; readonly short: number } | null;
+  readonly town: { readonly reason: string; readonly short: number; readonly plan: RestockPlan } | null;
   readonly purchases: readonly PurchaseKind[];
 }
 
-export function judgmentsFor(view: AgentView, persona: Persona | null, aims: readonly Aim[], wantTown: boolean, pursuits: readonly Pursuit[] = []): Judgments {
+export function judgmentsFor(view: AgentView, persona: Persona | null, aims: readonly Aim[], wantTown: boolean, pursuits: readonly Pursuit[] = [], memory: readonly StoreMemory[] = []): Judgments {
   const reason = wantTown ? townReason(view, persona, pursuits) : null;
-  const town = reason === null ? null : { reason, short: shortfall(view, persona, pursuits) };
+  const plan = restockPlan(view, persona, memory);
+  const town = reason === null || plan.purchases.length === 0 ? null : { reason, short: shortfall(view, persona, pursuits), plan };
   const purchases = purchaseCandidates(view, persona, aims);
   return { town, purchases: purchases.length > 1 ? purchases : [] };
 }

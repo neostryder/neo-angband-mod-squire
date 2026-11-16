@@ -4090,7 +4090,7 @@ function supplyNeeds(view, pack, persona, darkLesson = false) {
     ...destination >= descentPolicy(persona).poisonDepth ? [make("poison", descentPolicy(persona).reserve)] : [],
     ...destination >= 10 ? [make("escape", destination > 25 ? 6 : 2)] : [],
     make("recall", recall),
-    ...["Mage", "Necromancer"].includes(view.player().cls) && pack.attackSpell.length === 0 && pack.attackWand.length === 0 && !(pack.launcher && pack.ammo.length > 0) ? [make("oil", Math.ceil(3 * descentPolicy(persona).scale))] : [],
+    ...["Mage", "Necromancer"].includes(view.player().cls) && pack.attackSpell.length === 0 && pack.attackWand.length === 0 && !(pack.launcher && pack.ammo.length > 0) ? [make("oil", Math.ceil(3 * descentPolicy(persona).scale), { essential: true })] : [],
     make("food", scale(5, consumables, 5), { hungry: hungry(view) }),
     ...!view.player().objectFlags.includes("NO_FUEL") && !view.player().classFlags.includes("UNLIGHT") ? [make("light", lightTarget)] : [],
     ...pack.launcher && launcher !== null ? [make("ammo", scale(40, consumables, 1))] : []
@@ -5375,13 +5375,12 @@ function shoppingList(needs, store, gold, persona, order = null) {
       boughtFor.set(covered.kind, (boughtFor.get(covered.kind) ?? 0) + quantity);
     }
   }
-  if (needs.some((need) => need.essential && need.have < need.want)) return out;
   const bought = /* @__PURE__ */ new Set();
   const saveAt = order === null ? -1 : order.indexOf("save");
   const kinds = order === null ? PRIORITY : [...PRIORITY].filter((kind) => saveAt === -1 || !order.includes(kind) || order.indexOf(kind) < saveAt).sort((a, b) => (order.includes(a) ? order.indexOf(a) : order.length) - (order.includes(b) ? order.indexOf(b) : order.length));
   for (const kind of kinds) {
     const need = needs.find((entry) => entry.kind === kind);
-    if (need === void 0 || need.have >= need.want || !storesFor(kind).includes(store.featName)) continue;
+    if (need === void 0 || need.essential || need.have >= need.want || !storesFor(kind).includes(store.featName)) continue;
     const ware = store.stock.find((item) => {
       const name = shownName2(item);
       return !bought.has(item.index) && name !== null && matchesSupplyName(name, need.name) && item.price !== void 0 && item.price > 0;
@@ -6187,10 +6186,11 @@ function earningTurns(persona) {
 var EARNING_LEASH = 6;
 function basketNeeds(view, needs, persona = null) {
   const essentials = essentialNeeds(view, persona);
-  return essentials.some((need) => need.have < need.want) ? essentials : [...needs];
+  return essentials.some((need) => need.have < need.want) ? [...essentials, ...needs.filter((need) => !essentials.some((entry) => entry.kind === need.kind))] : [...needs];
 }
 function createDeparture() {
   const shelves2 = /* @__PURE__ */ new Map();
+  const seenAt = /* @__PURE__ */ new Map();
   let previousDepth = -1;
   let lastTurn = -1;
   let earning = null;
@@ -6202,6 +6202,7 @@ function createDeparture() {
     const player = view.player();
     if (view.turn() < lastTurn) {
       shelves2.clear();
+      seenAt.clear();
       earning = null;
       failedAtGold = null;
       failedTurn = -1;
@@ -6229,7 +6230,10 @@ function createDeparture() {
     if (player.depth !== 0 || cell2 === null || !terrain.isShopEntrance(cell2.feat)) return;
     try {
       const store = view.stores().find((entry) => entry.feat === cell2.feat);
-      if (store !== void 0) shelves2.set(cell2.feat, { ...store, featName: terrain.shopName(cell2.feat) ?? store.featName });
+      if (store !== void 0) {
+        shelves2.set(cell2.feat, { ...store, featName: terrain.shopName(cell2.feat) ?? store.featName });
+        seenAt.set(cell2.feat, view.turn());
+      }
     } catch {
     }
   }
@@ -6259,6 +6263,16 @@ function createDeparture() {
   }
   return {
     status,
+    stock() {
+      return [...shelves2.values()].map((store) => ({
+        feat: store.feat,
+        name: store.featName,
+        owner: store.owner?.name ?? null,
+        turn: seenAt.get(store.feat) ?? lastTurn,
+        lifetime: LASTING_MEMORY,
+        stock: store.stock.filter((ware) => ware.price !== void 0 && ware.price > 0).map((ware) => ({ name: ware.name ?? "", tval: ware.tval, price: ware.price, count: ware.number }))
+      }));
+    },
     supplyAffordable(view, kind) {
       if (view.player().gold < PRICE_FLOOR[kind]) return false;
       const stores = [...shelves2.values()].filter((store) => storesFor(kind).includes(store.featName));
@@ -7869,6 +7883,126 @@ function createExplorationPressure() {
   };
 }
 
+// src/strategy/judgment.ts
+function restockPlan(view, persona, memory = [], previous = null) {
+  const player = view.player();
+  let gold = player.gold * (1 - Math.max(0, (persona?.sliders.savings ?? 50) - 50) / 200);
+  const needs = supplyNeeds(view, readPack(view), persona).filter((need) => need.have < need.want && need.kind !== "recall");
+  const candidates = needs.flatMap((need) => {
+    const prior = previous?.purchases.find((purchase) => purchase.kind === need.kind);
+    if (previous !== null && prior === void 0) return [];
+    const target = Math.min(need.want, prior === void 0 ? need.want : prior.have + prior.quantity);
+    const stores = memory.filter((store) => storesFor(need.kind).includes(store.name) && view.turn() - store.turn <= store.lifetime);
+    const wares = stores.flatMap((store) => store.stock.filter((ware) => ware.count > 0 && ware.price > 0 && matchesSupplyName(ware.name, need.name))).sort((a, b) => a.price - b.price);
+    if (stores.length > 0 && wares.length === 0) return [];
+    const price = wares[0]?.price ?? prior?.price ?? PRICE_FLOOR[need.kind];
+    const confidence = stores.length > 0 ? 1 : 0.5;
+    const value = need.kind === "oil" || need.kind === "ammo" ? 0.5 + (persona?.sliders.range ?? 50) / 100 : need.kind === "food" ? need.hungry ? 2 : 0.4 : need.kind === "light" ? 0.6 : need.kind === "poison" ? (player.depth + 1) / 10 : 1;
+    return [{ ...need, target, price, confidence, stock: wares[0]?.count ?? Infinity, value }];
+  });
+  const quantities = /* @__PURE__ */ new Map();
+  const benefits = /* @__PURE__ */ new Map();
+  while (true) {
+    const marginal = candidates.filter((need) => {
+      const quantity = quantities.get(need.kind) ?? 0;
+      return need.have + quantity < need.target && quantity < need.stock && need.price <= gold;
+    }).map((need) => ({ need, benefit: 1e3 * need.confidence * need.value * (need.have + (quantities.get(need.kind) ?? 0) === 0 ? 2 : 1) / (1 + need.have + (quantities.get(need.kind) ?? 0)) })).sort((a, b) => b.benefit / b.need.price - a.benefit / a.need.price);
+    const best = marginal[0];
+    if (best === void 0 || best.benefit <= best.need.price * (0.5 + (persona?.sliders.savings ?? 50) / 100)) break;
+    quantities.set(best.need.kind, (quantities.get(best.need.kind) ?? 0) + 1);
+    benefits.set(best.need.kind, (benefits.get(best.need.kind) ?? 0) + best.benefit);
+    gold -= best.need.price;
+  }
+  const purchases = candidates.flatMap((need) => {
+    const quantity = quantities.get(need.kind) ?? 0;
+    return quantity === 0 ? [] : [{ kind: need.kind, name: need.name, have: need.have, quantity, price: need.price, confidence: need.confidence, benefit: benefits.get(need.kind) }];
+  });
+  return {
+    turn: previous?.turn ?? view.turn(),
+    purchases,
+    gold: player.gold,
+    cost: purchases.reduce((sum, purchase) => sum + purchase.quantity * purchase.price, 0),
+    benefit: purchases.reduce((sum, purchase) => sum + purchase.benefit, 0),
+    route: { kind: recallItem(view) !== null && player.depth >= RECALL_FROM_DEPTH ? "recall" : "stairs", depth: player.depth, steps: null }
+  };
+}
+function unit3(value) {
+  return Math.max(0, Math.min(1, value / 100));
+}
+function clamp012(value) {
+  return Math.max(0, Math.min(1, value));
+}
+function wanted2(kind, persona, pursuits) {
+  return purchaseLean(kind, persona, pursuits) > purchaseLean("save", persona, pursuits);
+}
+function townReason(view, persona, pursuits = []) {
+  const player = view.player();
+  if (player.depth === 0 || player.dead || supplyMargin(view, persona) !== null) return null;
+  const recall = recallItem(view) !== null;
+  if (!recall && player.depth >= RECALL_FROM_DEPTH) return null;
+  const short2 = supplyNeeds(view, readPack(view), persona).filter((need) => need.kind !== "recall" && need.kind !== "ammo" && need.kind !== "oil" && need.have < need.want && PRICE_FLOOR[need.kind] <= player.gold && wanted2(need.kind, persona, pursuits));
+  if (short2.length === 0) return null;
+  const listed = short2.map((need) => `${String(need.have)} of ${String(need.want)} ${need.name}`).join(", ");
+  return `The pack holds ${listed}. Supplies are above the level that forces a trip home. ${recall ? "A Word of Recall scroll is in the pack." : "The way home is on foot, up the stairs."} The character has ${String(player.gold)} gold.`;
+}
+function shortfall(view, persona, pursuits = []) {
+  const needs = supplyNeeds(view, readPack(view), persona).filter((need) => ["healing", "poison", "phase", "food", "light"].includes(need.kind) && need.want > 0 && wanted2(need.kind, persona, pursuits));
+  if (needs.length === 0) return 0;
+  return needs.reduce((sum, need) => sum + clamp012((need.want - need.have) / need.want), 0) / needs.length;
+}
+function townPull(persona, pursuits) {
+  if (persona === null) return 0.5;
+  return clamp012(0.2 + 0.5 * unit3(persona.sliders.towntrips) + 0.2 * pursuitWeight(pursuits, "lineage") - 0.3 * (drive(persona) - 0.46) - 0.1 * pursuitWeight(pursuits, "riches"));
+}
+function townChance(persona, pursuits, short2) {
+  return clamp012(townPull(persona, pursuits) * (0.4 + 0.6 * clamp012(short2)));
+}
+function purchaseCandidates(view, persona, aims) {
+  const player = view.player();
+  if (player.depth !== 0 || player.gold <= 0 || missingEssentials(view, persona).length > 0) return [];
+  const kinds = supplyNeeds(view, readPack(view), persona).filter((need) => need.have < need.want).map((need) => need.kind);
+  if (aims.some((aim) => aim.kind !== "win" && affordable(aim, player.gold))) kinds.push("gear");
+  if (kinds.length === 0) return [];
+  return [.../* @__PURE__ */ new Set([...kinds, "save"])];
+}
+function purchaseLean(kind, persona, pursuits) {
+  const w = (k) => pursuitWeight(pursuits, k);
+  const s = persona?.sliders;
+  switch (kind) {
+    case "gear":
+      return clamp012(0.3 + 0.5 * w("treasure") + 0.2 * w("win") - 0.5 * (unit3(s?.savings ?? 50) - 0.5));
+    case "save":
+      return clamp012(0.15 + 0.3 * w("riches") + 0.8 * (unit3(s?.savings ?? 50) - 0.5));
+    case "poison":
+    case "healing":
+      return clamp012(0.45 + 0.4 * w("lineage"));
+    case "phase":
+    case "escape":
+      return clamp012(0.35 + 0.5 * w("lineage") + 0.2 * unit3(s?.escapes ?? 50) - 0.1);
+    case "recall":
+      return clamp012(0.35 + 0.3 * w("win") + 0.2 * w("lineage"));
+    case "food":
+      return 0.45;
+    case "light":
+      return 0.4;
+    case "oil":
+    case "ammo":
+      return clamp012(0.25 + 0.3 * w("uniques") + 0.2 * w("depth"));
+  }
+}
+function purchaseOrder(candidates, persona, pursuits, rng) {
+  const value = /* @__PURE__ */ new Map();
+  for (const kind of candidates) value.set(kind, purchaseLean(kind, persona, pursuits) + 0.06 * rng());
+  return [...candidates].sort((a, b) => (value.get(b) ?? 0) - (value.get(a) ?? 0));
+}
+function judgmentsFor(view, persona, aims, wantTown, pursuits = [], memory = []) {
+  const reason = wantTown ? townReason(view, persona, pursuits) : null;
+  const plan = restockPlan(view, persona, memory);
+  const town = reason === null || plan.purchases.length === 0 ? null : { reason, short: shortfall(view, persona, pursuits), plan };
+  const purchases = purchaseCandidates(view, persona, aims);
+  return { town, purchases: purchases.length > 1 ? purchases : [] };
+}
+
 // src/strategy/journey.ts
 var OPTIONAL = /* @__PURE__ */ new Set(["explore", "fetch", "pick_up", "tunnel"]);
 var SEARCH_HP_FRACTION = 0.35;
@@ -7951,6 +8085,7 @@ function createJourney(terrain, unseenDanger, levelsPersist = () => false, now =
   let returnDepth = -1;
   let returnCommitted = false;
   let chosenReturn = false;
+  let returnPlan = null;
   let previousHp = null;
   let unseenUntil = -1;
   let lastTurn = -1;
@@ -8475,33 +8610,31 @@ function createJourney(terrain, unseenDanger, levelsPersist = () => false, now =
     assessmentCache.set(view, { stamp: resultStamp, value });
     return value;
   }
-  function restockTrip(view, reason, routeLength) {
+  function restockTrip(view, _reason, routeLength) {
     const policy = descentPolicy(lastPersona);
+    const purchase = restockPlan(view, lastPersona, departure.stock(), returnPlan);
+    const recall = canRead(view) && recallItem(view) !== null && safeDelay(view);
+    const kind = recall && routeLength > 34 ? "recall" : "stairs";
+    const actions = kind === "recall" ? 34 : routeLength;
+    const route = { kind, depth: playerSnapshot(view).depth, steps: Number.isFinite(actions) ? actions : null };
+    const plan = { ...purchase, route };
+    const travel = (2 * actions + 20 * playerSnapshot(view).depth) * turnsPerAction(playerSnapshot(view).speed);
+    const value = plan.benefit * (0.5 + (lastPersona?.sliders.towntrips ?? 35) / 100);
     const stock = supplies(view);
-    const reserveTrip = ["healing", "Phase Door", "healing and Phase Door", "the earning trip's limit or return route"].includes(reason);
-    const replacements = (stock.cures < policy.reserve && departure.supplyAffordable(view, "healing") ? policy.reserve - stock.cures : 0) + (stock.phase + stock.escapes < policy.reserve && departure.supplyAffordable(view, "phase") ? policy.reserve - stock.phase - stock.escapes : 0);
-    const value = replacements * EARNING_TURNS * (0.25 + (lastPersona?.sliders.towntrips ?? 35) / 100) * policy.scale;
-    const cost = (2 * routeLength + 20 * playerSnapshot(view).depth) * turnsPerAction(playerSnapshot(view).speed);
-    const player = playerSnapshot(view);
-    const needsRecovery = player.hp < player.maxHp * policy.hpShare || [player.status.poisoned, player.status.cut, player.status.blind, player.status.confused, player.status.afraid, player.status.stun].some((status) => status > 0);
-    const recovered = { ...view, player: () => ({ ...player, hp: player.maxHp }) };
-    const worthwhile = !reserveTrip || chosenReturn || needsRecovery || replacements > 0 && (!earningCapacity(recovered, lastPersona) || value >= cost);
-    return { value, cost, worthwhile };
+    const continuation = hungry(view) && stock.food === 0 || !stock.workingLight && !stock.lastingLight ? 0 : EARNING_TURNS * policy.appetite;
+    const cost = travel + plan.cost * (0.5 + (lastPersona?.sliders.savings ?? 50) / 100) + continuation;
+    return { value, cost, worthwhile: plan.purchases.length > 0 && value > cost, plan };
   }
   function resolveTown(view) {
     townWish = returnReason;
     if (returnReason === null) return;
     const readiness = assessment(view);
     const route = checkedRoute(view, upStairs(view));
-    const policy = descentPolicy(lastPersona);
-    const stock = supplies(view);
-    const { value, cost, worthwhile } = restockTrip(view, returnReason, route?.length ?? 17);
+    const { value, cost, worthwhile, plan } = restockTrip(view, returnReason, route?.length ?? Infinity);
     const actionable = worthwhile && (route !== null || canRead(view) && recallItem(view) !== null && safeDelay(view));
-    const starving = hungry(view) && stock.food === 0;
-    const preferDive = !returnCommitted && !starving && (returnMargin(view) === null && (readiness.override || readiness.relaxed && readiness.hard.length === 0 && readiness.soft.length === 0) || policy.appetite > 0.85);
     diagnostic("town-decision", view, {
       reason: returnReason,
-      decision: returnCommitted ? "continue the committed town return" : !actionable ? "rank town lower; search or descend" : preferDive ? "rank town lower; preparation softened" : "return to town",
+      decision: !actionable ? "rank town lower; purchase or route lost value" : returnCommitted ? "continue the committed purchase route" : "return to town",
       actionable,
       restockValue: value,
       restockCost: cost,
@@ -8510,12 +8643,27 @@ function createJourney(terrain, unseenDanger, levelsPersist = () => false, now =
       persona: lastPersona?.sliders ?? null,
       quirks: lastPersona?.quirks ?? null
     });
-    if ((!actionable || preferDive) && !returnCommitted) {
+    if (!actionable) {
+      returnCommitted = false;
+      returnPlan = null;
       returnReason = null;
       chosenReturn = false;
       departure.end();
     }
-    if (actionable && !preferDive) returnCommitted = true;
+    if (actionable) {
+      if (!returnCommitted) log(JSON.stringify({
+        event: "town-plan",
+        turn: view.turn(),
+        depth: playerSnapshot(view).depth,
+        route: plan.route,
+        purchases: plan.purchases.map((purchase) => [purchase.kind, purchase.quantity, purchase.price, purchase.confidence, Math.round(purchase.benefit)]),
+        gold: plan.gold,
+        value: Math.round(value),
+        cost: Math.round(cost)
+      }));
+      returnCommitted = true;
+      returnPlan = plan;
+    }
   }
   function breederExit(view, persona = lastPersona) {
     lastPersona = persona;
@@ -8631,6 +8779,7 @@ function createJourney(terrain, unseenDanger, levelsPersist = () => false, now =
       exploredFrom.clear();
       explorationAt = null;
       if (turn < lastTurn) {
+        returnPlan = null;
         returnReason = null;
         returnCommitted = false;
         chosenReturn = false;
@@ -8664,6 +8813,7 @@ function createJourney(terrain, unseenDanger, levelsPersist = () => false, now =
       if (cell2?.inView === true && cell2.monster !== id) gazers.delete(id);
     }
     if (player.depth === 0) {
+      returnPlan = null;
       returnReason = null;
       returnCommitted = false;
       chosenReturn = false;
@@ -8671,7 +8821,7 @@ function createJourney(terrain, unseenDanger, levelsPersist = () => false, now =
     const stock = returnReason === null ? null : supplies(view);
     const replenished = stock !== null && returnStock !== null && (returnReason === "food" && stock.food > returnStock.food || returnReason === "healing" && stock.cures > returnStock.cures || returnReason === "a poison cure" && stock.poison > returnStock.poison || returnReason === "Phase Door" && stock.phase > returnStock.phase || returnReason === "long escapes" && stock.escapes > returnStock.escapes || returnReason === "healing and Phase Door" && (stock.cures > returnStock.cures || stock.phase > returnStock.phase) || returnReason === "light and fuel" && (stock.fuel > returnStock.fuel || stock.workingLight && !returnStock.workingLight || stock.lastingLight && !returnStock.lastingLight));
     const originView = returnCommitted && returnDepth > 0 ? { ...view, player: () => ({ ...player, depth: returnDepth }) } : view;
-    if ((returnCommitted || chosenReturn || replenished || returnReason === "healing and Phase Door" && player.depth === returnDepth) && returnMargin(originView) === null) {
+    if (returnPlan === null && (returnCommitted || chosenReturn || replenished || returnReason === "healing and Phase Door" && player.depth === returnDepth) && returnMargin(originView) === null) {
       returnReason = null;
       returnCommitted = false;
       chosenReturn = false;
@@ -8770,7 +8920,7 @@ function createJourney(terrain, unseenDanger, levelsPersist = () => false, now =
       const frame = tacticalFrame(view, context);
       const fights = monsterSnapshot(view).filter((monster) => monster.visible && !monster.asleep && steps(player.grid, monster.grid) <= AUTOFIGHT_REACH).flatMap((monster) => ["fight", "shoot", "throw_oil", "aim_wand", "cast_attack"].flatMap((kind) => attackOptions(view, monster, kind, context).map((attack) => forecastFight(frame, monster, attack)))).filter((fight) => fight.viable).sort((a, b) => a.loss.upper - b.loss.upper);
       const homeRoute = checkedRoute(view, upStairs(view));
-      const trip = returnReason === null ? null : restockTrip(view, returnReason, homeRoute?.length ?? 17);
+      const trip = returnReason === null ? null : restockTrip(view, returnReason, homeRoute?.length ?? Infinity);
       const result = assessShallowTravel({ ...view, player: () => player }, persona, {
         route: route2?.length ?? null,
         recover: safeDelay(view) && (player.hp < player.maxHp || player.cls !== "Blackguard" && player.sp < player.maxSp),
@@ -9003,8 +9153,9 @@ function createJourney(terrain, unseenDanger, levelsPersist = () => false, now =
     lastPersona = persona;
     observe(view);
     const player = playerSnapshot(view);
-    if (player.depth > 0 && chosen !== null && returnReason === null && returnMargin(view) !== null) {
-      returnReason = chosen;
+    if (player.depth > 0 && chosen !== null && returnReason === null) {
+      returnPlan = typeof chosen === "string" ? null : chosen;
+      returnReason = typeof chosen === "string" ? chosen : `purchases: ${chosen.purchases.map((purchase) => purchase.name).join(", ")}`;
       chosenReturn = true;
       resolveTown(view);
     }
@@ -9030,6 +9181,7 @@ function createJourney(terrain, unseenDanger, levelsPersist = () => false, now =
       if (offer.goal === "leave_level" && returningRefresh(view) && !monsterSnapshot(view).some((monster) => monster.visible && !monster.asleep)) return false;
       if (offer.goal === "leave_level" && unfinished && player.hp >= player.maxHp * descentPolicy(lastPersona).hpShare && safeDelay(view)) return false;
       if (offer.goal === "leave_level" && !home && !breederLevel && !monsterSnapshot(view).some((monster) => monster.visible && !monster.asleep) && (quietRefreshes.get(player.depth) ?? 0) >= descentPolicy(persona).refreshes) return false;
+      if (home && returnPlan?.route.kind === "recall" && offer.goal === "leave_level") return false;
       if (breederLevel && offer.goal === "leave_level") return checkedRoute(view, exitTargets(view)) !== null;
       if (breederLevel && !(offer.goal === "explore" && search()) && (OPTIONAL.has(offer.goal) || offer.goal === "rest")) return false;
       if (breederLevel && offer.goal === "fight" && (target === null || steps(target.grid, player.grid) > 1)) return false;
@@ -9059,7 +9211,7 @@ function createJourney(terrain, unseenDanger, levelsPersist = () => false, now =
       const walkable = departure.active() && player.depth < RECALL_FROM_DEPTH && (checkedRoute(view, exitTargets(view)) !== null || search());
       out = out.map((offer) => offer.goal === "explore" ? { ...offer, criteria: `Search this level for food or the up stairs; walking home from here is cheaper than a Recall scroll. ${reason}` } : offer);
       if (!walkable && !recalling && safeDelay(view) && canRead(view) && recallItem(view) !== null && !out.some((offer) => offer.goal === "recall_town")) out.push({ goal: "recall_town", criteria: `Read Word of Recall to return to town while waiting is safe. ${reason}`, risk: 0.02 });
-      if ((home || (quietRefreshes.get(player.depth) ?? 0) < descentPolicy(lastPersona).refreshes) && checkedRoute(view, exitTargets(view)) !== null) {
+      if (returnPlan?.route.kind !== "recall" && (home || (quietRefreshes.get(player.depth) ?? 0) < descentPolicy(lastPersona).refreshes) && checkedRoute(view, exitTargets(view)) !== null) {
         footOffered = true;
         out = out.filter((offer) => offer.goal !== "leave_level");
         out.push({ goal: "leave_level", criteria: home ? `Take the checked route to the up stairs and continue toward town. ${reason}` : `Take a checked staircase to a fresh or safer level. ${reason}`, risk: 0.02, survival: player.hp });
@@ -9390,6 +9542,7 @@ function createJourney(terrain, unseenDanger, levelsPersist = () => false, now =
   }
   function exitWay(view) {
     observe(view);
+    if (returnPlan?.route.kind === "recall") return null;
     if (unseenDanger?.(view) || !breederLevel && !footOffered && monsterSnapshot(view).some((monster) => monster.visible && !monster.asleep)) return null;
     const route = checkedRoute(view, exitTargets(view));
     if (route === null) return null;
@@ -10120,7 +10273,7 @@ function situationOf(view, dreaded = /* @__PURE__ */ new Set(), stationary = /* 
     ...speedEnergy === void 0 ? {} : { speedEnergy }
   };
 }
-function clamp012(n) {
+function clamp013(n) {
   return Math.max(0, Math.min(1, n));
 }
 function groupLines(lines2) {
@@ -10165,7 +10318,7 @@ function exposure(s) {
   return damageRisk(incoming.damage, s.view.player().hp);
 }
 function damageRisk(damage, hp) {
-  return damage === 0 ? 0.01 : damage >= hp ? 1 : clamp012(0.02 + damage / Math.max(1, hp) * 0.6);
+  return damage === 0 ? 0.01 : damage >= hp ? 1 : clamp013(0.02 + damage / Math.max(1, hp) * 0.6);
 }
 function damageFor(s, at = s.view.player().grid, actions = 1, terrain, openedDoor) {
   return incomingDamage(s.view, at, actions, terrain ?? s.terrain, { ...combatContext(s).facts, ...openedDoor === void 0 ? {} : { openedDoor } });
@@ -10549,10 +10702,10 @@ function offersFor(s, cfg, terrain, persona = null, visited = /* @__PURE__ */ ne
   const hunt = safeHunt(s, persona, terrain);
   const weakCaster = player.depth > 0 && ["Mage", "Necromancer", "Priest", "Druid"].includes(player.cls) && player.maxHp < Math.ceil(28 * (1 + 0.3 * (drive(null) - drive(persona))));
   const tieBreakKind = persona?.toggles.favouredWeapons === true ? flourishes.favouredKind : null;
-  const add3 = (goal, criteria, risk, routine = false, survival = player.hp - incoming.damage, uncertain = false) => out.push({ goal, criteria, risk: clamp012(risk), survival, ...routine ? { routine: true } : {}, ...uncertain ? { uncertain: true } : {} });
+  const add3 = (goal, criteria, risk, routine = false, survival = player.hp - incoming.damage, uncertain = false) => out.push({ goal, criteria, risk: clamp013(risk), survival, ...routine ? { routine: true } : {}, ...uncertain ? { uncertain: true } : {} });
   const tag = (goal, progress, spend) => {
     const i = out.findIndex((o) => o.goal === goal);
-    if (i >= 0) out[i] = { ...out[i], ...progress === void 0 ? {} : { progress: clamp012(progress) }, ...spend };
+    if (i >= 0) out[i] = { ...out[i], ...progress === void 0 ? {} : { progress: clamp013(progress) }, ...spend };
   };
   const exit = leaveStep(s, terrain);
   const addLeave = (criteria, _risk) => {
@@ -14249,83 +14402,6 @@ function withAvenge(candidates, feelings) {
   return aim === null ? [...candidates] : [...candidates, aim];
 }
 
-// src/strategy/judgment.ts
-function unit3(value) {
-  return Math.max(0, Math.min(1, value / 100));
-}
-function clamp013(value) {
-  return Math.max(0, Math.min(1, value));
-}
-function wanted2(kind, persona, pursuits) {
-  return purchaseLean(kind, persona, pursuits) > purchaseLean("save", persona, pursuits);
-}
-function townReason(view, persona, pursuits = []) {
-  const player = view.player();
-  if (player.depth === 0 || player.dead || supplyMargin(view, persona) !== null) return null;
-  const recall = recallItem(view) !== null;
-  if (!recall && player.depth >= RECALL_FROM_DEPTH) return null;
-  const short2 = supplyNeeds(view, readPack(view), persona).filter((need) => need.kind !== "recall" && need.kind !== "ammo" && need.kind !== "oil" && need.have < need.want && PRICE_FLOOR[need.kind] <= player.gold && wanted2(need.kind, persona, pursuits));
-  if (short2.length === 0) return null;
-  const listed = short2.map((need) => `${String(need.have)} of ${String(need.want)} ${need.name}`).join(", ");
-  return `The pack holds ${listed}. Supplies are above the level that forces a trip home. ${recall ? "A Word of Recall scroll is in the pack." : "The way home is on foot, up the stairs."} The character has ${String(player.gold)} gold.`;
-}
-function shortfall(view, persona, pursuits = []) {
-  const needs = supplyNeeds(view, readPack(view), persona).filter((need) => ["healing", "poison", "phase", "food", "light"].includes(need.kind) && need.want > 0 && wanted2(need.kind, persona, pursuits));
-  if (needs.length === 0) return 0;
-  return needs.reduce((sum, need) => sum + clamp013((need.want - need.have) / need.want), 0) / needs.length;
-}
-function townPull(persona, pursuits) {
-  if (persona === null) return 0.5;
-  return clamp013(0.2 + 0.5 * unit3(persona.sliders.towntrips) + 0.2 * pursuitWeight(pursuits, "lineage") - 0.3 * (drive(persona) - 0.46) - 0.1 * pursuitWeight(pursuits, "riches"));
-}
-function townChance(persona, pursuits, short2) {
-  return clamp013(townPull(persona, pursuits) * (0.4 + 0.6 * clamp013(short2)));
-}
-function purchaseCandidates(view, persona, aims) {
-  const player = view.player();
-  if (player.depth !== 0 || player.gold <= 0 || missingEssentials(view, persona).length > 0) return [];
-  const kinds = supplyNeeds(view, readPack(view), persona).filter((need) => need.have < need.want).map((need) => need.kind);
-  if (aims.some((aim) => aim.kind !== "win" && affordable(aim, player.gold))) kinds.push("gear");
-  if (kinds.length === 0) return [];
-  return [.../* @__PURE__ */ new Set([...kinds, "save"])];
-}
-function purchaseLean(kind, persona, pursuits) {
-  const w = (k) => pursuitWeight(pursuits, k);
-  const s = persona?.sliders;
-  switch (kind) {
-    case "gear":
-      return clamp013(0.3 + 0.5 * w("treasure") + 0.2 * w("win") - 0.5 * (unit3(s?.savings ?? 50) - 0.5));
-    case "save":
-      return clamp013(0.15 + 0.3 * w("riches") + 0.8 * (unit3(s?.savings ?? 50) - 0.5));
-    case "poison":
-    case "healing":
-      return clamp013(0.45 + 0.4 * w("lineage"));
-    case "phase":
-    case "escape":
-      return clamp013(0.35 + 0.5 * w("lineage") + 0.2 * unit3(s?.escapes ?? 50) - 0.1);
-    case "recall":
-      return clamp013(0.35 + 0.3 * w("win") + 0.2 * w("lineage"));
-    case "food":
-      return 0.45;
-    case "light":
-      return 0.4;
-    case "oil":
-    case "ammo":
-      return clamp013(0.25 + 0.3 * w("uniques") + 0.2 * w("depth"));
-  }
-}
-function purchaseOrder(candidates, persona, pursuits, rng) {
-  const value = /* @__PURE__ */ new Map();
-  for (const kind of candidates) value.set(kind, purchaseLean(kind, persona, pursuits) + 0.06 * rng());
-  return [...candidates].sort((a, b) => (value.get(b) ?? 0) - (value.get(a) ?? 0));
-}
-function judgmentsFor(view, persona, aims, wantTown, pursuits = []) {
-  const reason = wantTown ? townReason(view, persona, pursuits) : null;
-  const town = reason === null ? null : { reason, short: shortfall(view, persona, pursuits) };
-  const purchases = purchaseCandidates(view, persona, aims);
-  return { town, purchases: purchases.length > 1 ? purchases : [] };
-}
-
 // src/strategy/near.ts
 var NEAR_ORDER = ["explore", "rest", "down", "leave", "recall", "shop", "try", "position"];
 var TEXT = {
@@ -15010,7 +15086,7 @@ function createStrategy(deps) {
     if (judgments.town !== null) {
       const chance = townChance(persona, pursuits, judgments.town.short);
       const go = rng() < chance;
-      if (go) townCall = "a restock it chose before supplies ran low";
+      if (go) townCall = judgments.town.plan;
       deps.log(go ? "Squire turned back for town early to restock, though the pack was not yet low." : "Squire thought about a trip to town and stayed below; the pack can last a while yet.");
     }
     if (judgments.purchases.length > 1 && depth2 === 0) {
@@ -15256,7 +15332,7 @@ function createStrategy(deps) {
       const reason = nearEndText ?? (arrival ? "on reaching a new level" : revised ? "because the mid-term goal was given up" : null);
       const longAsk = due !== null && pursuits.length >= 2;
       if (midTrigger === null && !longAsk && (reason === null || nearList.length === 0)) return;
-      const judgments = judgmentsFor(view, deps.persona?.() ?? null, candidates, townCall === null, pursuitsNow());
+      const judgments = judgmentsFor(view, deps.persona?.() ?? null, candidates, townCall === null, pursuitsNow(), shops.all());
       if (longAsk) longAsking = true;
       const kept = keep({
         view,

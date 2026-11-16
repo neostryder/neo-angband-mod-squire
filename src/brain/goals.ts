@@ -54,7 +54,7 @@ import type { Orders } from "../orders/book.js";
 import { nudgeAims, steerOffers, type AimTag, type Steering } from "../strategy/steer.js";
 import { descentEscapes, holdDescent } from "../strategy/hold.js";
 import { drive, nudgePursuits, pursuitFacts } from "../strategy/pursuits.js";
-import type { PurchaseKind } from "../strategy/judgment.js";
+import type { PurchaseKind, RestockPlan } from "../strategy/judgment.js";
 import { breedersOverwhelm, createJourney, fastPackOverwhelms, SEARCH_HP_FRACTION } from "../strategy/journey.js";
 import { deepDescentDepth, deepDescentReady, unknownScrollReady, gapFacts, essentialNeeds, identifyPreparation, missingPreparation, poisonRecovery, readinessThreshold, descentPolicy, restRestoresMana, supplyMargin, supplies, shallowDiveReady, shallowDiveChecks } from "../strategy/readiness.js";
 import { birthConstraints, createManual, type BirthOption, type BirthRule } from "./manual.js";
@@ -406,7 +406,7 @@ export interface GoalPlannerOptions {
   /** The ranked aims and town-trip gate. Without it no aim steers anything. */
   readonly strategy?: () => Steering;
   /** Why the persona chose to head home before the supply margin forced it, or null. */
-  readonly townCall?: () => string | null;
+  readonly townCall?: () => string | RestockPlan | null;
   /** The buying order the persona chose for this town visit, or null for the fixed order. */
   readonly purchaseOrder?: () => readonly PurchaseKind[] | null;
   /** The player's orders and standing instructions. Without it none weigh on a decision. */

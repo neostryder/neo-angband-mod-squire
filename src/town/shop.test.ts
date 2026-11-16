@@ -18,6 +18,12 @@ function alchemy(stock: StoreItemView[]): StoreView {
 }
 
 describe("shop choices", () => {
+  it("buys caster fallback oil while an unrelated recovery purchase remains unaffordable", () => {
+    const w = world({ map: ["@"], player: { depth: 0, cls: "Mage", gold: 9 }, worn: ["a Wooden Torch (5000 turns)"] });
+    const needs = basketNeeds(w.view, supplyNeeds(w.view, readPack(w.view), defaultPersona()), defaultPersona());
+    const store = { ...alchemy([ware("5 Flasks of Oil", 0, 3, 5)]), featName: "General Store" };
+    expect(shoppingList(needs, store, 9, defaultPersona())).toEqual([{ index: 0, quantity: 3, kind: "oil", name: "5 Flasks of Oil" }]);
+  });
   it("counts quivered arrows before budgeting the remaining stack at the shown price", () => {
     const w = world({ map: ["###", "#@#", "###"], player: { depth: 0, gold: 17 }, worn: ["a Short Bow"] });
     Object.assign(w.view, { quiver: () => [{ ...itemNamed("39 Arrows (1d4) (+0,+0)", 200), number: 39 }] });

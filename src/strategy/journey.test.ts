@@ -802,7 +802,7 @@ describe("journey descent clock", () => {
     expect(journey.dive(w.view).allowed).toBe(false);
     time = 7 * 60000;
     expect(journey.dive(w.view).take).toBe(false);
-    w.setPack(["a Potion of Cure Light Wounds", "a Scroll of Phase Door", "4 Rations of Food", "2 Wooden Torches (5000 turns)"]);
+    w.setPack(["5 Potions of Cure Light Wounds", "5 Scrolls of Phase Door", "4 Rations of Food", "2 Wooden Torches (5000 turns)"]);
     expect(journey.dive(w.view).take).toBe(true);
     w.moveTo({ x: 6, y: 1 });
     expect(journey.guarded("descend", { label: "down", step: (_view, act) => act.descend() }).step(w.view, w.act)).toEqual({ code: "descend" });
@@ -1428,21 +1428,17 @@ describe("journey offer and execution guards", () => {
     expect(plan.step(w.view, w.act)).toBeNull();
   });
 
-  it("starts the Ranger's shallow return while healing remains, without Recall or gold", () => {
-    const w = world({ map: ROOM, player: { cls: "Ranger", level: 2, maxLevel: 2, hp: 24, maxHp: 24, gold: 0 }, pack: ["a Potion of Cure Light Wounds", ...RESERVES.slice(1)] });
+  it("keeps the Ranger's dungeon activity available without restocking gold", () => {
+    const w = world({ map: ROOM, player: { cls: "Ranger", level: 2, maxLevel: 2, hp: 24, maxHp: 24, gold: 0 }, pack: ["a Potion of Cure Light Wounds", ...RESERVES.slice(1)], worn: ["a Wooden Torch (5000 turns)"] });
     const journey = createJourney(w.terrain);
     const available = goals(w, journey);
-    expect(available).toContain("leave_level");
-    expect(available).not.toContain("descend");
-    expect(available).not.toContain("explore");
-    const plan = journey.guarded("leave_level", { label: "leave", step: () => null });
-    expect(plan.step(w.view, w.act)).toEqual({ code: "walk", dir: 4 });
-    w.moveTo({ x: 1, y: 1 });
-    expect(plan.step(w.view, w.act)).toEqual({ code: "ascend" });
+    expect(available).not.toContain("leave_level");
+    expect(available).toContain("descend");
+    expect(journey.returning()).toBe(false);
   });
 
   it("keeps a return aimed at town across an ascent even if the shallower margin is better", () => {
-    const w = world({ map: ROOM, player: { depth: 6, maxDepth: 6, maxLevel: 10 }, pack: ["2 Potions of Cure Light Wounds", ...RESERVES.slice(1)] });
+    const w = world({ map: ROOM, player: { depth: 6, maxDepth: 6, maxLevel: 10, gold: 500 }, pack: ["5 Rations of Food", "2 Wooden Torches (5000 turns)"] });
     const journey = createJourney(w.terrain);
     expect(goals(w, journey)).toContain("leave_level");
     w.setPlayer({ depth: 5 });
@@ -1600,7 +1596,7 @@ describe("bounded exploration and earning", () => {
     journey.apply(offers("explore"), w.view, persona, new Set(), false);
     w.setPlayer({ hp: 20 });
     w.advance(10);
-    expect(journey.apply(offers("explore"), w.view, persona, new Set(), false).map((offer) => offer.goal)).toContain("leave_level");
+    expect(journey.apply(offers("explore", "rest"), w.view, persona, new Set(), false).map((offer) => offer.goal)).toContain("rest");
   });
 
   it("routes a fetch back inside the leash after exploration walked beyond it", () => {
@@ -1660,7 +1656,9 @@ describe("bounded exploration and earning", () => {
     expect(goals(w, journey, false, offers("explore"))).not.toContain("leave_level");
     w.setPlayer({ status: { ...w.view.player().status, food: 1000 } });
     w.advance(10);
-    expect(goals(w, journey, false, offers("explore"))).toEqual(["leave_level"]);
+    expect(goals(w, journey, false, offers("explore"))).not.toContain("leave_level");
+    expect(journey.returning()).toBe(false);
+    expect(journey.preparation(w.view, 2).some((gap) => gap.kind === "food")).toBe(true);
   });
   /* The soak's Priest reached level 1 at turn 580 standing on a down staircase
    * with no up staircase known, read Word of Recall at turn 680 as the only
@@ -1968,7 +1966,7 @@ describe("early dive progress guarantee", () => {
     if (reason === "monster" || reason === "sleeper") w.setMonsters([{ grid: { x: 4, y: 1 }, race: "cave orc", asleep: reason === "sleeper" }]);
     time = 30000;
     const diving = journey.dive(w.view, null, reason === "recall");
-    expect(diving.take).toBe(reason === "stun" || reason === "level");
+    expect(diving.take).toBe(["stun", "level", "food", "light"].includes(reason));
   });
 
   it("allows a two-ration expedition without an immediate supply return", () => {
@@ -1999,6 +1997,27 @@ it("walks to a staircase outside the stalled area when no frontier remains", () 
 
 
 describe("restock trip value contracts", () => {
+  it("rejects the nine-gold proactive return with no useful affordable purchase", () => {
+    const w = world({ map: ["#########", "#<.@..>,#", "#########"], player: { cls: "Warrior", depth: 4, level: 5, maxLevel: 5, hp: 31, maxHp: 31, gold: 9 },
+      pack: ["4 Potions of Cure Light Wounds", "2 Scrolls of Phase Door", "4 Rations of Food"], worn: ["a Wooden Torch (5000 turns)"] });
+    const journey = createJourney(w.terrain);
+    const result = journey.apply(offers("explore", "descend"), w.view, defaultPersona(), new Set(), false, false, "a restock it chose before supplies ran low");
+    expect(journey.returning()).toBe(false);
+    expect(result.some((offer) => offer.goal === "explore" || offer.goal === "descend")).toBe(true);
+  });
+
+  it("cancels a committed purchase route when its purchases become unaffordable", () => {
+    const w = world({ map: ["#########", "#<.@..>,#", "#########"], player: { depth: 2, level: 7, maxLevel: 7, hp: 60, maxHp: 60, gold: 300 },
+      pack: ["5 Rations of Food", "2 Wooden Torches (5000 turns)"], worn: ["a Wooden Torch (5000 turns)"] });
+    const journey = createJourney(w.terrain);
+    journey.apply(offers("explore", "descend"), w.view, defaultPersona(), new Set(), false);
+    expect(journey.returning()).toBe(true);
+    w.setPlayer({ gold: 0 });
+    w.advance(10);
+    journey.apply(offers("explore", "descend"), w.view, defaultPersona(), new Set(), false);
+    expect(journey.returning()).toBe(false);
+  });
+
   function restock(distance: number, gold: number, persona = defaultPersona()) {
     const w = world({ map: ["#".repeat(distance + 5), "#<" + ".".repeat(distance - 1) + "@..#", "#".repeat(distance + 5)],
       player: { cls: "Warrior", depth: 1, level: 10, maxLevel: 10, hp: 100, maxHp: 100, gold },
@@ -2099,7 +2118,7 @@ describe("fresh character reserve returns", () => {
     expect(exits).toEqual([true, false]);
   });
 
-  it("keeps a DL2 restock commitment across DL1 until town or the original need is met", () => {
+  it("cancels a DL2 restock commitment when DL1 loses its usable return route", () => {
     const w = world({ map: ["#########", "#<.@..>,#", "#########"],
       player: { cls: "Mage", depth: 2, level: 7, maxLevel: 7, hp: 58, maxHp: 58, gold: 589 },
       pack: ["5 Rations of Food", "5 Flasks of Oil"], worn: ["a Wooden Torch (5000 turns)"] });
@@ -2114,8 +2133,8 @@ describe("fresh character reserve returns", () => {
     w.setPlayer({ depth: 1 });
     w.advance(10);
     const out = journey.apply(offers("explore", "leave_level", "descend"), w.view, defaultPersona(), new Set(), false);
-    expect(journey.returning()).toBe(true);
-    expect(out.map((offer) => offer.goal)).not.toContain("descend");
+    expect(journey.returning()).toBe(false);
+    expect(out.map((offer) => offer.goal)).toContain("descend");
     w.setPack(["5 Rations of Food", "5 Flasks of Oil", "3 Potions of Cure Light Wounds", "3 Scrolls of Phase Door"]);
     w.advance(10);
     journey.apply(offers("explore", "leave_level", "descend"), w.view, defaultPersona(), new Set(), false);

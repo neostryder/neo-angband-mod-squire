@@ -9,6 +9,7 @@ import { essentialNeeds, missingEssentials, supplies } from "../strategy/readine
 import { matchesSupplyName, PRICE_FLOOR, supplyNeeds, type SupplyNeed } from "./needs.js";
 import { shopEntrances } from "./plan.js";
 import { storesFor } from "./shop.js";
+import { LASTING_MEMORY, type StoreMemory } from "./memory.js";
 
 export const EARNING_TURNS = 1000;
 /** The longest an earning trip runs for the most driven persona, in game turns. */
@@ -27,14 +28,15 @@ export function earningTurns(persona: Persona | null): number {
 }
 export const EARNING_LEASH = 6;
 
-/** Optional supplies wait until the readiness basket is filled. */
+/** A missing basket category cannot hide affordable offense in another shop. */
 export function basketNeeds(view: AgentView, needs: readonly SupplyNeed[], persona: Persona | null = null): SupplyNeed[] {
   const essentials = essentialNeeds(view, persona);
-  return essentials.some((need) => need.have < need.want) ? essentials : [...needs];
+  return essentials.some((need) => need.have < need.want) ? [...essentials, ...needs.filter((need) => !essentials.some((entry) => entry.kind === need.kind))] : [...needs];
 }
 
 export function createDeparture() {
   const shelves = new Map<number, StoreView>();
+  const seenAt = new Map<number, number>();
   let previousDepth = -1;
   let lastTurn = -1;
   let earning: { depth: number; turn: number; gold: number; target: number | null; wide: boolean; limit: number } | null = null;
@@ -47,6 +49,7 @@ export function createDeparture() {
     const player = view.player();
     if (view.turn() < lastTurn) {
       shelves.clear();
+      seenAt.clear();
       earning = null;
       failedAtGold = null;
       failedTurn = -1;
@@ -78,7 +81,10 @@ export function createDeparture() {
     if (player.depth !== 0 || cell === null || !terrain.isShopEntrance(cell.feat)) return;
     try {
       const store = view.stores().find((entry) => entry.feat === cell.feat);
-      if (store !== undefined) shelves.set(cell.feat, { ...store, featName: terrain.shopName(cell.feat) ?? store.featName });
+      if (store !== undefined) {
+        shelves.set(cell.feat, { ...store, featName: terrain.shopName(cell.feat) ?? store.featName });
+        seenAt.set(cell.feat, view.turn());
+      }
     } catch {
       /* A failed stock read cannot establish that an essential is sold out. */
     }
@@ -112,6 +118,10 @@ export function createDeparture() {
 
   return {
     status,
+    stock(): StoreMemory[] {
+      return [...shelves.values()].map((store) => ({ feat: store.feat, name: store.featName, owner: store.owner?.name ?? null, turn: seenAt.get(store.feat) ?? lastTurn, lifetime: LASTING_MEMORY,
+        stock: store.stock.filter((ware) => ware.price !== undefined && ware.price > 0).map((ware) => ({ name: ware.name ?? "", tval: ware.tval, price: ware.price!, count: ware.number })) }));
+    },
     supplyAffordable(view: AgentView, kind: "food" | "healing" | "poison" | "phase" | "light" | "oil"): boolean {
       if (view.player().gold < PRICE_FLOOR[kind]) return false;
       const stores = [...shelves.values()].filter((store) => storesFor(kind).includes(store.featName));
