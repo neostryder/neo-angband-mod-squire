@@ -573,6 +573,16 @@ export function createJourney(terrain: Terrain, unseenDanger?: (view: AgentView)
       previous.repeats += 1;
       return;
     }
+    if ((event === "descent-decision" || event === "town-decision") && Array.isArray(data.requirements)) {
+      const rows = data.requirements as ReturnType<typeof assessDescent>["requirements"];
+      const sources = [...new Set(rows.map((row) => row.why))];
+      const { requirements: _requirements, persona: _persona, quirks: _quirks, ...decision } = data;
+      data = { unmet: rows.filter((row) => !row.accepted).map((row) => ({ name: row.name, value: row.value, threshold: "effective" in row ? row.effective : row.threshold })),
+        ...decision, appetite: descentPolicy(lastPersona).appetite,
+        requirements: rows.map((row) => ({ name: row.name, value: row.value, threshold: row.threshold,
+          ...("effective" in row && row.effective !== row.threshold ? { effective: row.effective } : {}),
+          accepted: row.accepted, satisfiable: row.satisfiable, source: sources.indexOf(row.why) })), sources };
+    }
     log(JSON.stringify({ event, depth: playerSnapshot(view).depth, turn: view.turn(), levelMinutes: Number(((now() - levelAt) / 60000).toFixed(2)),
       levelTurns: view.turn() - levelTurn, repeats: previous?.repeats ?? 0, ...data }));
     diagnostics.set(event, { signature, at: now(), turn: view.turn(), repeats: 0 });

@@ -93,13 +93,35 @@ describe("round 13 town and descent progress", () => {
     const events = () => logs.filter((line) => line.startsWith("{")).map((line) => JSON.parse(line));
     expect(events().filter((event) => event.event === "descent-decision")).toHaveLength(1);
     expect(events().find((event) => event.event === "level-arrival").requirements).toHaveLength(9);
-    expect(events().find((event) => event.event === "descent-decision").requirements).toEqual(expect.arrayContaining([expect.objectContaining({ name: "healing", value: 0, threshold: 1, satisfiable: false, why: expect.stringContaining("no checked") })]));
+    expect(events().find((event) => event.event === "descent-decision").requirements).toEqual(expect.arrayContaining([expect.objectContaining({ name: "healing", value: 0, threshold: 1, satisfiable: false })]));
+    for (const event of ["descent-decision"]) {
+      const line = logs.find((entry) => entry.includes(`"event":"${event}"`));
+      expect(line).toBeDefined();
+      expect(line!.length).toBeLessThan(1900);
+      const data = JSON.parse(line!);
+      expect(data.unmet).toEqual(expect.arrayContaining([expect.objectContaining({ name: "healing", value: 0, threshold: 1 })]));
+      expect(line!.indexOf('"unmet"')).toBeLessThan(line!.indexOf('"requirements"'));
+    }
     time = 11000;
     w.advance(600);
     journey.dive(w.view, defaultPersona());
     expect(events().filter((event) => event.event === "descent-decision").at(-1).repeats).toBe(9);
     expect(events().filter((event) => event.event === "inventory-minute")).toHaveLength(2);
     expect(events().filter((event) => event.event === "inventory-minute").at(-1)).toMatchObject({ food: 3, cures: 0, escapes: 0, lightTurns: 5000, flasks: 0, gold: 0 });
+  });
+
+  it("puts unmet town requirements before the full source-indexed list", () => {
+    const logs: string[] = [];
+    const w = world({ map: ROOM, player: { depth: 2, level: 6, maxLevel: 6, hp: 60, maxHp: 60, gold: 300 },
+      pack: ["5 Rations of Food"], worn: ["a Wooden Torch (5000 turns)"] });
+    const journey = createJourney(w.terrain, undefined, undefined, () => 0, (line) => logs.push(line));
+    journey.apply(offers("explore"), w.view, defaultPersona(), new Set(), false);
+    const line = logs.find((entry) => entry.includes('"event":"town-decision"'))!;
+    expect(line.length).toBeLessThan(1900);
+    const data = JSON.parse(line);
+    expect(data.unmet).toEqual(expect.arrayContaining([expect.objectContaining({ name: "healing", value: 0, threshold: 1 })]));
+    expect(data.sources[data.requirements.find((row: { name: string }) => row.name === "healing").source]).toContain("town route");
+    expect(line.indexOf('"unmet"')).toBeLessThan(line.indexOf('"requirements"'));
   });
 
   it("retains exploration when the final arrival-stair check removes the only stair offer", () => {
