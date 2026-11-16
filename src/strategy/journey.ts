@@ -10,7 +10,7 @@ import type { Plan } from "../brain/brain.js";
 import { floorTarget } from "../brain/items.js";
 import { canRead, hungry, readPack, unknownFlavours } from "../brain/pack.js";
 import { arrivalFeeling, dangerousLevelFeeling } from "../brain/level-feel.js";
-import { forecastFight, forecastPhase, forecastWalk, tacticalFrame } from "../brain/forecast.js";
+import { assessEncounter, forecastFight, forecastPhase, forecastWalk, tacticalFrame } from "../brain/forecast.js";
 import { attackOptions } from "../brain/combat-kit.js";
 import { canMakeContact, damageField, forecastExposure, monsterActions, riskQuantile, threatMemoryTurns, rememberedCleared, assessThreat, incomingDamage, turnsPerAction } from "../brain/threat-model.js";
 import { pickTarget } from "../threat.js";
@@ -25,7 +25,7 @@ import type { Terrain } from "../terrain.js";
 import { recallItem, RECALL_FROM_DEPTH, shownName, PRICE_FLOOR } from "../town/needs.js";
 import { createDeparture, EARNING_LEASH, EARNING_TURNS } from "../town/departure.js";
 import { createExplorationPressure, createLevelPacing, diveSchedule, stairLeash, type ExplorationPressure } from "./pacing.js";
-import { deepDescentReady, unknownScrollReady, assessDescent, assessShallowTravel, HEALING_POTION, type PreparationSource, type Requirement, escapeReserve, missingPreparation as preparationAt, poisonRecovery, descentPolicy, earningCapacity, supplies, supplyMargin, tripLight, shallowDiveChecks, shallowDiveReady } from "./readiness.js";
+import { deepDescentReady, unknownScrollReady, assessDescent, assessShallowTravel, HEALING_POTION, type PreparationSource, type Requirement, escapeReserve, missingPreparation as preparationAt, poisonRecovery, descentPolicy, supplies, supplyMargin, tripLight, shallowDiveChecks, shallowDiveReady } from "./readiness.js";
 import { restockPlan, type RestockPlan } from "./judgment.js";
 import { stepsBand, turnsBand } from "../brain/bands.js";
 
@@ -629,7 +629,7 @@ export function createJourney(terrain: Terrain, unseenDanger?: (view: AgentView)
       const candidates = monsterSnapshot(view).filter((monster) => monster.visible && !monster.asleep && steps(playerSnapshot(view).grid, monster.grid) <= AUTOFIGHT_REACH && Number.isFinite(field.distance(monster.grid)))
         .sort((a, b) => steps(playerSnapshot(view).grid, a.grid) - steps(playerSnapshot(view).grid, b.grid)).slice(0, Math.ceil(1 + 4 * descentPolicy(persona).appetite));
       const frame = tacticalFrame(view, { terrain, facts: { observedDamage, quantile: riskQuantile(persona) } });
-      const training = candidates.some((monster) => attackOptions(view, monster, "fight", { terrain, facts: { observedDamage, quantile: riskQuantile(persona) } }).some((attack) => forecastFight(frame, monster, attack).viable));
+      const training = candidates.some((monster) => assessEncounter(frame, monster, persona).useful);
       sources.level = sources.hp = { satisfiable: training, why: training ? "a reachable creature has a viable training fight" : "no viable nearby training fight was found within the persona's evaluation budget" };
       cached = { stamp, sources };
       sourceCache.set(view, cached);
@@ -880,7 +880,7 @@ export function createJourney(terrain: Terrain, unseenDanger?: (view: AgentView)
     }
     const supplyReturn = ["food", "healing", "Phase Door", "healing and Phase Door", "a poison cure"].includes(returnReason ?? returnMargin(view) ?? "");
     if (player.depth > 0 && !prepared && !departure.active() && supplyReturn && !expired && !breederLevel && !chosenReturn && !returnCommitted &&
-      earningCapacity(view, lastPersona) && safeDelay(view) && !(unseenDanger?.(view) ?? view.turn() <= unseenUntil) &&
+      safeDelay(view) && !(unseenDanger?.(view) ?? view.turn() <= unseenUntil) &&
       !(supplies(view).food < descentPolicy(lastPersona).food && departure.supplyAffordable(view, "food")) &&
       !(returnMargin(view) === "a poison cure" && departure.supplyAffordable(view, "poison")) &&
       !((supplies(view).cures < descentPolicy(lastPersona).reserve || supplies(view).phase + supplies(view).escapes < descentPolicy(lastPersona).reserve) && departure.reserveAffordable(view))) {
@@ -963,9 +963,8 @@ export function createJourney(terrain: Terrain, unseenDanger?: (view: AgentView)
       const context = { terrain, facts: { observedDamage, quantile: riskQuantile(persona), monsters: [...remembered.values()].map((entry) => entry.monster) } };
       const frame = tacticalFrame(view, context);
       const fights = monsterSnapshot(view).filter((monster) => monster.visible && !monster.asleep && steps(player.grid, monster.grid) <= AUTOFIGHT_REACH)
-        .flatMap((monster) => (["fight", "shoot", "throw_oil", "aim_wand", "cast_attack"] as const).flatMap((kind) => attackOptions(view, monster, kind, context).map((attack) => forecastFight(frame, monster, attack))))
-        .filter((fight) => fight.viable).sort((a, b) => a.loss.upper - b.loss.upper);
-      const homeRoute = checkedRoute(view, upStairs(view));
+        .flatMap((monster) => { const encounter = assessEncounter(frame, monster, persona); return encounter.useful && encounter.best !== null ? [encounter.best.forecast] : []; }).sort((a, b) => a.loss.upper - b.loss.upper);
+      const homeRoute = returnReason === null ? null : checkedRoute(view, upStairs(view));
       const trip = returnReason === null ? null : restockTrip(view, returnReason, homeRoute?.length ?? Infinity);
       const result = assessShallowTravel({ ...view, player: () => player }, persona, { route: route?.length ?? null,
         recover: safeDelay(view) && (player.hp < player.maxHp || player.cls !== "Blackguard" && player.sp < player.maxSp),
@@ -1113,9 +1112,10 @@ export function createJourney(terrain: Terrain, unseenDanger?: (view: AgentView)
     const dangerous = awake.some((monster) => assessThreat(monster, player, awake, view, undefined, terrain).band >= 2 && (!neverMoves(view, monster) || threatensDelay(view, monster)));
     if (dangerous) return null;
     const inside = (insideStep === undefined ? explorationStep(view, false, false) : insideStep) !== null;
-    if (inside) return null;
-    if (!departure.active() && returnReason === null && knownDownStairs(view, terrain).length === 0 && (shallowDiveReady(view, depth + 1, lastPersona) || missingPreparation(view, depth + 1, lastPersona).length === 0) && player.hp >= player.maxHp * SEARCH_HP_FRACTION) return "onward";
+    const interest = ((lastPersona?.sliders.patience ?? 50) + (lastPersona?.sliders.levelfeel ?? 50)) / 2;
+    if (inside && !pressure?.force && (pressure?.value ?? 0) < 1 - (lastPersona?.sliders.ambition ?? 70) / 100 + interest / 200) return null;
     if (stayingOn(view, front)) return "stay";
+    if (!departure.active() && returnReason === null && knownDownStairs(view, terrain).length === 0 && (depth < 10 || shallowDiveReady(view, depth + 1, lastPersona) || missingPreparation(view, depth + 1, lastPersona).length === 0) && player.hp >= player.maxHp * descentPolicy(lastPersona).hpShare && explorationStep(view, true, false) !== null) return "onward";
     return !departure.active() && returnReason === null && !breederLevel && player.hp >= player.maxHp * descentPolicy(lastPersona).hpShare && safeDelay(view) &&
       explorationStep(view, true) !== null ? "stay" : null;
   }
@@ -1154,7 +1154,7 @@ export function createJourney(terrain: Terrain, unseenDanger?: (view: AgentView)
     }
     const base = departure.active() ? earningLeash(view) : leashHasUp ? stairLeash(playerSnapshot(view).level, lastPersona) : 3;
     const player = playerSnapshot(view);
-    const growing = (!departure.active() || earningCapacity(view, lastPersona)) && player.hp >= player.maxHp * descentPolicy(lastPersona).hpShare && safeDelay(view) &&
+    const growing = player.hp >= player.maxHp * descentPolicy(lastPersona).hpShare && safeDelay(view) &&
       [player.status.poisoned, player.status.cut, player.status.blind, player.status.confused, player.status.afraid, player.status.stun].every((value) => value === 0);
     const limit = base + (growing ? leashGrowth : 0);
     const field = leashField;

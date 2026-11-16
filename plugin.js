@@ -2741,7 +2741,7 @@ function attackOutcome(view, target, kind, source = null) {
   const text = source === null ? "" : "sidx" in source ? view.spellInfo?.(source.sidx)?.description ?? "" : view.inspectItem?.(source.handle)?.text ?? "";
   if (kind === "fight") {
     const weapon = view.equipment().find((item2) => item2 !== null && [6, 7, 8, 9].includes(item2.tval));
-    if (steps(player.grid, target.grid) <= 1 && player.status.afraid === 0 && weapon !== void 0 && weapon !== null) {
+    if (player.status.afraid === 0 && weapon !== void 0 && weapon !== null) {
       const name = shownName2(weapon) ?? "";
       damage = player.blows < 100 ? null : weaponDamage(name, player.toDam, player.blows / 100);
       const dice = /\((\d+)d\d+\)/.exec(name);
@@ -2791,7 +2791,7 @@ function attackOutcome(view, target, kind, source = null) {
   if (kind === "fight") {
     const weapon = view.equipment().find((w) => w !== null && [6, 7, 8, 9].includes(w.tval));
     const combat = weapon === null || weapon === void 0 ? null : view.inspectItem?.(weapon.handle)?.combat;
-    if (combat?.damage !== null && combat?.damage !== void 0 && steps(player.grid, target.grid) <= 1) damage = combat.damage.normal;
+    if (combat?.damage !== null && combat?.damage !== void 0) damage = combat.damage.normal;
   }
   if (kind !== "fight" && !clearShot(view, target) && !(kind === "cast_attack" && /ball|orb|cloud|storm/i.test(source?.name ?? ""))) failure2 = 1;
   const targetAc = /(?:armor|armour)(?: rating)?(?: of|:)\s*(\d+)/i.exec(view.monsterRecall?.(target.raceIndex)?.text ?? "");
@@ -2820,7 +2820,7 @@ function attackOutcome(view, target, kind, source = null) {
     accuracyKnown,
     hpRange,
     energy,
-    kill: killingDamage !== null && hpRange.high > 0 && killingDamage >= hpRange.high,
+    kill: (kind !== "fight" || steps(player.grid, target.grid) <= 1) && killingDamage !== null && hpRange.high > 0 && killingDamage >= hpRange.high,
     manaReserve: escapeMana(view),
     fuelReserve: !player.objectFlags.includes("NO_FUEL") && !player.classFlags.includes("UNLIGHT") && view.equipment().some((item2) => item2 !== null && /\bLantern\b/i.test(shownName2(item2) ?? "")) ? 1 : 0
   };
@@ -3689,12 +3689,6 @@ function descentReserve(view, depth2, persona) {
 function escapeReserve(view, depth2, persona, reserve = descentReserve(view, depth2, persona)) {
   const policy = descentPolicy(persona);
   return persona !== null && depth2 <= Math.ceil(1 + 2 * policy.appetite) && supplies(view).cures > policy.reserve ? Math.ceil(reserve * Math.max(0, 1 - 3 * policy.appetite)) : reserve;
-}
-function earningCapacity(view, persona) {
-  const player = view.player();
-  const policy = descentPolicy(persona);
-  const [hp, level] = classFloor(player.cls, Math.max(2, player.depth + 1), persona);
-  return player.maxLevel >= level + Math.ceil(policy.scale) && player.maxHp >= hp * (1 + policy.scale / 2) && player.hp >= player.maxHp * policy.recoveryShare && !hungry(view) && supplies(view).food >= 1 && tripLight(view, persona) && [player.status.poisoned, player.status.cut, player.status.blind, player.status.confused, player.status.afraid, player.status.stun].every((value) => value === 0);
 }
 function assessShallowTravel(view, persona, context) {
   const player = view.player();
@@ -4618,6 +4612,31 @@ function forecastFight(frame, target, attack) {
   };
   frame.fights.set(cacheKey, result);
   return result;
+}
+function assessEncounter(frame, target, persona) {
+  const view = frame.view;
+  const player = view.player();
+  const policy = descentPolicy(persona);
+  const range = (persona?.sliders.range ?? 50) / 100;
+  const patience = (persona?.sliders.patience ?? 50) / 100;
+  const boldness = (persona?.sliders.boldness ?? 65) / 100;
+  const distance = steps(player.grid, target.grid);
+  const reach2 = 2 + 16 * (0.25 + range / 2 + boldness / 4);
+  const route = frame.context.terrain === void 0 ? null : flowFrom({ goals: [target.grid], canEnter: (at) => key(at) === key(target.grid) || isRoutable(view, frame.context.terrain, at) });
+  const reachable = route !== null && Number.isFinite(route.distance(player.grid));
+  const walls = frame.context.terrain === void 0 ? 0 : neighbours(player.grid).filter((at) => (at.x === player.grid.x || at.y === player.grid.y) && !isWalkable(view, frame.context.terrain, at)).length;
+  const position = walls / 4 * (persona?.sliders.corridors ?? 50) / 100;
+  const cureShare = Math.min(1, policy.appetite / Math.max(0.01, 1 - policy.appetite));
+  const candidates = ["fight", "shoot", "throw_oil", "aim_wand", "cast_attack"].flatMap((kind) => kind === "fight" && (!reachable || player.status.afraid > 0) ? [] : attackOptions(view, target, kind, frame.context).map((attack) => {
+    const forecast = forecastFight(frame, target, attack);
+    const loss = Math.max(0, forecast.loss.upper - forecast.healing * cureShare);
+    const value = (1 + patience) * (target.level + 1) / Math.max(1, player.level + 1) + position;
+    const cost = loss / Math.max(1, player.hp * policy.risk) + forecast.actions / (10 + 20 * patience) + distance * (1 - range) / 50;
+    return { attack, forecast, loss, value, cost, score: value - cost };
+  })).sort((a, b) => Number(b.forecast.viable) - Number(a.forecast.viable) || b.score - a.score);
+  const best = candidates.find((candidate2) => candidate2.forecast.viable && candidate2.loss <= player.hp * policy.risk && candidate2.score > 0);
+  const useful = target.visible && player.depth > 0 && distance <= reach2 && best !== void 0;
+  return { useful, best: best ?? null, reach: reach2, reason: !target.visible ? "target-not-visible" : distance > reach2 ? "outside-persona-range" : best === void 0 ? "encounter-cost-exceeds-value-or-survival" : "useful-encounter" };
 }
 function forecastWalk(frame, route, stair = false) {
   const view = frame.view;
@@ -8595,7 +8614,7 @@ function createJourney(terrain, unseenDanger, levelsPersist = () => false, now =
       }
       const candidates = monsterSnapshot(view).filter((monster) => monster.visible && !monster.asleep && steps(playerSnapshot(view).grid, monster.grid) <= AUTOFIGHT_REACH && Number.isFinite(field.distance(monster.grid))).sort((a, b) => steps(playerSnapshot(view).grid, a.grid) - steps(playerSnapshot(view).grid, b.grid)).slice(0, Math.ceil(1 + 4 * descentPolicy(persona).appetite));
       const frame = tacticalFrame(view, { terrain, facts: { observedDamage, quantile: riskQuantile(persona) } });
-      const training = candidates.some((monster) => attackOptions(view, monster, "fight", { terrain, facts: { observedDamage, quantile: riskQuantile(persona) } }).some((attack) => forecastFight(frame, monster, attack).viable));
+      const training = candidates.some((monster) => assessEncounter(frame, monster, persona).useful);
       sources.level = sources.hp = { satisfiable: training, why: training ? "a reachable creature has a viable training fight" : "no viable nearby training fight was found within the persona's evaluation budget" };
       cached = { stamp, sources };
       sourceCache.set(view, cached);
@@ -8849,7 +8868,7 @@ function createJourney(terrain, unseenDanger, levelsPersist = () => false, now =
       departure.end();
     }
     const supplyReturn = ["food", "healing", "Phase Door", "healing and Phase Door", "a poison cure"].includes(returnReason ?? returnMargin(view) ?? "");
-    if (player.depth > 0 && !prepared && !departure.active() && supplyReturn && !expired && !breederLevel && !chosenReturn && !returnCommitted && earningCapacity(view, lastPersona) && safeDelay(view) && !(unseenDanger?.(view) ?? view.turn() <= unseenUntil) && !(supplies(view).food < descentPolicy(lastPersona).food && departure.supplyAffordable(view, "food")) && !(returnMargin(view) === "a poison cure" && departure.supplyAffordable(view, "poison")) && !((supplies(view).cures < descentPolicy(lastPersona).reserve || supplies(view).phase + supplies(view).escapes < descentPolicy(lastPersona).reserve) && departure.reserveAffordable(view))) {
+    if (player.depth > 0 && !prepared && !departure.active() && supplyReturn && !expired && !breederLevel && !chosenReturn && !returnCommitted && safeDelay(view) && !(unseenDanger?.(view) ?? view.turn() <= unseenUntil) && !(supplies(view).food < descentPolicy(lastPersona).food && departure.supplyAffordable(view, "food")) && !(returnMargin(view) === "a poison cure" && departure.supplyAffordable(view, "poison")) && !((supplies(view).cures < descentPolicy(lastPersona).reserve || supplies(view).phase + supplies(view).escapes < descentPolicy(lastPersona).reserve) && departure.reserveAffordable(view))) {
       departure.begin(view, null, lastPersona);
       returnReason = null;
     }
@@ -8918,8 +8937,11 @@ function createJourney(terrain, unseenDanger, levelsPersist = () => false, now =
       const route2 = checkedRoute(view, knownDownStairs(view, terrain));
       const context = { terrain, facts: { observedDamage, quantile: riskQuantile(persona), monsters: [...remembered3.values()].map((entry) => entry.monster) } };
       const frame = tacticalFrame(view, context);
-      const fights = monsterSnapshot(view).filter((monster) => monster.visible && !monster.asleep && steps(player.grid, monster.grid) <= AUTOFIGHT_REACH).flatMap((monster) => ["fight", "shoot", "throw_oil", "aim_wand", "cast_attack"].flatMap((kind) => attackOptions(view, monster, kind, context).map((attack) => forecastFight(frame, monster, attack)))).filter((fight) => fight.viable).sort((a, b) => a.loss.upper - b.loss.upper);
-      const homeRoute = checkedRoute(view, upStairs(view));
+      const fights = monsterSnapshot(view).filter((monster) => monster.visible && !monster.asleep && steps(player.grid, monster.grid) <= AUTOFIGHT_REACH).flatMap((monster) => {
+        const encounter = assessEncounter(frame, monster, persona);
+        return encounter.useful && encounter.best !== null ? [encounter.best.forecast] : [];
+      }).sort((a, b) => a.loss.upper - b.loss.upper);
+      const homeRoute = returnReason === null ? null : checkedRoute(view, upStairs(view));
       const trip = returnReason === null ? null : restockTrip(view, returnReason, homeRoute?.length ?? Infinity);
       const result = assessShallowTravel({ ...view, player: () => player }, persona, {
         route: route2?.length ?? null,
@@ -9069,9 +9091,10 @@ function createJourney(terrain, unseenDanger, levelsPersist = () => false, now =
     const dangerous = awake2.some((monster) => assessThreat(monster, player, awake2, view, void 0, terrain).band >= 2 && (!neverMoves(view, monster) || threatensDelay(view, monster)));
     if (dangerous) return null;
     const inside = (insideStep === void 0 ? explorationStep(view, false, false) : insideStep) !== null;
-    if (inside) return null;
-    if (!departure.active() && returnReason === null && knownDownStairs(view, terrain).length === 0 && (shallowDiveReady(view, depth2 + 1, lastPersona) || missingPreparation2(view, depth2 + 1, lastPersona).length === 0) && player.hp >= player.maxHp * SEARCH_HP_FRACTION) return "onward";
+    const interest = ((lastPersona?.sliders.patience ?? 50) + (lastPersona?.sliders.levelfeel ?? 50)) / 2;
+    if (inside && !pressure?.force && (pressure?.value ?? 0) < 1 - (lastPersona?.sliders.ambition ?? 70) / 100 + interest / 200) return null;
     if (stayingOn(view, front)) return "stay";
+    if (!departure.active() && returnReason === null && knownDownStairs(view, terrain).length === 0 && (depth2 < 10 || shallowDiveReady(view, depth2 + 1, lastPersona) || missingPreparation2(view, depth2 + 1, lastPersona).length === 0) && player.hp >= player.maxHp * descentPolicy(lastPersona).hpShare && explorationStep(view, true, false) !== null) return "onward";
     return !departure.active() && returnReason === null && !breederLevel && player.hp >= player.maxHp * descentPolicy(lastPersona).hpShare && safeDelay(view) && explorationStep(view, true) !== null ? "stay" : null;
   }
   function stayingOn(view, front) {
@@ -9101,7 +9124,7 @@ function createJourney(terrain, unseenDanger, levelsPersist = () => false, now =
     }
     const base = departure.active() ? earningLeash(view) : leashHasUp ? stairLeash(playerSnapshot(view).level, lastPersona) : 3;
     const player = playerSnapshot(view);
-    const growing = (!departure.active() || earningCapacity(view, lastPersona)) && player.hp >= player.maxHp * descentPolicy(lastPersona).hpShare && safeDelay(view) && [player.status.poisoned, player.status.cut, player.status.blind, player.status.confused, player.status.afraid, player.status.stun].every((value) => value === 0);
+    const growing = player.hp >= player.maxHp * descentPolicy(lastPersona).hpShare && safeDelay(view) && [player.status.poisoned, player.status.cut, player.status.blind, player.status.confused, player.status.afraid, player.status.stun].every((value) => value === 0);
     const limit = base + (growing ? leashGrowth : 0);
     const field = leashField;
     if (view.cell(at.x, at.y)?.known === false) return DIRECTIONS.some((dir) => field.distance({ x: at.x + dir.dx, y: at.y + dir.dy }) + 1 <= limit);
@@ -10684,10 +10707,13 @@ function manaSpend(mana, sp) {
   return { cost: 0.5, costNote: `${String(mana)} of ${String(sp)} mana (${shareBand(mana, sp)})` };
 }
 var FREE = { cost: 0, costNote: "nothing" };
+var huntCache = /* @__PURE__ */ new WeakMap();
 function safeHunt(s, persona, terrain) {
-  const player = s.view.player();
-  const target = s.target;
-  return target !== null && player.depth > 0 && (player.hp === player.maxHp || s.hunting === target.id && s.hpShare > escapeShare(persona, player.level)) && player.status.afraid === 0 && player.status.blind === 0 && player.status.confused === 0 && player.status.poisoned === 0 && player.status.cut === 0 && steps(player.grid, target.grid) <= Math.ceil(AUTOFIGHT_REACH * drive(persona)) && canReach(s.view, terrain, target.grid) && target.level <= player.level * (1 + drive(persona)) && !meleeBarred(s, target) && !target.raceFlags.some((flag) => flag === "UNIQUE" || flag === "MULTIPLY") && s.awake.every((monster) => monster.id === target.id) && s.unseenDamage === 0 && s.threats.every((monster) => monster.id === target.id || !monster.raceFlags.includes("MULTIPLY") && assessThreat(monster, player, s.awake, s.view, s.dreaded, terrain, s.speedEnergy).band <= 1) && assessThreat(target, player, s.awake, s.view, s.dreaded, terrain, s.speedEnergy).band <= 1 && damageFor(s).damage <= player.hp * (1 - escapeShare(persona, player.level)) && missingPreparation(s.view, player.depth + 1, persona, s.depthMinutes, s.earlyStair, stairsUnderfoot(s, terrain)).some((gap) => gap.kind === "level" || gap.kind === "hp");
+  const cached = huntCache.get(s);
+  if (cached?.persona === persona) return cached.useful;
+  const useful = s.target !== null && s.unseenDamage === 0 && canReach(s.view, terrain, s.target.grid) && assessEncounter(tacticalFrame(s.view, combatContext(s)), s.target, persona).useful;
+  huntCache.set(s, { persona, useful });
+  return useful;
 }
 function offersFor(s, cfg, terrain, persona = null, visited = /* @__PURE__ */ new Set(), triedStudies = /* @__PURE__ */ new Set(), newLevel = false, recallActive = false, widen = false, saving = false, rememberedFeeling = null, aims = [], feelings = [], flourishes = emptyFlourishes(), storeMemory, homeStock, exploreExhausted = false, shopAvailable = true, quietArrival = false, excludedGear = /* @__PURE__ */ new Set(), lootView = s.view, audit) {
   const view = s.view;

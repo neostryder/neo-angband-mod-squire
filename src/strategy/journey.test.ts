@@ -1524,6 +1524,21 @@ describe("journey offer and execution guards", () => {
 });
 
 describe("bounded exploration and earning", () => {
+  it("grows a novice's bounded earning route without requiring spare training capacity", () => {
+    const row = "#<@" + ".".repeat(34) + ">..,#";
+    const w = world({ map: ["#".repeat(row.length), row, "#".repeat(row.length)], player: { cls: "Warrior", depth: 0, level: 1, maxLevel: 1, hp: 12, maxHp: 12, gold: 0 },
+      pack: ["2 Rations of Food"], worn: ["a Wooden Torch (5000 turns)"] });
+    const journey = createJourney(w.terrain);
+    journey.apply(offers("descend"), w.view, defaultPersona(), new Set(), false);
+    expect(journey.guarded("descend", { label: "earn", step: (_view, act) => act.descend() }).step(w.view, w.act)?.code).toBe("descend");
+    w.setPlayer({ depth: 1 });
+    w.advance(10);
+    journey.apply(offers("explore"), w.view, defaultPersona(), new Set(), false);
+    expect(journey.leashed(w.view, { x: 22, y: 1 })).toBe(false);
+    w.advance(400);
+    journey.apply(offers("explore"), w.view, defaultPersona(), new Set(), false);
+    expect(journey.leashed(w.view, { x: 22, y: 1 })).toBe(true);
+  });
   it("keeps unprepared descent available after the exploration budget", () => {
     const w = suppliedWorld({ map: ROOM, player: { level: 1, maxLevel: 1, hp: 20, maxHp: 20 } });
     const journey = createJourney(w.terrain);
@@ -2165,8 +2180,8 @@ describe("fresh character reserve returns", () => {
     const journey = createJourney(w.terrain, undefined, undefined, () => 0, (line) => logs.push(line));
     const result = journey.apply(offers("explore", "rest"), w.view, defaultPersona(), new Set(), false);
     expect(result.some((offer) => offer.goal === "leave_level")).toBe(false);
-    const event = logs.filter((line) => line.startsWith("{")).map((line) => JSON.parse(line)).find((entry) => entry.event === "town-decision");
-    expect(event).toMatchObject({ reason: "Phase Door", actionable: false, restockValue: 0 });
+    expect(logs.filter((line) => line.includes('"event":"town-plan"'))).toEqual([]);
+    expect(journey.returning()).toBe(false);
   });
 
   it("rests a small injury locally instead of taking a low-value distant reserve trip", () => {

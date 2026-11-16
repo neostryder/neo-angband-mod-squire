@@ -8,6 +8,10 @@ import { turnEnergy } from "../energy.js";
 import { stateHash } from "./context.js";
 import { attackOptions, healingAmount, targetHp, type AttackContext, type AttackOutcome, type HpRange } from "./combat-kit.js";
 import { inLineOfFire, forecastExposure, type ExposureForecast, type ThreatFacts } from "./threat-model.js";
+import type { Persona } from "../persona/persona.js";
+import { descentPolicy } from "../strategy/readiness.js";
+import { flowFrom } from "../flow.js";
+import { isRoutable } from "../map.js";
 
 export type DamageLaw = readonly (readonly [number, number])[];
 
@@ -277,6 +281,34 @@ export function forecastFight(frame: TacticalFrame, target: MonsterView, attack:
     resources: mean, limit, complete: tail === 0 && hp.high <= 512 && !distribution.approximate && unknown.length === 0, unknown };
   frame.fights.set(cacheKey, result);
   return result;
+}
+
+/** Training uses the same encounter and reinforcement costs as immediate combat. */
+export function assessEncounter(frame: TacticalFrame, target: MonsterView, persona: Persona | null) {
+  const view = frame.view;
+  const player = view.player();
+  const policy = descentPolicy(persona);
+  const range = (persona?.sliders.range ?? 50) / 100;
+  const patience = (persona?.sliders.patience ?? 50) / 100;
+  const boldness = (persona?.sliders.boldness ?? 65) / 100;
+  const distance = steps(player.grid, target.grid);
+  const reach = 2 + 16 * (0.25 + range / 2 + boldness / 4);
+  const route = frame.context.terrain === undefined ? null : flowFrom({ goals: [target.grid], canEnter: (at) => key(at) === key(target.grid) || isRoutable(view, frame.context.terrain!, at) });
+  const reachable = route !== null && Number.isFinite(route.distance(player.grid));
+  const walls = frame.context.terrain === undefined ? 0 : neighbours(player.grid).filter((at) => (at.x === player.grid.x || at.y === player.grid.y) && !isWalkable(view, frame.context.terrain!, at)).length;
+  const position = walls / 4 * (persona?.sliders.corridors ?? 50) / 100;
+  const cureShare = Math.min(1, policy.appetite / Math.max(0.01, 1 - policy.appetite));
+  const candidates = (["fight", "shoot", "throw_oil", "aim_wand", "cast_attack"] as const).flatMap((kind) =>
+    kind === "fight" && (!reachable || player.status.afraid > 0) ? [] : attackOptions(view, target, kind, frame.context).map((attack) => {
+      const forecast = forecastFight(frame, target, attack);
+      const loss = Math.max(0, forecast.loss.upper - forecast.healing * cureShare);
+      const value = (1 + patience) * (target.level + 1) / Math.max(1, player.level + 1) + position;
+      const cost = loss / Math.max(1, player.hp * policy.risk) + forecast.actions / (10 + 20 * patience) + distance * (1 - range) / 50;
+      return { attack, forecast, loss, value, cost, score: value - cost };
+    })).sort((a, b) => Number(b.forecast.viable) - Number(a.forecast.viable) || b.score - a.score);
+  const best = candidates.find((candidate) => candidate.forecast.viable && candidate.loss <= player.hp * policy.risk && candidate.score > 0);
+  const useful = target.visible && player.depth > 0 && distance <= reach && best !== undefined;
+  return { useful, best: best ?? null, reach, reason: !target.visible ? "target-not-visible" : distance > reach ? "outside-persona-range" : best === undefined ? "encounter-cost-exceeds-value-or-survival" : "useful-encounter" };
 }
 
 /** Pursuit advances along a walked escape; a sight break alone does not establish recovery. */

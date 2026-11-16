@@ -5,9 +5,29 @@ import { attackOptions, attackOutcome, healingAmount, healingPotion, healingStat
 import { readPack } from "./pack.js";
 import { forecastExposure } from "./threat-model.js";
 import { poisonRecovery } from "../strategy/readiness.js";
-import { attackLaw, escapeAlternative, forecastFight, forecastHeal, forecastPhase, forecastRetreat, forecastWalk, stationaryTtk, tacticalFrame, tacticalKey } from "./forecast.js";
+import { assessEncounter, attackLaw, escapeAlternative, forecastFight, forecastHeal, forecastPhase, forecastRetreat, forecastWalk, stationaryTtk, tacticalFrame, tacticalKey } from "./forecast.js";
+import { defaultPersona } from "../persona/persona.js";
 
 const ROOM = ["############", "#..........#", "#.@........#", "#..........#", "############"];
+
+it("keeps known melee damage during approach without claiming an immediate kill", () => {
+  const w = world({ map: ROOM, player: { blows: 100 }, worn: ["a Dagger (1d4) (+0,+0)"], monsters: [{ grid: { x: 6, y: 2 }, hp: 2, maxHp: 2 }] });
+  const target = w.view.monsters()[0]!;
+  const attack = attackOutcome(w.view, target, "fight");
+  expect(attack.damage).toBeGreaterThan(0);
+  expect(attack.kill).toBe(false);
+  expect(forecastFight(tacticalFrame(w.view, { terrain: w.terrain }), target, attack).actions).toBeGreaterThan(3);
+});
+
+it("values an injured character's encounter without a descent deficit and charges reinforcements", () => {
+  const w = world({ map: ROOM, player: { depth: 1, level: 5, maxLevel: 5, hp: 35, maxHp: 40, blows: 100 }, worn: ["a Dagger (1d4) (+0,+0)"],
+    monsters: [{ id: 1, grid: { x: 3, y: 2 }, level: 1, hp: 2, maxHp: 2 }], monsterRecall: (race) => race === 2 ? "It can hit to hurt (4d12)." : "It can bite to hurt (1d1)." });
+  const target = w.view.monsters()[0]!;
+  const assess = () => assessEncounter(tacticalFrame(w.view, { terrain: w.terrain }), target, defaultPersona());
+  expect(assess().useful).toBe(true);
+  w.setMonsters([target, { id: 2, raceIndex: 2, grid: { x: 4, y: 2 }, level: 30, speed: 130 }]);
+  expect(assess().useful).toBe(false);
+});
 
 it("retains pursuit and completion through a retreat continuation", () => {
   const w = world({ map: ["########", "#<.@...#", "########"], monsters: [{ grid: { x: 4, y: 1 }, speed: 110 }], monsterRecall: () => "It can bite to hurt (1d4)." });

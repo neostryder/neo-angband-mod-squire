@@ -28,7 +28,7 @@ import { newProgress, type Progress } from "../progress.js";
 import { awakeInSight, inSight, pickTarget } from "../threat.js";
 import { travelTo } from "../travel.js";
 import { engineTravel } from "../travel-engine.js";
-import { forecastContext, bindAttack, escapeAlternative, fightAlternative, forecastFight, forecastHeal, forecastPhase, forecastRetreat, forecastWalk, tacticalFrame, tacticalKey, type ActionBinding, type TacticalAlternative, type TacticalFrame } from "./forecast.js";
+import { forecastContext, assessEncounter, bindAttack, escapeAlternative, fightAlternative, forecastFight, forecastHeal, forecastPhase, forecastRetreat, forecastWalk, tacticalFrame, tacticalKey, type ActionBinding, type TacticalAlternative, type TacticalFrame } from "./forecast.js";
 import { volleyAvailable, volleySteps, type RangedGoal } from "./volley.js";
 import { AUTOFIGHT_REACH, autofight } from "../missions/autofight.js";
 import { autoexplore } from "../missions/autoexplore.js";
@@ -1255,21 +1255,16 @@ function manaSpend(mana: number, sp: number): Spend {
 
 const FREE: Spend = { cost: 0, costNote: "nothing" };
 
-/** A weak character needs experience before the descent floors can be met. */
+const huntCache = new WeakMap<Situation, { persona: Persona | null; useful: boolean }>();
+
+/** An encounter can pay for training before the character has met any preparation target. */
 function safeHunt(s: Situation, persona: Persona | null, terrain: Terrain): boolean {
-  const player = s.view.player();
-  const target = s.target;
-  return target !== null && player.depth > 0 &&
-    (player.hp === player.maxHp || s.hunting === target.id && s.hpShare > escapeShare(persona, player.level)) &&
-    player.status.afraid === 0 && player.status.blind === 0 && player.status.confused === 0 && player.status.poisoned === 0 && player.status.cut === 0 &&
-    steps(player.grid, target.grid) <= Math.ceil(AUTOFIGHT_REACH * drive(persona)) && canReach(s.view, terrain, target.grid) &&
-    target.level <= player.level * (1 + drive(persona)) && !meleeBarred(s, target) &&
-    !target.raceFlags.some((flag) => flag === "UNIQUE" || flag === "MULTIPLY") &&
-    s.awake.every((monster) => monster.id === target.id) && s.unseenDamage === 0 &&
-    s.threats.every((monster) => monster.id === target.id || !monster.raceFlags.includes("MULTIPLY") && assessThreat(monster, player, s.awake, s.view, s.dreaded, terrain, s.speedEnergy).band <= 1) &&
-    assessThreat(target, player, s.awake, s.view, s.dreaded, terrain, s.speedEnergy).band <= 1 &&
-    damageFor(s).damage <= player.hp * (1 - escapeShare(persona, player.level)) &&
-    missingPreparation(s.view, player.depth + 1, persona, s.depthMinutes, s.earlyStair, stairsUnderfoot(s, terrain)).some((gap) => gap.kind === "level" || gap.kind === "hp");
+  const cached = huntCache.get(s);
+  if (cached?.persona === persona) return cached.useful;
+  const useful = s.target !== null && s.unseenDamage === 0 && canReach(s.view, terrain, s.target.grid) &&
+    assessEncounter(tacticalFrame(s.view, combatContext(s)), s.target, persona).useful;
+  huntCache.set(s, { persona, useful });
+  return useful;
 }
 
 export function offersFor(s: Situation, cfg: SquireCfg, terrain: Terrain, persona: Persona | null = null, visited: ReadonlySet<number> = new Set(), triedStudies: ReadonlySet<string> = new Set(), newLevel = false, recallActive = false, widen = false, saving = false, rememberedFeeling: string | null = null, aims: readonly Aim[] = [], feelings: readonly Feeling[] = [], flourishes: Flourishes = emptyFlourishes(), storeMemory?: readonly StoreMemory[], homeStock?: HomeStock, exploreExhausted = false, shopAvailable = true, quietArrival = false, excludedGear: ReadonlySet<number> = new Set(), lootView: AgentView = s.view, audit?: Map<Goal, string>): Offer[] {

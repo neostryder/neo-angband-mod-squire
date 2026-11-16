@@ -183,15 +183,6 @@ export function escapeReserve(view: AgentView, depth: number, persona: Persona |
     ? Math.ceil(reserve * Math.max(0, 1 - 3 * policy.appetite)) : reserve;
 }
 
-/** A supply shortage permits earning only with spare capacity for this depth. */
-export function earningCapacity(view: AgentView, persona: Persona | null): boolean {
-  const player = view.player();
-  const policy = descentPolicy(persona);
-  const [hp, level] = classFloor(player.cls, Math.max(2, player.depth + 1), persona);
-  return player.maxLevel >= level + Math.ceil(policy.scale) && player.maxHp >= hp * (1 + policy.scale / 2) &&
-    player.hp >= player.maxHp * policy.recoveryShare && !hungry(view) && supplies(view).food >= 1 && tripLight(view, persona) &&
-    [player.status.poisoned, player.status.cut, player.status.blind, player.status.confused, player.status.afraid, player.status.stun].every((value) => value === 0);
-}
 
 export function descentWait(persona: Persona | null): number {
   return descentPolicy(persona).trainMinutes;

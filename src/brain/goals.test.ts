@@ -22,6 +22,18 @@ import { createDecisionMemory, stuckThresholds } from "./decision-memory.js";
 
 const CORRIDOR = ["########", "#.@....#", "#.#### #", "########"];
 
+it("takes useful training while injured and prepared with another harmless creature awake", () => {
+  const w = world({ map: ["#########", "#.@.....#", "#########"], player: { cls: "Warrior", depth: 1, level: 5, maxLevel: 5, hp: 35, maxHp: 40, blows: 100, gold: 0 },
+    worn: ["a Dagger (1d4) (+0,+0)", "a Wooden Torch (5000 turns)"], pack: ["5 Rations of Food"],
+    monsters: [{ id: 1, grid: { x: 3, y: 1 }, level: 1, hp: 2, maxHp: 2 }, { id: 2, grid: { x: 7, y: 1 }, raceFlags: ["NEVER_BLOW"], level: 0 }],
+    monsterRecall: () => "It can bite to hurt (1d1)." });
+  const p = createGoalPlanner({ cfg: defaultCfg(), terrain: w.terrain, persona: defaultPersona(), log: () => {}, chaos: false });
+  const q = reflexed(p.rules!(w.view, "useful training"));
+  expect(q.reflex).toBe("safe experience in sight");
+  expect(q.answers["goal"]).toMatchObject({ choice: "fight" });
+  expect(q.plan.step(w.view, w.act)?.code).toBe("melee");
+});
+
 it.each([36, 16, 8])("spends cures before escapes in a winnable physical fight at %i HP", (hp) => {
   const w = world({ map: ["#########", "#.......#", "#..@....#", "#.......#", "#########"],
     player: { cls: "Warrior", depth: 1, level: 2, maxLevel: 2, hp, maxHp: 36, blows: 100 },
@@ -2201,7 +2213,7 @@ describe("soak findings", () => {
     expect(choice.plan.step(w.view, w.act)).toEqual({ code: "walk", dir: 6 });
   });
 
-  it.each([false, true])("bounds repeated Blackguard exploration only for a supply return with low supplies %s", (low) => {
+  it.each([false, true])("bounds repeated Blackguard exploration when steps fail with low supplies %s", (low) => {
     const w = suppliedWorld({ map: ["############", "#.@.....,,,#", "############"], player: { cls: "Blackguard", depth: 1, maxDepth: 1, level: 3, maxLevel: 3, hp: 38, maxHp: 38, sp: 0, maxSp: 4, gold: 71 } });
     if (low) w.setPack(["a Ration of Food", "2 Wooden Torches (5000 turns)"]);
     const logged: string[] = [];
@@ -2217,11 +2229,11 @@ describe("soak findings", () => {
     const q = asked(p.ask(w.view));
     const choice = p.choose(pick("explore"), q.context, w.view);
     if (!("plan" in choice)) throw new Error("expected the final exploration attempt");
-    expect(choice.plan.step(w.view, w.act)).toEqual(low ? null : { code: "walk", dir: 6 });
+    expect(choice.plan.step(w.view, w.act)).toBeNull();
     w.advance(10);
     const next = p.ask(w.view);
     if (low && !("handBack" in next)) expect(offered(next)).not.toContain("explore");
-    if (!low) expect(offered(next)).toContain("explore");
+    if (!low) expect(offered(next)).toEqual(expect.arrayContaining(["step_aside", "wait"]));
   });
 
   it("offers the level 3 Blackguard a ready descent with an early restock choice and no frontier", () => {
@@ -3034,7 +3046,7 @@ describe("early experience and recovery", () => {
   });
 
   it("keeps a reachable hunt available after a futile fight and explore cycle", () => {
-    const w = suppliedWorld({ map: ["##########", "#<@.....>#", "##########"], player: { ...weakMage, cls: "Rogue", hp: 15, maxHp: 15 }, monsters: [{ ...sleeper, grid: { x: 6, y: 1 }, asleep: false }], monsterRecall: lore });
+    const w = suppliedWorld({ map: ["##########", "#<@.....>#", "##########"], player: { ...weakMage, cls: "Rogue", hp: 15, maxHp: 15, blows: 100 }, worn: ["a Dagger (1d4) (+0,+0)"], monsters: [{ ...sleeper, grid: { x: 6, y: 1 }, asleep: false }], monsterRecall: lore });
     const memory = createDecisionMemory();
     for (let i = 0; i < stuckThresholds(null).futile; i += 1) {
       for (const goal of ["fight", "explore"] as const) {
@@ -3051,7 +3063,7 @@ describe("early experience and recovery", () => {
   });
 
   it("abandons a committed hunt when health crosses the escape line", () => {
-    const w = suppliedWorld({ map: ["##########", "#<@.....>#", "##########"], player: { ...weakMage, cls: "Rogue", hp: 15, maxHp: 15 }, monsters: [{ ...sleeper, grid: { x: 6, y: 1 }, asleep: false }], monsterRecall: lore });
+    const w = suppliedWorld({ map: ["##########", "#<@.....>#", "##########"], player: { ...weakMage, cls: "Rogue", hp: 15, maxHp: 15, blows: 100 }, worn: ["a Dagger (1d4) (+0,+0)"], monsters: [{ ...sleeper, grid: { x: 6, y: 1 }, asleep: false }], monsterRecall: lore });
     const p = planner(w, true).p;
     expect(reflexed(p.ask(w.view)).answers["goal"]).toMatchObject({ choice: "fight" });
     w.setPlayer({ hp: 5 });
@@ -3076,11 +3088,11 @@ describe("early experience and recovery", () => {
     expect(q.context.offers.find((offer) => offer.goal === "throw_oil")?.criteria).toContain("giant white centipede");
   });
 
-  it("scales the hunting distance with persona drive", () => {
+  it("scales the hunting distance with persona range", () => {
     const hunts = (boldness: number) => {
-      const w = suppliedWorld({ map: ["################", "#<@...........>#", "################"], player: { ...weakMage, cls: "Warrior" }, monsters: [{ ...sleeper, grid: { x: 12, y: 1 } }], monsterRecall: lore });
+      const w = suppliedWorld({ map: ["################", "#<@...........>#", "################"], player: { ...weakMage, cls: "Warrior", blows: 100 }, worn: ["a Dagger (1d4) (+0,+0)"], monsters: [{ ...sleeper, grid: { x: 12, y: 1 } }], monsterRecall: lore });
       const persona = defaultPersona();
-      persona.sliders.boldness = boldness;
+      persona.sliders.range = boldness;
       const p = createGoalPlanner({ cfg: defaultCfg(), terrain: w.terrain, log: () => {}, persona });
       const q = p.ask(w.view);
       return "reflex" in q && q.reflex === "safe experience in sight";

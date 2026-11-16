@@ -110,7 +110,7 @@ export function attackOutcome(view: AgentView, target: MonsterView, kind: Attack
     : view.inspectItem?.(source.handle)?.text ?? "";
   if (kind === "fight") {
     const weapon = view.equipment().find((item) => item !== null && [6, 7, 8, 9].includes(item.tval));
-    if (steps(player.grid, target.grid) <= 1 && player.status.afraid === 0 && weapon !== undefined && weapon !== null) {
+    if (player.status.afraid === 0 && weapon !== undefined && weapon !== null) {
       const name = shownName(weapon) ?? "";
       damage = player.blows < 100 ? null : weaponDamage(name, player.toDam, player.blows / 100);
       const dice = /\((\d+)d\d+\)/.exec(name);
@@ -155,7 +155,7 @@ export function attackOutcome(view: AgentView, target: MonsterView, kind: Attack
   if (kind === "fight") {
     const weapon = view.equipment().find((w) => w !== null && [6, 7, 8, 9].includes(w.tval));
     const combat = weapon === null || weapon === undefined ? null : view.inspectItem?.(weapon.handle)?.combat;
-    if (combat?.damage !== null && combat?.damage !== undefined && steps(player.grid, target.grid) <= 1) damage = combat.damage.normal;
+    if (combat?.damage !== null && combat?.damage !== undefined) damage = combat.damage.normal;
   }
   if (kind !== "fight" && !clearShot(view, target) && !(kind === "cast_attack" && /ball|orb|cloud|storm/i.test(source?.name ?? ""))) failure = 1;
   const targetAc = /(?:armor|armour)(?: rating)?(?: of|:)\s*(\d+)/i.exec(view.monsterRecall?.(target.raceIndex)?.text ?? "");
@@ -178,7 +178,7 @@ export function attackOutcome(view: AgentView, target: MonsterView, kind: Attack
   const energy = kind === "shoot" ? Math.max(1, Math.trunc(1000 / Math.max(10, player.shots))) : kind === "fight" && player.blows >= 100 ? Math.floor(100 / blowEnergy) * blowEnergy : 100;
   /* Extra shots improve sustained damage, but one firing command releases only one missile. */
   const killingDamage = kind === "shoot" && damage !== null ? player.shots > 0 ? damage * 10 / player.shots : null : damage;
-  return { kind, source, damage, minimum, failure, accuracyKnown, hpRange, energy, kill: killingDamage !== null && hpRange.high > 0 && killingDamage >= hpRange.high,
+  return { kind, source, damage, minimum, failure, accuracyKnown, hpRange, energy, kill: (kind !== "fight" || steps(player.grid, target.grid) <= 1) && killingDamage !== null && hpRange.high > 0 && killingDamage >= hpRange.high,
     manaReserve: escapeMana(view), fuelReserve: !player.objectFlags.includes("NO_FUEL") && !player.classFlags.includes("UNLIGHT") && view.equipment().some((item) => item !== null && /\bLantern\b/i.test(shownName(item) ?? "")) ? 1 : 0 };
 }
 
