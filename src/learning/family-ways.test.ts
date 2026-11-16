@@ -466,7 +466,7 @@ describe("favoured grounds", () => {
     expect(nudgeGrounds(dist, offers, memories, strong.view, p, 0.5)).toEqual(dist);
   });
 
-  it("changes a close planner choice while the readiness gate still removes descent", () => {
+  it("changes a close planner choice while shallow preparation remains a cost", () => {
     const w = ready();
     const p = parent();
     p.sliders.strength = 0;
@@ -479,7 +479,7 @@ describe("favoured grounds", () => {
     expect(planner.choose({ goal: { type: "choice", choice: "explore", confidence: 0.51, probabilities: { descend: 0.49, explore: 0.51 } } }, q.context, w.view)).toMatchObject({ plan: { label: "take the stairs down" } });
     expect(q.request.state["persona"]).toHaveProperty("family");
     w.setPlayer({ maxLevel: 1, maxHp: 15 });
-    expect(asked(planner.ask(w.view)).context.offers.map((o) => o.goal)).not.toContain("descend");
+    expect(asked(planner.ask(w.view)).context.offers.map((o) => o.goal)).toContain("descend");
   });
 });
 

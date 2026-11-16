@@ -180,7 +180,7 @@ describe("brain", () => {
     controller(w.view, w.act);
     controller(w.view, w.act);
     expect(release).not.toHaveBeenCalled();
-    expect(rt.brain()?.state()).toBe(dead ? "stopped" : "asking");
+    expect(rt.brain()?.state()).toBe(dead ? "stopped" : "running");
     expect(rt.brain()?.stoppedBecause()).toBe(dead ? "The character has died." : null);
   });
 

@@ -177,7 +177,7 @@ describe("round 7 early survival", () => {
     expect(offered(supplied)).toContain("descend");
     w.setPlayer({ depth: 1 });
     w.advance(10);
-    expect(offered(p.ask(w.view))).not.toContain("descend");
+    expect(offered(p.ask(w.view))).toContain("descend");
     w.setPlayer({ level: 2, maxLevel: 2 });
     w.advance(10);
     expect(offered(p.ask(w.view))).toContain("descend");
@@ -316,7 +316,7 @@ describe("decision memory in the planner", () => {
     expect(offered(p.ask(w.view))).not.toContain("leave_level");
   });
 
-  it("blocks a level 1 descent even after an XP drought", () => {
+  it("keeps a level 1 descent available after an XP drought", () => {
     const w = suppliedWorld({ map: ["########", "#<@...>#", "########"], player: { cls: "Warrior", depth: 1, level: 1, maxLevel: 1 } });
     const memory = createDecisionMemory();
     memory.observe(w.view);
@@ -324,10 +324,10 @@ describe("decision memory in the planner", () => {
     const p = createGoalPlanner({ cfg: defaultCfg(), terrain: w.terrain, log: () => {}, reflex: false, decisionMemory: memory });
     const q = asked(p.ask(w.view));
     const choice = p.choose(pick("descend"), q.context, w.view);
-    expect(offered(q)).not.toContain("descend");
+    expect(offered(q)).toContain("descend");
     expect(q.context.readiness).toBeUndefined();
     if (!("plan" in choice)) throw new Error("expected a safe plan");
-    expect(choice.plan.label).not.toBe("take the stairs down");
+    expect(choice.plan.label).toBe("take the stairs down");
   });
 
   it("offers a known Phase Door after repeated waits without a route onward", () => {
@@ -756,14 +756,14 @@ describe("third soak survival regressions", () => {
     expect(offered(p.ask(w.view))).not.toContain("retreat");
   });
 
-  it("backs away instead of taking a down staircase to a depth the character is not ready for", () => {
+  it("offers an emergency down staircase despite missing preparation", () => {
     /* From a bench run: no potions, so the Warrior went up from 4 to 3, landed on a down staircase, and the first creature that woke sent it back down. */
     const map = ["##########", "#..>.....#", "##########"];
     const spec = { map, player: { cls: "Warrior", depth: 3, maxDepth: 4, level: 6, maxLevel: 6, hp: 77, maxHp: 77 }, monsters: [{ grid: { x: 8, y: 1 }, race: "jackal", level: 5 }] };
     const bare = world({ ...spec, pack: ["5 Rations of Food", "2 Wooden Torches (5000 turns)"], worn: ["a Wooden Torch (5000 turns)"] });
     bare.moveTo({ x: 3, y: 1 });
     const q = asked(planner(bare).p.ask(bare.view));
-    expect(q.context.offers.find((o) => o.goal === "retreat")?.criteria).toMatch(/^Step up to three steps/);
+    expect(q.context.offers.find((o) => o.goal === "retreat")?.criteria).toMatch(/^Head for a known down staircase/);
     const supplied = suppliedWorld(spec);
     supplied.moveTo({ x: 3, y: 1 });
     expect(asked(planner(supplied).p.ask(supplied.view)).context.offers.find((o) => o.goal === "retreat")?.criteria).toMatch(/^Head for a known down staircase/);
@@ -773,7 +773,7 @@ describe("third soak survival regressions", () => {
       if (!("plan" in choice)) throw new Error("expected a retreat plan");
       return choice.plan.step(w.view, w.act)?.code;
     };
-    expect(firstStep(bare)).not.toBe("descend");
+    expect(firstStep(bare)).toBe("descend");
     expect(firstStep(supplied)).toBe("descend");
   });
 
@@ -2279,7 +2279,7 @@ describe("soak findings", () => {
     const w = suppliedWorld({ map: ["#######################", "#<@>.................,#", "#######################"], player: { cls: "Rogue", level: 2, maxLevel: 2, depth: 1, maxDepth: 1, hp: 14, maxHp: 14 } });
     const { p } = planner(w);
     const q = asked(p.ask(w.view));
-    expect(offered(q)).not.toContain("descend");
+    expect(offered(q)).toContain("descend");
     expect(offered(q)).toContain("explore");
     const choice = p.choose(pick("none_of_these"), q.context, w.view);
     if (!("plan" in choice)) throw new Error("expected wider exploration");
@@ -2479,7 +2479,7 @@ describe("soak findings", () => {
     const p = refreshPlanner(w);
     const q = asked(p.ask(w.view));
     expect(q.context.offers.find((offer) => offer.goal === "leave_level")?.criteria).toContain("up staircase");
-    expect(offered(q)).not.toContain("descend");
+    expect(offered(q)).toContain("descend");
     const choice = p.choose(pick("leave_level"), q.context, w.view);
     if (!("plan" in choice)) throw new Error("expected an exit plan");
     expect(choice.plan.step(w.view, w.act)).toEqual({ code: "walk", dir: 4 });
@@ -2489,26 +2489,26 @@ describe("soak findings", () => {
     expect(w.issued.some((command) => command.code === "descend")).toBe(false);
   });
 
-  it("never takes blocked down stairs under attack when leaving a level", () => {
+  it("takes down stairs under attack despite preparation debt", () => {
     const w = suppliedWorld({ map: ["########", "#<@..>.#", "########"], player: { cls: "Rogue", depth: 1, level: 1, maxLevel: 1, hp: 7, maxHp: 7 } });
     const { p } = planner(w);
     const choice = p.choose(pick("leave_level"), asked(p.ask(w.view)).context, w.view);
     if (!("plan" in choice)) throw new Error("expected an exit plan");
     w.moveTo({ x: 5, y: 1 });
     w.setMonsters([{ grid: { x: 6, y: 1 }, level: 1 }]);
-    expect(choice.plan.step(w.view, w.act)).toBeNull();
-    expect(w.issued.some((command) => command.code === "descend")).toBe(false);
+    expect(choice.plan.step(w.view, w.act)).toEqual({ code: "descend" });
+    expect(w.issued.some((command) => command.code === "descend")).toBe(true);
   });
 
-  it("does not leave through unprepared down stairs when no up stairs are known", () => {
+  it("keeps an unprepared descent available when no up stairs are known", () => {
     const w = suppliedWorld({ map: ["########", "#.@..>.#", "########"], player: { cls: "Rogue", depth: 1, level: 1, maxLevel: 1 } });
     const { p } = planner(w);
     const q = asked(p.ask(w.view));
     expect(offered(q)).not.toContain("leave_level");
-    expect(offered(q)).not.toContain("descend");
+    expect(offered(q)).toContain("descend");
     const choice = p.choose({ ...pick("descend"), ready_to_descend: { type: "noul", p: 0.1 } }, q.context, w.view);
     if (!("plan" in choice)) throw new Error("expected a plan");
-    expect(choice.plan.label).not.toContain("down");
+    expect(choice.plan.label).toContain("down");
     expect(w.issued.some((command) => command.code === "descend")).toBe(false);
   });
 
@@ -3136,28 +3136,28 @@ describe("early experience and recovery", () => {
     expect(q.answers["goal"]).toMatchObject({ choice: "rest" });
   });
 
-  it("refreshes by checked stairs after a rejected descent instead of taking random steps", () => {
+  it("uses the common shallow decision despite an obsolete readiness answer", () => {
     const w = suppliedWorld({ map: ["########", "#<@..>.#", "########"], player: weakMage });
     const p = refreshPlanner(w);
     const q = asked(p.ask(w.view));
     const digest = { ...q.context, offers: q.context.offers.filter((offer) => offer.goal === "descend") };
     const choice = p.choose({ ...pick("descend"), ready_to_descend: { type: "noul", p: 0.1 } }, digest, w.view);
     if (!("plan" in choice)) throw new Error("expected a refresh plan");
-    expect(digest.fallback).toBe("leave_level");
-    expect(choice.plan.step(w.view, w.act)).toEqual({ code: "walk", dir: 4 });
-    w.moveTo({ x: 1, y: 1 });
+    expect(digest.fallback).toBeUndefined();
+    expect(choice.plan.step(w.view, w.act)).toEqual({ code: "walk", dir: 6 });
+    w.moveTo({ x: 5, y: 1 });
     w.advance(10);
-    expect(choice.plan.step(w.view, w.act)).toEqual({ code: "ascend" });
+    expect(choice.plan.step(w.view, w.act)).toEqual({ code: "descend" });
   });
 
-  it("explores after a rejected descent when no checked refresh is possible", () => {
+  it("keeps shallow descent executable without a separate readiness answer", () => {
     const w = suppliedWorld({ map: ["########", "#.@.>.,#", "########"], player: weakMage });
     const p = planner(w).p;
     const q = asked(p.ask(w.view));
     const digest = { ...q.context, offers: q.context.offers.filter((offer) => offer.goal === "descend") };
     const choice = p.choose({ ...pick("descend"), ready_to_descend: { type: "noul", p: 0.1 } }, digest, w.view);
     if (!("plan" in choice)) throw new Error("expected an exploration plan");
-    expect(digest.fallback).toBe("explore");
+    expect(digest.fallback).toBeUndefined();
     expect(choice.plan.step(w.view, w.act)).toEqual({ code: "walk", dir: 6 });
   });
 });
@@ -4379,14 +4379,14 @@ describe("lab stall regressions", () => {
     expect(offered(p.ask(w.view))).not.toContain("swing_unseen");
   });
 
-  it("keeps the descent safety floor when the only staircase after failed probes leads deeper", () => {
+  it("takes known down stairs despite novice training debt", () => {
     const w = suppliedWorld({ map: ["#######", "#>.@,,#", "###,###", "#######"], player: { ...stalledPlayer, level: 1, maxLevel: 1 } });
     const { p } = planner(w);
-    failProbeAndWait(w, p);
-    const retry = execute(w, p, "explore");
-    expect(retry.step(w.view, w.act)).toEqual({ code: "walk", dir: 6 });
-    expect(p.trigger(w.view, retry)).toContain("refused the walk command");
-    expect(offered(p.ask(w.view))).toEqual(["phase"]);
+    const plan = execute(w, p, "descend");
+    expect(plan.step(w.view, w.act)).toEqual({ code: "walk", dir: 4 });
+    w.moveTo({ x: 1, y: 1 });
+    w.advance(10);
+    expect(plan.step(w.view, w.act)).toEqual({ code: "descend" });
   });
 
   it("allows more than three waits while a safe poison timer is recovering", () => {
@@ -4522,11 +4522,11 @@ describe("lab descent and breeder decisions", () => {
     expect(q.plan.step(w.view, w.act)?.code).toBe("walk");
   });
 
-  it("takes a caster's first staircase with oil and keeps an unarmed caster behind its HP floor", () => {
+  it("offers a caster's first staircase with oil or with preparation debt", () => {
     const w = suppliedWorld({ map: ["##########", "#<@....>,#", "##########"], player: { cls: "Mage", depth: 1, level: 3, maxLevel: 3, hp: 20, maxHp: 20 }, pack: ["5 Flasks of Oil"] });
     expect(reflexed(planner(w, true).p.ask(w.view)).answers["goal"]).toMatchObject({ choice: "descend" });
     w.setPack(["3 Potions of Cure Light Wounds", "3 Scrolls of Phase Door", "5 Rations of Food", "2 Wooden Torches (5000 turns)"]);
-    expect(offered(planner(w, true).p.ask(w.view))).not.toContain("descend");
+    expect(offered(planner(w, true).p.ask(w.view))).toContain("descend");
   });
 
   it("uses the paced floor at a seen stair without waiting for another readiness answer", () => {
@@ -4541,7 +4541,7 @@ describe("lab descent and breeder decisions", () => {
     expect(q.plan.step(w.view, w.act)).toEqual({ code: "descend" });
     w.setPlayer({ hp: 47 });
     w.setMonsters([{ grid: { x: 6, y: 1 }, race: "cave orc", asleep: false }]);
-    expect(q.plan.step(w.view, w.act)).toBeNull();
+    expect(q.plan.step(w.view, w.act)).toEqual({ code: "descend" });
   });
 
   it.each([false, true])("saves cures and caps a louse escape answer with observed damage %s", (observed) => {
@@ -4723,7 +4723,7 @@ describe("immediate shallow dives", () => {
     expect(q.plan.step(w.view, w.act)).toEqual({ code: "descend" });
   });
 
-  it("requires a usable attack after game-turn restlessness before taking a seen staircase", () => {
+  it("prices weak offense without deleting the seen staircase", () => {
     const w = world({ map: ["########", "#<@..>,#", "########"], player: { cls: "Mage", depth: 1, level: 1, maxLevel: 1, hp: 12, maxHp: 12, gold: 0 }, worn: ["a Wooden Torch (5000 turns)"], pack: ["5 Rations of Food", "2 Wooden Torches (5000 turns)"] });
     const logs: string[] = [];
     const p = createGoalPlanner({ cfg: defaultCfg(), terrain: w.terrain, log: (line) => logs.push(line), reflex: true });
@@ -4732,7 +4732,7 @@ describe("immediate shallow dives", () => {
     w.advance(2000);
     for (let i = 0; i < 5; i += 1) {
       const next = p.ask(w.view);
-      expect(offered(next)).toEqual(["explore"]);
+      expect(offered(next)).toEqual(expect.arrayContaining(["explore", "descend"]));
       w.advance(10);
     }
     w.setPack(["5 Flasks of Oil", "2 Potions of Cure Light Wounds", "2 Scrolls of Phase Door", "5 Rations of Food", "2 Wooden Torches (5000 turns)"]);
@@ -4848,18 +4848,20 @@ describe("shallow dive regressions", () => {
 });
 
 describe("shared early dive policy", () => {
-  it.each([false, true])("does not interrupt exploration for a retained supply return with reflexes %s", (reflex) => {
+  it.each([false, true])("allows progression despite a stale supply wish with reflexes %s", (reflex) => {
     const w = suppliedWorld({ map: ["########", "#.@..>,#", "########"], player: { cls: "Warrior", depth: 10, level: 15, maxLevel: 15, light: 2, objectFlags: ["SEE_INVIS"] }, pack: ["5 Flasks of Oil"] });
     w.setPack(["5 Flasks of Oil", "2 Rations of Food", "3 Scrolls of Phase Door", "2 Wooden Torches (5000 turns)"]);
     const p = createGoalPlanner({ cfg: defaultCfg(), terrain: w.terrain, reflex, log: () => {} });
     p.ask(w.view);
     w.setPlayer({ depth: 1, level: 3, maxLevel: 3, hp: 20, maxHp: 20 });
     w.advance(10);
-    expect(p.trigger(w.view, { label: "explore", step: () => null })).toBeNull();
+    const interrupt = p.trigger(w.view, { label: "explore", step: () => null });
+    if (reflex) expect(interrupt).toContain("down staircase");
+    else expect(interrupt).toBeNull();
     const next = p.ask(w.view);
-    expect(offered(next)).not.toContain("descend");
-    expect(offered(next)).toContain("explore");
-    const choice = "reflex" in next ? next : "request" in next ? p.choose(pick("explore"), next.context, w.view) : null;
+    expect(offered(next)).toContain("descend");
+    
+    const choice = "reflex" in next ? next : "request" in next ? p.choose(pick("descend"), next.context, w.view) : null;
     expect(choice !== null && "plan" in choice ? choice.plan.step(w.view, w.act)?.code : null).toBe("walk");
   });
 
@@ -4867,8 +4869,9 @@ describe("shared early dive policy", () => {
     let time = 0;
     const w = suppliedWorld({ map: ["########", "#<@..>,#", "########"], player: { cls: "Warrior", depth: 5, maxDepth: 5, level: 10, maxLevel: 10, hp: 100, maxHp: 100 } });
     const p = createGoalPlanner({ cfg: defaultCfg(), terrain: w.terrain, reflex, log: () => {}, persona: archetype("coward"), now: () => time });
+    p.ask(w.view);
     if (!reflex) expect(p.trigger(w.view, { label: "explore", step: () => null })).toBeNull();
-    time = 60001;
+    time = 600001;
     expect(p.trigger(w.view, { label: "explore", step: () => null })).toContain("down staircase");
     const q = reflexed(p.ask(w.view));
     expect(q.answers["goal"]).toMatchObject({ choice: "descend" });

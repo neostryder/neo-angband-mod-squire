@@ -25,7 +25,7 @@ import type { Terrain } from "../terrain.js";
 import { recallItem, RECALL_FROM_DEPTH, shownName, PRICE_FLOOR } from "../town/needs.js";
 import { createDeparture, EARNING_LEASH, EARNING_TURNS } from "../town/departure.js";
 import { createExplorationPressure, createLevelPacing, diveSchedule, stairLeash, type ExplorationPressure } from "./pacing.js";
-import { deepDescentReady, unknownScrollReady, assessDescent, HEALING_POTION, type PreparationSource, type Requirement, escapeReserve, missingPreparation as preparationAt, poisonRecovery, descentPolicy, earningCapacity, supplies, supplyMargin, tripLight, shallowDiveChecks, shallowDiveReady } from "./readiness.js";
+import { deepDescentReady, unknownScrollReady, assessDescent, assessShallowTravel, HEALING_POTION, type PreparationSource, type Requirement, escapeReserve, missingPreparation as preparationAt, poisonRecovery, descentPolicy, earningCapacity, supplies, supplyMargin, tripLight, shallowDiveChecks, shallowDiveReady } from "./readiness.js";
 import { stepsBand, turnsBand } from "../brain/bands.js";
 
 const OPTIONAL: ReadonlySet<Goal> = new Set(["explore", "fetch", "pick_up", "tunnel"]);
@@ -178,12 +178,6 @@ export function createJourney(terrain: Terrain, unseenDanger?: (view: AgentView)
   function stairAllowed(view: AgentView, down: boolean): boolean {
     const player = playerSnapshot(view);
     const destination = player.depth + (down ? 1 : -1);
-    /* A tactical exit must not send an untrained character into another lethal fight. */
-    if (down && player.depth > 0 && player.depth < 10) {
-      const checks = shallowDiveChecks(view, lastPersona);
-      const trapped = besideStationaryThreat(view, player.grid) && !knownStairs(view, terrain).some((at) => terrain.isUpStair(view.cell(at.x, at.y)?.feat ?? -1));
-      if (!trapped && (player.maxLevel < checks.levelFloor || player.maxHp < checks.maxHpFloor) && assessment(view).hard.some((gap) => gap.kind === "level" || gap.kind === "hp")) return false;
-    }
     while (flips.length > 0 && now() - flips[0]! >= 60000 * descentPolicy(lastPersona).scale) flips.shift();
     if (crossed?.from === destination && crossed.to === player.depth && flips.length >= descentPolicy(lastPersona).reversals) return false;
     if (arrivalStair === null || arrivalStair.depth !== player.depth || arrivalStair.from !== destination ||
@@ -599,7 +593,7 @@ export function createJourney(terrain: Terrain, unseenDanger?: (view: AgentView)
           accepted: row.accepted, satisfiable: row.satisfiable, source: sources.indexOf(row.why) })), sources };
     }
     log(JSON.stringify({ event, depth: playerSnapshot(view).depth, turn: view.turn(), levelMinutes: Number(((now() - levelAt) / 60000).toFixed(2)),
-      levelTurns: view.turn() - levelTurn, repeats: previous?.repeats ?? 0, ...data }));
+      levelTurns: view.turn() - levelTurn, repeats: previous?.repeats ?? 0, ...data }, (_name, value: unknown) => typeof value === "number" && Number.isFinite(value) ? Math.round(value * 1000) / 1000 : value));
     diagnostics.set(event, { signature, at: now(), turn: view.turn(), repeats: 0 });
   }
 
@@ -638,7 +632,8 @@ export function createJourney(terrain: Terrain, unseenDanger?: (view: AgentView)
       cached = { stamp, sources };
       sourceCache.set(view, cached);
     }
-    const value = assessDescent(view, playerSnapshot(view).depth + 1, persona, { minutes, turns: Math.max(0, view.turn() - levelTurn),
+    const player = playerSnapshot(view);
+    const value = assessDescent({ ...view, player: () => player }, player.depth + 1, persona, { minutes, turns: Math.max(0, view.turn() - levelTurn),
       overdue: schedule(view).stage >= 2, sources: cached.sources });
     assessmentCache.set(view, { stamp: resultStamp, value });
     return value;
@@ -944,11 +939,48 @@ export function createJourney(terrain: Terrain, unseenDanger?: (view: AgentView)
     return danger.upper > 0 || danger.status > 0;
   }
 
+  const shallowCache = new WeakMap<AgentView, { stamp: string; value: { allowed: boolean; take: boolean; route: Loc[] | null; due: boolean } }>();
+
   /** The same permission drives offers, interruptions and each stair command. */
   function dive(view: AgentView, persona: Persona | null = lastPersona, recalling = recallActive) {
     lastPersona = persona;
     observe(view);
     const player = playerSnapshot(view);
+    if (player.depth > 0 && player.depth < 10) {
+      const stamp = JSON.stringify([view.turn(), snapshotEpoch(), persona, recalling, returnReason, returnCommitted, breederLevel, Math.floor(now() / 1000)]);
+      const cached = shallowCache.get(view);
+      if (cached?.stamp === stamp) {
+        const previous = diagnostics.get("descent-decision");
+        if (previous !== undefined) previous.repeats += 1;
+        return cached.value;
+      }
+      const route = checkedRoute(view, knownDownStairs(view, terrain));
+      const context = { terrain, facts: { observedDamage, quantile: riskQuantile(persona), monsters: [...remembered.values()].map((entry) => entry.monster) } };
+      const frame = tacticalFrame(view, context);
+      const fights = monsterSnapshot(view).filter((monster) => monster.visible && !monster.asleep && steps(player.grid, monster.grid) <= AUTOFIGHT_REACH)
+        .flatMap((monster) => (["fight", "shoot", "throw_oil", "aim_wand", "cast_attack"] as const).flatMap((kind) => attackOptions(view, monster, kind, context).map((attack) => forecastFight(frame, monster, attack))))
+        .filter((fight) => fight.viable).sort((a, b) => a.loss.upper - b.loss.upper);
+      const homeRoute = checkedRoute(view, upStairs(view));
+      const trip = returnReason === null ? null : restockTrip(view, returnReason, homeRoute?.length ?? 17);
+      const result = assessShallowTravel({ ...view, player: () => player }, persona, { route: route?.length ?? null,
+        recover: safeDelay(view) && (player.hp < player.maxHp || player.cls !== "Blackguard" && player.sp < player.maxSp),
+        fight: fights[0] === undefined ? null : { loss: fights[0].loss.upper, actions: fights[0].actions },
+        explore: explorationStep(view, true, false) !== null,
+        resupply: trip?.worthwhile === true && (homeRoute !== null || canRead(view) && recallItem(view) !== null && safeDelay(view)) ? trip : null,
+        committed: returnCommitted, stairPermission: stairAllowed(view, true), recalling, minutes: depthMinutes(view) });
+      const descent = result.candidates.find((row) => row.action === "descend")!;
+      const allowed = descent.removed === null;
+      const ready = allowed && result.chosen === "descend" && safeDelay(view) && !standingOnHarm(view, terrain, player.grid);
+      if (!ready) diveSince = null;
+      else if (diveSince === null || diveSince.depth !== player.depth || view.turn() < diveSince.turn) diveSince = { depth: player.depth, time: now(), turn: view.turn() };
+      const due = ready && diveSince !== null && (depthMinutes(view) > descentPolicy(persona).trainMinutes || now() - diveSince.time >= 15000 * descentPolicy(persona).trainMinutes || view.turn() - diveSince.turn >= 100 * descentPolicy(persona).scale);
+      const take = ready && (immediateDive || shallowDiveReady(view, player.depth + 1, persona) || due);
+      diagnostic("descent-decision", view, { decision: result.chosen, allowed, routeChecked: route !== null, candidates: result.candidates.map((row) => [row.action, row.cost, row.removed]),
+        weights: result.weights, blockers: descent.removed === null ? [] : [descent.removed], requirements: assessment(view, persona).requirements });
+      const value = { allowed, take, route, due };
+      shallowCache.set(view, { stamp, value });
+      return value;
+    }
     const gaps = descentGaps(view, player.depth + 1, persona);
     const expiredReserve = reserveExpired(view) && recoveryHealthy(view, true);
     const behind = scheduledRecovery(view);
@@ -997,6 +1029,7 @@ export function createJourney(terrain: Terrain, unseenDanger?: (view: AgentView)
     const player = playerSnapshot(view);
     routeFailure = null;
     const fail = (why: string): null => { routeFailure = why; return null; };
+    if (player.status.poisoned > 0 && (view.apiVersion.startsWith("2.") ? 3 : player.status.poisoned) >= player.hp && !monsterSnapshot(view).some((monster) => monster.visible && !monster.asleep) && !(unseenDanger?.(view) ?? view.turn() <= unseenUntil)) return fail("carried poison exhausts HP without a contact benefit");
     if (goals.some((grid) => key(grid) === key(player.grid))) return [];
     if (player.status.blind > 0 || player.status.confused > 0 || (unseenDanger?.(view) ?? view.turn() <= unseenUntil)) return fail("blindness, confusion or an unexplained hit prevents a checked walk");
     const threats = [...remembered.values()].filter((entry) => view.turn() <= entry.activeUntil).map((entry) => entry.monster);
@@ -1154,8 +1187,8 @@ export function createJourney(terrain: Terrain, unseenDanger?: (view: AgentView)
     if (returningRefresh(view)) return knownDownStairs(view, terrain);
     if (breederLevel && exitTarget !== null) return [exitTarget];
     /* A level marked by breeders takes up or down, whichever is known, since either leaves them behind. Only a character ready for the next depth may descend here. */
-    if (breederLevel && returnReason === null && missingPreparation(view, playerSnapshot(view).depth + 1, lastPersona).length === 0) {
-      const stairs = knownStairs(view, terrain);
+    if (breederLevel) {
+      const stairs = knownStairs(view, terrain).filter((at) => stairAllowed(view, terrain.isDownStair(view.cell(at.x, at.y)?.feat ?? -1)));
       const route = checkedRoute(view, stairs);
       if (route !== null) exitTarget = route.at(-1) ?? playerSnapshot(view).grid;
       return exitTarget === null ? stairs : [exitTarget];
@@ -1212,7 +1245,7 @@ export function createJourney(terrain: Terrain, unseenDanger?: (view: AgentView)
       if (offer.goal === "leave_level" && !home && !breederLevel && !monsterSnapshot(view).some((monster) => monster.visible && !monster.asleep) &&
         (quietRefreshes.get(player.depth) ?? 0) >= descentPolicy(persona).refreshes) return false;
       if (breederLevel && offer.goal === "leave_level") return checkedRoute(view, exitTargets(view)) !== null;
-      if (breederLevel && !(offer.goal === "explore" && search()) && (OPTIONAL.has(offer.goal) || offer.goal === "rest" || offer.goal === "descend")) return false;
+      if (breederLevel && !(offer.goal === "explore" && search()) && (OPTIONAL.has(offer.goal) || offer.goal === "rest")) return false;
       if (breederLevel && offer.goal === "fight" && (target === null || steps(target.grid, player.grid) > 1)) return false;
       if (offer.goal === "wait" && recalling && !safeDelay(view, player.status.poisoned > 0)) return false;
       if (offer.goal === "rest" && recalling && !safeDelay(view)) return false;
@@ -1234,7 +1267,7 @@ export function createJourney(terrain: Terrain, unseenDanger?: (view: AgentView)
       return true;
     });
     /* Soft gaps leave the descent to the model's readiness answer; the goal planner holds it back below the persona's threshold. */
-    const soft = player.depth > 0 ? descentGaps(view, player.depth + 1, lastPersona).soft.map((gap) => gap.reason) : [];
+    const soft = player.depth >= 10 ? descentGaps(view, player.depth + 1, lastPersona).soft.map((gap) => gap.reason) : [];
     if (soft.length > 0) out = out.map((offer) => offer.goal === "descend" ? { ...offer, criteria: `${offer.criteria} The next level still asks for ${soft.join("; ")}.`, gaps: soft } : offer);
     if (player.depth === 0 && !town.ready) out = out.map((offer) => offer.goal === "descend" ? { ...offer, criteria: `Earn gold on dungeon level 1 for the missing ${town.reason}. The trip lasts at most ${String(EARNING_TURNS)} game turns (${turnsBand(EARNING_TURNS)}) and stays within ${String(earningLeash(view))} path steps (${stepsBand(earningLeash(view))}) of the up stairs.` } : offer);
     const reason = home ? chosenReturn ? "The character wants fresh potions and scrolls from town before this pack runs dry." : `The character's ${returnReason ?? "supplies"} margin calls for town now.` : "This level has used its game-turn budget without enough progress.";
@@ -1312,7 +1345,7 @@ export function createJourney(terrain: Terrain, unseenDanger?: (view: AgentView)
         if (startingDepth !== undefined && player.depth !== startingDepth) return refuse("the staircase already changed the dungeon level");
         if (player.depth > 0) {
           const diving = dive(view, lastPersona, recalling);
-          if (!diving.allowed || player.hp < player.maxHp * descentPolicy(lastPersona).hpShare) return refuse("the persona's descent forecast or current HP reserve no longer permits this staircase");
+          if (!diving.allowed || player.depth >= 10 && player.hp < player.maxHp * descentPolicy(lastPersona).hpShare) return refuse("the persona's descent forecast or current HP reserve no longer permits this staircase");
         } else if (returnReason !== null || player.status.poisoned > 0 || !(tripLight(view, lastPersona) || town.earning) || !town.ready && !town.earning && !wide) return refuse("the town departure lacks preparation, light or a safe earning trip");
         if (player.depth === 0 && (town.earning || wide && !town.ready) && !departure.active()) departure.begin(view, town.target, lastPersona);
       }

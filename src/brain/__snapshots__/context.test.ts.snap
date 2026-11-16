@@ -51,6 +51,7 @@ exports[`decision context > compiles a breeder level into layers and the same st
     "turnsSinceProgress": 0,
     "turnsWithoutExperience": 0,
     "untried": [
+      "descend",
       "take_position",
       "leave_level",
     ],
@@ -58,7 +59,7 @@ exports[`decision context > compiles a breeder level into layers and the same st
   "swarm": "3 giant white mouse (a few) in sight. More of one kind can keep coming, so fighting them all may not end; leaving the level does.",
   "tactical": {
     "alternatives": [],
-    "blocker": "Squire must leave this breeder level, but it has no checked exit or safe Recall wait.",
+    "blocker": "none",
     "interpretation": "a=100 energy; scenario uses the persona's damage quantile; unknown capabilities leave the absolute worst case unknown",
     "omitted": 0,
     "pressure": "HP loss mean/scenario: 1a=0/0 2a=6/12; worst1=unknown; status=0; unknown=blows",
@@ -271,14 +272,13 @@ exports[`decision context > compiles a mage with spells and mana into layers and
     "untried": [
       "fight",
       "cast_attack",
-      "descend",
     ],
   },
   "tactical": {
     "alternatives": [
       "fight:m1/- a~unknown loss~12/24 after~36 viable=no",
     ],
-    "blocker": "the next route square is blocked",
+    "blocker": "descent permission is held",
     "interpretation": "a=100 energy; scenario uses the persona's damage quantile; unknown capabilities leave the absolute worst case unknown",
     "omitted": 0,
     "pressure": "HP loss mean/scenario: 1a=0/0 2a=0/0; worst1=unknown; status=0; unknown=blows",
@@ -304,7 +304,7 @@ exports[`decision context > compiles a pack of faster creatures into layers and 
     "incoming",
     "tactical",
     "ground",
-    "level",
+    "geometry",
     "status",
     "swarm",
   ],
@@ -327,10 +327,10 @@ exports[`decision context > compiles a pack of faster creatures into layers and 
   "character": "Level 5 (novice) Human Warrior, on dungeon level 6 (shallow); deepest reached 1 (shallow).",
   "creatures": "3 jackal (a few): an easy kill each, the nearest 3 steps away (close), faster than the character",
   "gaps": "For dungeon level 7 (shallow) the character still lacks: maximum character level 7.",
+  "geometry": "Next to the character: north floor, north-east floor, east floor, south-east floor, south floor, south-west floor, west floor, north-west floor. Line of sight: no square within two steps is hidden from the awake creatures in view. Stairs: no up staircase is known; the nearest down staircase is 5 steps (near) away, 6 turns (a short wait) to reach and take. Choke points: 2 steps (close) north-west (a corridor), 2 turns (soon); 2 steps (close) south-west (a corridor), 2 turns (soon). Hazards: none known within 5 steps.",
   "ground": "Safe ground.",
   "health": "full: 60 of 60 hit points",
   "incoming": "Up to 0 HP damage in one action (none) and 12 in two (under a quarter of current HP). Status danger 0 (none); uncertainty 0 HP (none). These are plausible damage scenarios, not absolute bounds or death probabilities.",
-  "level": "The level is explored. A down staircase is known.",
   "rules": "Killing creatures earns experience, and experience makes the character stronger. Going deeper too early is a common way to die, but waking a sleeping creature just to clear a level is not worth the risk; once a level has nothing safe left to do, the stairs are the way on. Resting with an awake creature in sight gets interrupted. When the character could die before its next useful action, getting away matters more than dealing damage. Healing potions are worth drinking before hit points get too low to survive one more round. Phase Door jumps a short random distance, Teleportation moves far across the same level, Teleport Level leaves the level, and Teleport Other sends one creature far away instead. A creature that cannot see the character cannot cast at it or shoot it, so a corner between them buys time. Missiles, thrown oil, wands and attack spells hurt a creature before it can reach the character. A mage under level 10 dies fast in melee; Magic Missile or a flask of oil thrown from a few steps away kills most early creatures before they arrive. Worm masses, lice and giant white mice split in two every few turns, so a room of them grows faster than a level 5 character can kill it; taking the nearest stairs leaves every one of them behind. While the character is afraid, the game refuses every melee blow without using a turn, but arrows, spells and wands still hit.",
   "status": "No status effects.",
   "stuck": {
@@ -341,13 +341,15 @@ exports[`decision context > compiles a pack of faster creatures into layers and 
     "turnsSinceProgress": 0,
     "turnsWithoutExperience": 0,
     "untried": [
+      "descend",
       "take_position",
+      "leave_level",
     ],
   },
   "swarm": "3 jackal (a few) in sight. More of one kind can keep coming, so fighting them all may not end; leaving the level does.",
   "tactical": {
     "alternatives": [],
-    "blocker": "maximum character level 7",
+    "blocker": "none",
     "interpretation": "a=100 energy; scenario uses the persona's damage quantile; unknown capabilities leave the absolute worst case unknown",
     "omitted": 0,
     "pressure": "HP loss mean/scenario: 1a=0/0 2a=6/12; worst1=unknown; status=0; unknown=blows",
@@ -490,14 +492,13 @@ exports[`decision context > compiles a sleeping monster into layers and the same
     "turnsWithoutExperience": 0,
     "untried": [
       "fight",
-      "descend",
     ],
   },
   "tactical": {
     "alternatives": [
       "fight:m1/- a~unknown loss~70/120 after~0 viable=no",
     ],
-    "blocker": "the route would wake a nearby creature",
+    "blocker": "descent permission is held",
     "interpretation": "a=100 energy; scenario uses the persona's damage quantile; unknown capabilities leave the absolute worst case unknown",
     "omitted": 0,
     "pressure": "HP loss mean/scenario: 1a=0/0 2a=0/0; worst1=unknown; status=0; unknown=blows,wake-or-release",
@@ -567,7 +568,7 @@ exports[`decision context > compiles a stationary floating eye into layers and t
     "alternatives": [
       "phase:m-/i2 a~1 loss~0/6 after~54 viable=yes",
     ],
-    "blocker": "no unblocked known route reaches the staircase",
+    "blocker": "descent permission is held",
     "interpretation": "a=100 energy; scenario uses the persona's damage quantile; unknown capabilities leave the absolute worst case unknown",
     "omitted": 0,
     "pressure": "HP loss mean/scenario: 1a=2/4 2a=4/8; worst1=unknown; status=0; unknown=blows",
@@ -712,7 +713,7 @@ exports[`decision context > compiles an unseen attacker into layers and the same
     "alternatives": [
       "phase:m-/i2 a~1 loss~4/6 after~50 viable=yes",
     ],
-    "blocker": "blindness, confusion or an unexplained hit prevents a checked walk",
+    "blocker": "descent permission is held",
     "interpretation": "a=100 energy; scenario uses the persona's damage quantile; unknown capabilities leave the absolute worst case unknown",
     "omitted": 0,
     "pressure": "HP loss mean/scenario: 1a=4/4 2a=8/8; worst1=unknown; status=0; unknown=capability",
@@ -777,7 +778,7 @@ exports[`decision context > compiles poisoned at low HP with no potions into lay
   },
   "tactical": {
     "alternatives": [],
-    "blocker": "clear status before a planned descent; working light; 2 food units and no hunger; 1 healing potion; 1 usable escape",
+    "blocker": "working light; clear status before a planned descent; 2 food units and no hunger; 1 healing potion; 1 usable escape",
     "interpretation": "a=100 energy; scenario uses the persona's damage quantile; unknown capabilities leave the absolute worst case unknown",
     "omitted": 0,
     "pressure": "HP loss mean/scenario: 1a=1/1 2a=5/8; worst1=unknown; status=0; unknown=blows",

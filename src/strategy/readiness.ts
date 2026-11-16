@@ -209,6 +209,55 @@ export interface DescentContext {
   readonly sources: Partial<Record<Requirement["kind"], PreparationSource>>;
 }
 
+export interface ShallowTravelContext {
+  readonly route: number | null;
+  readonly recover: boolean;
+  readonly fight: { readonly loss: number; readonly actions: number } | null;
+  readonly explore: boolean;
+  readonly resupply: { readonly value: number; readonly cost: number } | null;
+  readonly committed: boolean;
+  readonly stairPermission: boolean;
+  readonly recalling: boolean;
+  readonly minutes: number;
+}
+
+/** Preparation debt competes with executable activities under one persona's costs. */
+export function assessShallowTravel(view: AgentView, persona: Persona | null, context: ShallowTravelContext) {
+  const player = view.player();
+  const policy = descentPolicy(persona);
+  const stock = supplies(view);
+  const slider = (name: "selfpreservation" | "paranoia" | "patience" | "boldness" | "towntrips" | "levelfeel") => (persona?.sliders[name] ?? 50) / 100;
+  const weights = { progress: 1 + 4 * policy.appetite, uncertainty: (0.5 + slider("selfpreservation") + slider("paranoia")) * policy.scale,
+    engagement: 0.5 + slider("boldness"), training: 0.25 + slider("patience"), travel: 1.5 - slider("towntrips"), exploration: 0.5 + slider("patience") + slider("levelfeel") / 2 };
+  const martial = ["Warrior", "Blackguard", "Paladin", "Ranger"].includes(player.cls);
+  const hp = (10 + (player.depth - 1) * (martial ? 6 : 5) + 24 * Math.max(0, 0.5 - policy.appetite)) * policy.scale;
+  const level = Math.max(1, (player.depth + 1 - policy.appetite) * (["Mage", "Necromancer"].includes(player.cls) ? 1 : 0.8) * policy.scale);
+  const pack = readPack(view);
+  const offense = !["Mage", "Necromancer"].includes(player.cls) || pack.attackSpell.length > 0 || pack.attackWand.length > 0 || pack.oil.length > 0 || pack.launcher && pack.ammo.length > 0;
+  const debt = { level: Math.max(0, level - player.maxLevel) / Math.max(1, level), hp: Math.max(0, hp - player.maxHp) / Math.max(1, hp),
+    offense: offense ? 0 : 1, healing: Math.max(0, policy.reserve - stock.cures) / policy.reserve,
+    escapes: Math.max(0, escapeReserve(view, player.depth + 1, persona) - stock.phase - stock.escapes) / policy.reserve,
+    poison: 0.5 * ((player.depth + 1) / 10) ** 2 * Math.max(0, policy.reserve - stock.poison) / policy.reserve,
+    food: Math.max(0, policy.food - stock.food) / Math.max(1, policy.food), light: tripLight(view, persona) ? 0 : 1 };
+  const hard = player.dead ? "dead" : !stock.workingLight && !stock.lastingLight ? "no-light" : hungry(view) && stock.food === 0 ? "starving" :
+    player.status.paralyzed > 0 ? "cannot-act:paralyzed" : null;
+  const pressure = context.minutes / (1 + 4 * weights.training);
+  const health = Math.max(0, 1 - player.hp / Math.max(1, player.maxHp)) * weights.uncertainty;
+  const preparation = Object.values(debt).reduce((sum, value) => sum + value, 0) * weights.uncertainty / (0.5 + policy.appetite);
+  const candidate = (action: string, cost: number, removed: string | null) => ({ action, cost, removed });
+  const candidates = [
+    candidate("recover", -(health ** 2 * 18 + weights.training) * (1 + pressure), context.recover ? null : "no-safe-recovery"),
+    candidate("fight", (context.fight?.loss ?? 0) / Math.max(1, player.hp) * weights.uncertainty / weights.engagement - weights.training * 2, context.fight === null ? "no-useful-encounter" : null),
+    candidate("explore", -weights.exploration / (1 + pressure), context.explore ? null : "no-executable-frontier"),
+    candidate("descend", preparation + (health + (context.route ?? 0) * 0.02 * weights.travel - weights.progress) * (1 + pressure),
+      hard ?? (context.recalling ? "recall-pending" : !context.stairPermission ? "stair-reversal" : context.route === null ? "no-checked-down-route" : context.committed ? "committed-purchase-route" : null)),
+    candidate("resupply", context.resupply === null ? 0 : (context.resupply.cost - context.resupply.value) / 1000 * weights.travel - (context.committed ? weights.progress : 0),
+      context.resupply === null ? "no-valuable-purchase-route" : null),
+  ];
+  const chosen = candidates.filter((row) => row.removed === null).sort((a, b) => a.cost - b.cost)[0]?.action ?? "explore";
+  return { chosen, candidates, weights, debt, hard };
+}
+
 /** Waiting for unavailable preparation spends the persona's patience, even while XP or loot grows. */
 export function assessDescent(view: AgentView, depth: number, persona: Persona | null, context: DescentContext) {
   const policy = descentPolicy(persona);
@@ -223,7 +272,7 @@ export function assessDescent(view: AgentView, depth: number, persona: Persona |
   const train = checks.ranged || policy.appetite > 0.85 || readiness && context.minutes >= policy.trainMinutes;
   const levers = "ambition,boldness,impulsiveness,patience,selfpreservation,paranoia,escapes,levelfeel,optimism,towntrips,quirks";
   const rows = [
-    { name: "level", kind: "level", value: player.maxLevel, threshold: checks.levelFloor + (train ? 0 : Math.ceil(policy.scale)) },
+    { name: "level", kind: "level", value: player.maxLevel, threshold: checks.levelFloor + (train ? 0 : policy.scale) },
     { name: "maxHp", kind: "hp", value: player.maxHp, threshold: Math.ceil(checks.maxHpFloor * (train ? 1 : 1.25)) },
     { name: "light", kind: "light", value: stock.lastingLight || stock.workingLight && stock.fuel >= policy.reserve ? lightBudget(persona) : stock.lightTurns, threshold: lightBudget(persona) },
     { name: "food", kind: "food", value: hungry(view) ? 0 : stock.food, threshold: policy.food },
@@ -246,7 +295,7 @@ export function assessDescent(view: AgentView, depth: number, persona: Persona |
   }) : normal;
   const light = requirements.find((row) => row.name === "light")!;
   if (depth <= 10 && !light.accepted && !remaining.some((gap) => gap.kind === "light")) remaining.push({ kind: "light", reason: "light for the trip" });
-  const hard = remaining.filter((gap) => HARD_GAPS.has(gap.kind) || gap.severe === true);
+  const hard = remaining.filter((gap) => depth <= 10 ? gap.kind === "light" && !stock.workingLight && !stock.lastingLight || gap.kind === "food" && hungry(view) && stock.food === 0 : HARD_GAPS.has(gap.kind) || gap.severe === true);
   const statusClear = [player.status.poisoned, player.status.cut, player.status.blind, player.status.confused, player.status.afraid, player.status.stun].every((value) => value === 0);
   const immediate = [
     { name: "currentHp", value: player.hp, threshold: player.maxHp * policy.hpShare, levers, satisfiable: true, why: "safe recovery can restore current HP; route safety is checked separately", met: player.hp >= player.maxHp * policy.hpShare, accepted: player.hp >= player.maxHp * policy.hpShare },
@@ -332,7 +381,7 @@ export function missingPreparation(view: AgentView, depth: number, persona: Pers
   const train = depth > 10 || equipped || relaxationReady(view, depth, persona) && depthMinutes >= policy.trainMinutes;
   const reserve = descentReserve(view, depth, persona);
   const hpFloor = Math.ceil(classHp * (train ? 1 : 1.25));
-  const levelFloor = classLevel + (train ? 0 : Math.ceil(policy.scale));
+  const levelFloor = classLevel + (train ? 0 : depth <= 10 ? policy.scale : Math.ceil(policy.scale));
   need("level", level >= levelFloor || level >= 50, `maximum character level ${String(levelFloor)}`, true);
   need("hp", player.maxHp >= hpFloor, `${String(hpFloor)} maximum hit points`, true);
   need("protection", [player.status.poisoned, player.status.cut, player.status.blind, player.status.confused, player.status.afraid, player.status.stun].every((value) => value === 0), "clear status before a planned descent", true);

@@ -2,17 +2,48 @@ import type { AgentView } from "@rpgm-tools/neo-angband-core";
 import { describe, expect, it } from "vitest";
 import { suppliedWorld, world } from "../harness.js";
 import { candidateAims } from "./aims.js";
-import { deepDescentDepth, deepDescentReady, unknownScrollReady, assessDescent, basketWants, descentPolicy, descentGaps, descentWait, gapFacts, identifyPreparation, missingEssentials, missingPreparation, readinessThreshold, supplies, supplyMargin, shallowDiveReady, tripLight } from "./readiness.js";
+import { deepDescentDepth, deepDescentReady, unknownScrollReady, assessDescent, assessShallowTravel, basketWants, descentPolicy, descentGaps, descentWait, gapFacts, identifyPreparation, missingEssentials, missingPreparation, readinessThreshold, supplies, supplyMargin, shallowDiveReady, tripLight } from "./readiness.js";
 import { archetype, defaultPersona } from "../persona/persona.js";
 
 const ROOM = ["#####", "#<@>#", "#####"];
 
+describe("one shallow travel assessment", () => {
+  const context = { route: 1, recover: false, fight: null, explore: true, resupply: null, committed: false, stairPermission: true, recalling: false, minutes: 5 };
+
+  it("compares novice preparation debt without removing descent", () => {
+    const w = world({ map: ROOM, player: { cls: "Mage", depth: 4, level: 1, maxLevel: 1, hp: 12, maxHp: 12 }, worn: ["a Wooden Torch (5000 turns)"], pack: ["2 Rations of Food"] });
+    const result = assessShallowTravel(w.view, defaultPersona(), { ...context, minutes: 20 });
+    expect(result.debt.offense).toBe(1);
+    expect(result.debt.healing).toBeGreaterThan(0);
+    expect(result.candidates.find((row) => row.action === "descend")?.removed).toBeNull();
+    expect(result.chosen).toBe("descend");
+  });
+
+  it("scales costs continuously across the former integer training boundary", () => {
+    const w = suppliedWorld({ map: ROOM, player: { depth: 4, level: 1, maxLevel: 1, hp: 12, maxHp: 12 } });
+    const persona = defaultPersona();
+    const cost = () => assessShallowTravel(w.view, persona, context).candidates.find((row) => row.action === "descend")!.cost;
+    const first = cost();
+    persona.sliders.boldness -= 0.01;
+    expect(Math.abs(cost() - first)).toBeLessThan(0.01);
+    expect(cost()).not.toBe(first);
+  });
+
+  it.each(["route", "light", "starving", "reversal", "recall"])("names the exact %s removal", (reason) => {
+    const w = suppliedWorld({ map: ROOM });
+    if (reason === "light") { Object.assign(w.view, { equipment: () => [] }); w.setPlayer({ light: 0 }); }
+    if (reason === "starving") { w.setPack([]); w.setPlayer({ status: { food: 100 } }); }
+    const result = assessShallowTravel(w.view, defaultPersona(), { ...context, route: reason === "route" ? null : 1, stairPermission: reason !== "reversal", recalling: reason === "recall" });
+    expect(result.candidates.find((row) => row.action === "descend")?.removed).toBe({ route: "no-checked-down-route", light: "no-light", starving: "starving", reversal: "stair-reversal", recall: "recall-pending" }[reason]);
+  });
+});
+
 describe("depth and poison survival contracts", () => {
-  it.each([["Warrior", 1, 1, 17], ["Mage", 6, 5, 49]] as const)("rejects the %s dive from DL%i at level %i despite supplies and an overdue schedule", (cls, depth, level, hp) => {
+  it.each([["Warrior", 1, 1, 17], ["Mage", 6, 5, 49]] as const)("retains the %s training debt from DL%i at level %i after an overdue schedule", (cls, depth, level, hp) => {
     const persona = defaultPersona();
     const w = suppliedWorld({ map: ROOM, player: { cls, depth, level, maxLevel: level, hp, maxHp: hp }, pack: ["3 Flasks of Oil"] });
     const result = assessDescent(w.view, depth + 1, persona, { minutes: 60, turns: 36000, overdue: true, sources: {} });
-    expect(result.hard.map((gap) => gap.kind)).toContain("level");
+    expect(result.soft.map((gap) => gap.kind)).toContain("level");
     expect(result.override).toBe(false);
     expect(shallowDiveReady(w.view, depth + 1, persona)).toBe(false);
   });
@@ -20,7 +51,7 @@ describe("depth and poison survival contracts", () => {
   it("assesses the requested destination rather than the next level beside the player", () => {
     const w = suppliedWorld({ map: ROOM, player: { cls: "Mage", depth: 1, level: 5, maxLevel: 5, hp: 100, maxHp: 100 }, pack: ["3 Flasks of Oil"] });
     const result = assessDescent(w.view, 7, defaultPersona(), { minutes: 60, turns: 0, overdue: true, sources: {} });
-    expect(result.hard.map((gap) => gap.kind)).toContain("level");
+    expect(result.soft.map((gap) => gap.kind)).toContain("level");
   });
 
   it("requires a real poison cure at the persona's preparation depth", () => {
@@ -573,12 +604,12 @@ describe("scroll experimentation contracts", () => {
 
 
 describe("readiness-backed training relaxation", () => {
-  it.each([[3, 5], [3, 0], [16, 5]])("retains training floors after waiting at %i HP with fear %i", (hp, afraid) => {
+  it.each([[3, 5], [3, 0], [16, 5]])("retains training debt after waiting at %i HP with fear %i", (hp, afraid) => {
     const persona = defaultPersona();
     const w = suppliedWorld({ map: ROOM, player: { cls: "Warrior", depth: 2, level: 3, maxLevel: 3, hp, maxHp: 16, status: { afraid } } });
     expect(missingPreparation(w.view, 3, persona, 60)).toEqual(missingPreparation(w.view, 3, persona, 0));
     const result = assessDescent(w.view, 3, persona, { minutes: 60, turns: 36000, overdue: true, sources: {} });
-    expect(result.hard.some((gap) => gap.kind === "hp")).toBe(true);
+    expect(result.soft.some((gap) => gap.kind === "hp")).toBe(true);
     expect(result.override).toBe(false);
     expect(result.relaxed).toBe(false);
   });

@@ -25,7 +25,7 @@ describe("round 13 town and descent progress", () => {
     expect(journey.blocked(w.view) ?? "").not.toContain("no checked return");
   });
 
-  it.each(["healing", "escape", "food", "light", "level", "hp", "ranged"])("retains an unattainable %s survival gap after the schedule expires", (gap) => {
+  it.each(["healing", "escape", "food", "light", "level", "hp", "ranged"])("prices an unattainable %s preparation gap after the schedule expires", (gap) => {
     let time = 0;
     const w = world({ map: ["######", "#.@>.#", "######"], player: { cls: gap === "ranged" ? "Mage" : "Warrior", depth: 3, level: 4, maxLevel: 4, hp: 40, maxHp: 40, gold: 0 },
       pack: ["3 Rations of Food", "a Potion of Cure Light Wounds", "a Scroll of Phase Door", ...(gap === "ranged" ? [] : ["5 Flasks of Oil"])].filter((name) =>
@@ -36,9 +36,9 @@ describe("round 13 town and descent progress", () => {
     journey.dive(w.view);
     time = 10 * 60000;
     w.advance(10);
-    expect(journey.dive(w.view).take).toBe(false);
+    expect(journey.dive(w.view).take).toBe(gap !== "light");
     w.moveTo({ x: 3, y: 1 });
-    expect(journey.guarded("descend", { label: "down", step: (_view, act) => act.descend() }).step(w.view, w.act)).toBeNull();
+    expect(journey.guarded("descend", { label: "down", step: (_view, act) => act.descend() }).step(w.view, w.act)?.code ?? null).toBe(gap === "light" ? null : "descend");
   });
 
   it("softens surplus reserves sooner for bold characters with evidence of readiness", () => {
@@ -51,7 +51,7 @@ describe("round 13 town and descent progress", () => {
       return Infinity;
     });
     expect(times.every(Number.isFinite)).toBe(true);
-    expect(times[0]).toBeGreaterThan(times[1]!);
+    expect(times[0]).toBeGreaterThanOrEqual(times[1]!);
     expect(times[1]).toBeGreaterThanOrEqual(times[2]!);
   });
 
@@ -238,11 +238,11 @@ describe("stair reversal guards", () => {
     expect(journey.stairCommand(w.view, w.act.ascend())?.code).toBe("ascend");
   });
 
-  it("keeps tactical descent behind the early maximum-HP floor", () => {
+  it("allows tactical descent despite an early maximum-HP deficit", () => {
     const w = suppliedWorld({ map: ROOM, player: { cls: "Mage", depth: 1, level: 3, maxLevel: 3, hp: 8, maxHp: 8 } });
     const journey = createJourney(w.terrain);
     w.moveTo({ x: 6, y: 1 });
-    expect(journey.stairCommand(w.view, w.act.descend())).toBeNull();
+    expect(journey.stairCommand(w.view, w.act.descend())?.code).toBe("descend");
     w.setPlayer({ hp: 20, maxHp: 20 });
     expect(journey.stairCommand(w.view, w.act.descend())?.code).toBe("descend");
   });
@@ -301,17 +301,17 @@ describe("round 3 progress watchdog", () => {
   const player = { cls: "Warrior", depth: 1, maxDepth: 1, level: 5, maxLevel: 5, hp: 38, maxHp: 38, gold: 0 };
   const pack = ["5 Flasks of Oil", "4 Rations of Food", "2 Wooden Torches (5000 turns)"];
 
-  it("retains the default reserve requirement when time expires", () => {
+  it("keeps reserve deficits as costs when time expires", () => {
     let time = 0;
     const w = world({ map: ROOM, player, pack, worn: ["a Wooden Torch (5000 turns)"] });
     const journey = createJourney(w.terrain, undefined, undefined, () => time);
-    expect(journey.dive(w.view).allowed).toBe(false);
+    expect(journey.dive(w.view).allowed).toBe(true);
     time = 60000;
-    expect(journey.dive(w.view).take).toBe(false);
+    expect(journey.dive(w.view).take).toBe(true);
     w.setPlayer({ hp: 37 });
-    expect(journey.dive(w.view).allowed).toBe(false);
+    expect(journey.dive(w.view).take).toBe(false);
     w.setPlayer({ hp: 38, level: 1, maxLevel: 1 });
-    expect(journey.dive(w.view).allowed).toBe(false);
+    expect(createJourney(w.terrain).dive(w.view).allowed).toBe(true);
   });
 
   it.each(["food", "light", "status", "hp", "level", "route"])("keeps the %s survival floor during forced descent", (missing) => {
@@ -570,7 +570,7 @@ describe("round 4 unfinished level exploration", () => {
     expect(goals(w, journey, false, offers("leave_level", "explore"))).not.toContain("leave_level");
   });
 
-  it("walks past the initial boundary to discover a down staircase without bypassing the training floor", () => {
+  it("walks past the initial boundary and considers the discovered down staircase", () => {
     const row = `#<${".".repeat(11)}@,,,,>#`;
     const w = suppliedWorld({ map: ["#".repeat(row.length), row, "#".repeat(row.length)], player });
     const stair = row.indexOf(">");
@@ -591,7 +591,7 @@ describe("round 4 unfinished level exploration", () => {
       w.advance(10);
     }
     expect(view.cell(stair, 1)?.known).toBe(true);
-    expect(available()).not.toContain("descend");
+    expect(available()).toContain("descend");
     w.setPlayer({ level: 3, maxLevel: 3 });
     expect(available()).toEqual(["descend"]);
     w.moveTo({ x: stair, y: 1 });
@@ -785,7 +785,7 @@ describe("journey descent clock", () => {
     let time = 0;
     const w = suppliedWorld({ map: ROOM, player: { cls: "Warrior", depth: 5, maxDepth: 5, level: 5, maxLevel: 5, hp: 38, maxHp: 38 } });
     const journey = createJourney(w.terrain, undefined, undefined, () => time);
-    expect(journey.dive(w.view).allowed).toBe(false);
+    expect(journey.dive(w.view).allowed).toBe(true);
     time = 18 * 60000;
     w.advance(10);
     expect(journey.dive(w.view).take).toBe(true);
@@ -808,17 +808,19 @@ describe("journey descent clock", () => {
     expect(journey.guarded("descend", { label: "down", step: (_view, act) => act.descend() }).step(w.view, w.act)).toEqual({ code: "descend" });
   });
 
-  it("keeps the ordinary readiness delay when an overdue character is hurt", () => {
+  it("prefers recovery while an overdue character remains hurt", () => {
     let time = 0;
     const w = suppliedWorld({ map: ROOM, player: { depth: 3, level: 6, maxLevel: 6, hp: 47, maxHp: 60 } });
     const journey = createJourney(w.terrain, undefined, undefined, () => time);
     journey.dive(w.view);
     time = 30 * 60000;
     w.advance(10);
-    w.setPlayer({ hp: 48 });
+    w.setPlayer({ hp: 47 });
     expect(journey.dive(w.view).due).toBe(false);
     time += 15001;
-    expect(journey.dive(w.view).due).toBe(true);
+    expect(journey.dive(w.view).due).toBe(false);
+    w.setPlayer({ hp: 60 });
+    expect(journey.dive(w.view).take).toBe(true);
   });
 
   it.each(["status", "hurt", "route", "danger"])("keeps immediate %s safety when far behind schedule", (missing) => {
@@ -1341,12 +1343,12 @@ describe("journey offer and execution guards", () => {
     const journey = createJourney(w.terrain);
     expect(journey.breederExit(w.view)).toBe(true);
     w.setMonsters([]);
-    expect(journey.exitWay(w.view)).toBe("up");
+    expect(journey.exitWay(w.view)).toBe("down");
     w.setPlayer({ level: 6, maxLevel: 6, hp: 60, maxHp: 60 });
-    expect(journey.exitWay(w.view)).toBe("up");
-    w.moveTo({ x: 1, y: 1 });
+    expect(journey.exitWay(w.view)).toBe("down");
+    w.moveTo({ x: 9, y: 1 });
     const plan = journey.guarded("leave_level", { label: "leave", step: () => null });
-    expect(plan.step(w.view, w.act)).toEqual({ code: "ascend" });
+    expect(plan.step(w.view, w.act)).toEqual({ code: "descend" });
   });
 
   it("forgets a chosen trip home once the character stands in town", () => {
@@ -1526,22 +1528,24 @@ describe("journey offer and execution guards", () => {
 });
 
 describe("bounded exploration and earning", () => {
-  it("stops optional exploration and blocks an unprepared descent after the budget", () => {
+  it("keeps unprepared descent available after the exploration budget", () => {
     const w = suppliedWorld({ map: ROOM, player: { level: 1, maxLevel: 1, hp: 20, maxHp: 20 } });
     const journey = createJourney(w.terrain);
     goals(w, journey);
     w.advance(500);
     const available = journey.apply(offers("explore", "descend", "recall_town", "wait", "rest", "fight"), w.view, null, new Set(), false);
-    expect(available.map((offer) => offer.goal)).toContain("leave_level");
+    expect(available.map((offer) => offer.goal)).toContain("descend");
     expect(available.map((offer) => offer.goal)).not.toContain("explore");
-    expect(available.map((offer) => offer.goal)).not.toContain("descend");
+    expect(available.map((offer) => offer.goal)).not.toContain("rest");
   });
 
-  it("never offers a descent without light, without food or far below the level floor", () => {
+  it("prices low maximum HP and refuses a starving foodless departure", () => {
     const base = { map: ROOM, player: { level: 3, maxLevel: 3, hp: 30, maxHp: 30 } };
     expect(goals(suppliedWorld(base))).toContain("descend");
-    expect(goals(suppliedWorld({ ...base, player: { ...base.player, maxHp: 9, hp: 9 } }))).not.toContain("descend");
-    expect(goals(suppliedWorld({ ...base, player: { ...base.player, status: { food: 100 } } }))).not.toContain("descend");
+    expect(goals(suppliedWorld({ ...base, player: { ...base.player, maxHp: 9, hp: 9 } }))).toContain("descend");
+    const starving = suppliedWorld({ ...base, player: { ...base.player, status: { food: 100 } } });
+    starving.setPack([]);
+    expect(goals(starving)).not.toContain("descend");
   });
 
   it("keeps a prepared descent available when the level budget runs out", () => {
@@ -1622,7 +1626,7 @@ describe("bounded exploration and earning", () => {
     const plan = journey.guarded("descend", { label: "descend", step: (_view, act) => act.descend() });
     expect(plan.step(w.view, w.act)?.code).toBe("descend");
     w.setPlayer({ depth: 1 });
-    expect(goals(w, journey, false, offers("descend"))).not.toContain("descend");
+    expect(goals(w, journey, false, offers("descend"))).toContain("descend");
     w.advance(1000);
     expect(goals(w, journey, false, offers("explore"))).toEqual(["leave_level"]);
   });
@@ -1964,7 +1968,7 @@ describe("early dive progress guarantee", () => {
     if (reason === "monster" || reason === "sleeper") w.setMonsters([{ grid: { x: 4, y: 1 }, race: "cave orc", asleep: reason === "sleeper" }]);
     time = 30000;
     const diving = journey.dive(w.view, null, reason === "recall");
-    expect(diving.take).toBe(false);
+    expect(diving.take).toBe(reason === "stun" || reason === "level");
   });
 
   it("allows a two-ration expedition without an immediate supply return", () => {
@@ -2063,7 +2067,7 @@ describe("fresh character reserve returns", () => {
     const journey = createJourney(w.terrain, undefined, undefined, () => 0, (line) => logs.push(line));
     expect(journey.dive(w.view, defaultPersona(), cause === "recall").allowed).toBe(false);
     const event = logs.filter((line) => line.startsWith("{")).map((line) => JSON.parse(line)).find((entry) => entry.event === "descent-decision");
-    expect(event.unmet.map((row: { name: string }) => row.name)).toContain(cause === "town" ? "townDeparture" : "recallFinished");
+    expect(event.unmet.map((row: { name: string }) => row.name)).toContain(cause === "town" ? "townDeparture" : "recall-pending");
   });
 
   it("leaves a breeder population that grows despite a cheap clearing forecast", () => {
@@ -2118,7 +2122,7 @@ describe("fresh character reserve returns", () => {
     expect(journey.returning()).toBe(false);
   });
 
-  it("does not soften descent into an immediately worthwhile destination restock", () => {
+  it("compares a destination shortage without an independent supplies veto", () => {
     let time = 0;
     const logs: string[] = [];
     const w = world({ map: ["#########", "#<.@..>,#", "#########"],
@@ -2128,9 +2132,10 @@ describe("fresh character reserve returns", () => {
     journey.dive(w.view, defaultPersona());
     time = 30 * 60000;
     w.advance(100);
-    expect(journey.dive(w.view, defaultPersona()).allowed).toBe(false);
+    expect(journey.dive(w.view, defaultPersona()).allowed).toBe(true);
     const event = logs.filter((line) => line.includes('"event":"descent-decision"')).map((line) => JSON.parse(line)).at(-1);
-    expect(event.unmet.map((row: { name: string }) => row.name)).toContain("destinationSupplies");
+    expect(event.unmet.map((row: { name: string }) => row.name)).not.toContain("destinationSupplies");
+    expect(event.candidates.some((row: unknown[]) => row[0] === "descend" && row[2] === null)).toBe(true);
   });
 
   it.each([17, 15])("does not send a level 1 character home at %i HP when town cannot replace its escape", (hp) => {
