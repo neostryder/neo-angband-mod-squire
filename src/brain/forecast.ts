@@ -21,6 +21,7 @@ export interface ActionBinding {
 
 export interface TacticalAlternative {
   readonly healing?: number;
+  readonly winsFight?: boolean;
   readonly meanLoss: number;
   readonly scenarioLoss: number;
   readonly after: number;
@@ -250,6 +251,7 @@ export function forecastFight(frame: TacticalFrame, target: MonsterView, attack:
   const untreated = view.player().status.poisoned > 0 && poisonCures(view) === 0;
   const poisonTail = untreated ? Math.max(0, view.player().status.poisoned - horizon) : 0;
   const player = view.player();
+  /* Cure turns also expose the character, so only net healing can fund a fight. */
   const cureView = { ...view, player: () => ({ ...player, hp: 0 }) };
   const healing = !target.raceFlags.includes("UNIQUE") && !target.raceFlags.includes("MULTIPLY") && loss.status === 0 && one.status === 0 && two.upper + reserve < player.hp && !untreated
     ? readPack(view).heal.reduce((sum, potion) => {

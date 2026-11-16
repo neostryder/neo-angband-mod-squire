@@ -21,7 +21,7 @@ import { createDecisionMemory, stuckThresholds } from "./decision-memory.js";
 
 const CORRIDOR = ["########", "#.@....#", "#.#### #", "########"];
 
-it.each([36, 16])("spends cures before escapes in a winnable physical fight at %i HP", (hp) => {
+it.each([36, 16, 8])("spends cures before escapes in a winnable physical fight at %i HP", (hp) => {
   const w = world({ map: ["#########", "#.......#", "#..@....#", "#.......#", "#########"],
     player: { cls: "Warrior", depth: 1, level: 2, maxLevel: 2, hp, maxHp: 36, blows: 100 },
     pack: ["5 Potions of Cure Light Wounds", "2 Scrolls of Phase Door", "5 Rations of Food"],

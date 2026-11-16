@@ -1729,7 +1729,7 @@ export function offersFor(s: Situation, cfg: SquireCfg, terrain: Terrain, person
       const fail = "sidx" in source ? source.fail / 100 : 0;
       const healed = forecastHeal(frame, healingAmount(view, source), fail, "sidx" in source ? source.mana : 0, healingStatus(view, source), "handle" in source ? source.handle : undefined);
       const following = healed.recovery ? { meanLoss: 0, scenarioLoss: 0, after: healed.after, actions: 0, viable: true, unknown: [] } : healed.kill?.viable === true ? fightAlternative(healed.kill) : escapeAlternative(healed.escape);
-      evaluated = { ...following, meanLoss: healed.loss.mean + following.meanLoss, scenarioLoss: healed.loss.upper + following.scenarioLoss,
+      evaluated = { ...following, winsFight: healed.kill?.viable === true, meanLoss: healed.loss.mean + following.meanLoss, scenarioLoss: healed.loss.upper + following.scenarioLoss,
         after: healed.after - following.scenarioLoss, actions: 1 + following.actions, viable: healed.viable };
       action = { frame: frame.key, goal: offer.goal, target: null, source: "sidx" in source ? { sidx: source.sidx } : { handle: source.handle }, aim: null };
     } else if (offer.goal === "leave_level" && exit !== null && exit.route !== undefined) {
@@ -3399,7 +3399,10 @@ function createCharacterPlanner(options: GoalPlannerOptions): Planner<GoalDigest
     const lossBudget = s.view.player().hp * policy.risk;
     const affordableFight = attacks.some((offer) => offer.forecast?.viable === true && offer.forecast.scenarioLoss - (offer.forecast.healing ?? 0) * cureShare <= lossBudget);
     const cure = offers.find((offer) => offer.goal === "heal" && offer.forecast?.viable === true);
-    if (affordableFight && attacks.every((offer) => (offer.forecast?.scenarioLoss ?? Infinity) > lossBudget) && cure !== undefined && s.hpShare < escapeShare(persona, s.view.player().level)) return { goal: "heal", why: "spend a cure to finish the affordable fight" };
+    const potion = cure === undefined ? undefined : healingPotion(s.view, damageFor(s).damage);
+    const curableFight = cure?.forecast?.winsFight === true && potion !== undefined &&
+      cure.forecast.scenarioLoss - (cure.forecast.healing ?? 0) * cureShare <= lossBudget + healingAmount(s.view, potion);
+    if ((affordableFight || curableFight) && attacks.every((offer) => (offer.forecast?.scenarioLoss ?? Infinity) > lossBudget) && cure !== undefined && s.hpShare < escapeShare(persona, s.view.player().level)) return { goal: "heal", why: "spend a cure to finish the affordable fight" };
     const freeRetreat = offers.find((offer) => offer.goal === "retreat" && (offer.survival ?? 0) > 0 &&
       offer.forecast !== undefined && offer.forecast.scenarioLoss <= lossBudget && offer.forecast.scenarioLoss < damageFor(s).damage);
     if (s.unseenDamage === 0 && freeRetreat !== undefined && !affordableFight) return { goal: "retreat", why: s.hpShare < escapeShare(persona, s.view.player().level) ? "below the persona's recovery line" : "leave a fight outside the persona's loss budget" };

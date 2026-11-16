@@ -341,15 +341,12 @@ exports[`decision context > compiles a pack of faster creatures into layers and 
     "turnsSinceProgress": 0,
     "turnsWithoutExperience": 0,
     "untried": [
-      "fight",
       "take_position",
     ],
   },
   "swarm": "3 jackal (a few) in sight. More of one kind can keep coming, so fighting them all may not end; leaving the level does.",
   "tactical": {
-    "alternatives": [
-      "fight:m1/- a~unknown loss~unknown/unknown after~unknown viable=no",
-    ],
+    "alternatives": [],
     "blocker": "maximum character level 7",
     "interpretation": "a=100 energy; scenario uses the persona's damage quantile; unknown capabilities leave the absolute worst case unknown",
     "omitted": 0,
@@ -498,7 +495,7 @@ exports[`decision context > compiles a sleeping monster into layers and the same
   },
   "tactical": {
     "alternatives": [
-      "fight:m1/- a~unknown loss~70/120 after~-60 viable=no",
+      "fight:m1/- a~unknown loss~70/120 after~0 viable=no",
     ],
     "blocker": "the route would wake a nearby creature",
     "interpretation": "a=100 energy; scenario uses the persona's damage quantile; unknown capabilities leave the absolute worst case unknown",
