@@ -589,6 +589,11 @@ function disables(s: Situation, monster: MonsterView): boolean {
 /** Weak characters cannot afford stationary melee, and unknown blows or paralysis remain unsafe at higher levels. */
 function meleeBarred(s: Situation, monster: MonsterView): boolean {
   if (disables(s, monster)) return true;
+  const confuses = monster.knownCombat?.blows.some((blow) => blow.effect === "CONFUSE") === true || /\b(?:spores?|hit|touch|bite|claw|gaze)[^.()]*\bconfus\w*/i.test(s.view.monsterRecall?.(monster.raceIndex)?.text ?? "");
+  if (confuses && !s.view.player().objectFlags.includes("PROT_CONF")) {
+    const melee = attackOptions(s.view, monster, "fight", combatContext(s))[0];
+    if (melee === undefined || !killsQuickly(monster, melee, 1 + 2 * descentPolicy(s.persona ?? null).appetite)) return true;
+  }
   return neverMoves(s.view, monster) && (s.view.player().level <= 5 || !/\(\d+d\d+/.test(s.view.monsterRecall?.(monster.raceIndex)?.text ?? ""));
 }
 
@@ -754,9 +759,9 @@ function hurtsOnTouch(view: AgentView, monster: MonsterView): boolean {
 }
 
 /** Whether the melee could kill the target within two blows. */
-function killsQuickly(target: MonsterView, melee: AttackOutcome): boolean {
+function killsQuickly(target: MonsterView, melee: AttackOutcome, actions = 2): boolean {
   if (melee.kill) return true;
-  return melee.damage !== null && melee.damage * (1 - melee.failure) * 2 >= targetHp(target).high;
+  return melee.damage !== null && melee.damage * (1 - melee.failure) * actions >= targetHp(target).high;
 }
 
 function safeRecovery(s: Situation, terrain: Terrain): boolean {
@@ -795,6 +800,7 @@ interface EscapeStep {
   readonly damage: number;
   readonly down: boolean;
   readonly route?: readonly Loc[];
+  readonly confused?: TacticalAlternative;
 }
 
 /** The route bound permits pursuit before contact and charges opening before moving. */
@@ -863,6 +869,26 @@ function leaveStep(s: Situation, terrain: Terrain): EscapeStep | null {
 }
 
 function retreatStep(s: Situation, terrain: Terrain, flight: "any" | "down" | "none"): EscapeStep | null {
+  if (s.view.player().status.confused > 0) {
+    const player = s.view.player();
+    const at = player.grid;
+    const current = damageFor(s).damage;
+    if (current <= player.hp * descentPolicy(s.persona ?? null).risk && damageFor(s).status === 0) return null;
+    /* Confusion redirects three quarters of walks, including bumps that spend a turn. */
+    const outcomes = neighbours(at).map((grid) => {
+      const moves = isWalkable(s.view, terrain, grid) && !isClosedDoor(s.view, terrain, grid) && !s.view.cell(grid.x, grid.y)?.trap &&
+        !s.threats.some((monster) => key(monster.grid) === key(grid));
+      return { grid, moves, damage: damageFor(s, moves ? grid : at, 1, terrain).damage };
+    });
+    const random = outcomes.reduce((sum, outcome) => sum + outcome.damage, 0) / outcomes.length;
+    const best = outcomes.filter((outcome) => outcome.moves).sort((a, b) => a.damage - b.damage)[0];
+    if (best === undefined) return null;
+    const expected = 0.25 * best.damage + 0.75 * random;
+    if (expected >= current || expected >= player.hp) return null;
+    const worst = Math.max(...outcomes.map((outcome) => outcome.damage));
+    return { at: best.grid, damage: expected, down: false, confused: { meanLoss: expected, scenarioLoss: worst, after: player.hp - worst,
+      actions: 1, viable: false, unknown: ["confusion", "pursuit"] } };
+  }
   if (s.unseenDamage === 0 && s.awake.length > 0 && s.awake.every((monster) => neverMoves(s.view, monster)) &&
     damageFor(s, s.view.player().grid, 2, terrain).damage === 0 && damageFor(s).status === 0) return null;
   if (flight !== "none") {
@@ -1565,7 +1591,9 @@ export function offersFor(s: Situation, cfg: SquireCfg, terrain: Terrain, person
     }
     const flight = retreatStairs(s, terrain, widen, escapeShare(persona, player.level));
     const retreat = retreatStep(s, terrain, flight);
-    if ((s.threats.length > 0 || s.unseenDamage > 0) && retreat !== null) add("retreat", s.unseenDamage > 0
+    if ((s.threats.length > 0 || s.unseenDamage > 0) && retreat !== null) add("retreat", retreat.confused !== undefined
+      ? "Try to step away while confused; movement can turn toward a creature or wall."
+      : s.unseenDamage > 0
       ? "Step away from the region of unexplained damage toward a checked escape route or safer ground; the unseen attacker could still follow."
       : flight === "any"
       ? "Head for the nearest known staircase and take it, leaving the awake creatures behind."
@@ -1575,7 +1603,7 @@ export function offersFor(s: Situation, cfg: SquireCfg, terrain: Terrain, person
           ? "Step up to three steps away from the awake creatures in sight. None of them ever moves, so out of their reach the character is safe from them."
           : stayingPut(s) === "still"
             ? "Step up to three steps away from the awake creatures in sight. None of them has moved from its square, so out of their reach the character is likely safe from them."
-            : "Step up to three steps away from the awake creatures in sight; one standing next to the character may still strike as it leaves.", damageRisk(retreat.damage, player.hp), false, player.hp - retreat.damage);
+            : "Step up to three steps away from the awake creatures in sight; one standing next to the character may still strike as it leaves.", damageRisk(retreat.damage, player.hp), false, player.hp - retreat.damage, retreat.confused !== undefined);
     tag("retreat", flight === "none" ? 0.4 : 1, FREE);
   }
   if (!quietArrival && !bleeding && recovery && (hurt || (player.sp < player.maxSp && restRestoresMana(player.cls)))) {
@@ -1711,7 +1739,7 @@ export function offersFor(s: Situation, cfg: SquireCfg, terrain: Terrain, person
       if (hide !== null) evaluated = escapeAlternative(forecastWalk(frame, hide.route.route), hide.route.route.length);
     } else if (offer.goal === "retreat") {
       const step = retreatStep(s, terrain, retreatStairs(s, terrain, widen, escapeShare(persona, player.level)));
-      if (step !== null && key(step.at) !== key(at)) evaluated = escapeAlternative(forecastWalk(frame, [step.at]));
+      if (step !== null && key(step.at) !== key(at)) evaluated = step.confused ?? escapeAlternative(forecastWalk(frame, [step.at]));
     }
     if (evaluated !== undefined) out[i] = { ...offer, forecast: evaluated, ...(action === undefined ? {} : { action }),
       risk: Math.min(["phase", "cast_escape", "teleport"].includes(offer.goal) && evaluated.unknown.includes("landing") ? 0.95 : 1, damageRisk(Math.max(0, evaluated.scenarioLoss), Math.max(1, player.hp + (offer.goal === "heal" && potion !== undefined ? healingAmount(view, potion) : 0)))),
@@ -3329,6 +3357,8 @@ function createCharacterPlanner(options: GoalPlannerOptions): Planner<GoalDigest
 
   function reflexFor(offers: readonly Offer[], persona: Persona | null, situation: string, turn: number, passes: ReadonlySet<string>, s: Situation): { readonly goal: Goal; readonly why: string } | null {
     if (options.reflex === false && !byRules) return null;
+    if (s.view.player().status.confused > 0 && offers.some((offer) => offer.goal === "retreat" && offer.uncertain === true) &&
+      !offers.some((offer) => offer.goal === "heal" && offer.forecast?.viable === true)) return { goal: "retreat", why: "try to leave losing contact while confused" };
     if (s.view.player().status.confused > 0 && offers.some((offer) => offer.goal === "heal" && (offer.survival ?? 0) > 0)) return { goal: "heal", why: "cure confusion before attempting a safe step" };
     if (offers.some((offer) => offer.goal === "step_aside") && disablingStep(s, terrain) !== null) return { goal: "step_aside", why: "leave the creature's reach immediately" };
     if (poisonEmergency(s.view) && offers.some((offer) => offer.goal === "heal")) return { goal: "heal", why: "treat poison before travel" };

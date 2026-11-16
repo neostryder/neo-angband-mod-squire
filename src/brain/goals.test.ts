@@ -5109,3 +5109,39 @@ it.each([[35, 100], [18, 110]])("backs away from the soldier and eye at %i HP an
   expect(offered(q)).toContain("retreat");
   expect("handBack" in q ? undefined : q.plan?.step(w.view, w.act)?.code).toBe("walk");
 });
+
+
+describe("confusing mushroom contact", () => {
+  it("bars a slow melee kill after learning the mushroom's confusing spores", () => {
+    const w = world({ map: ["#######", "#.@m..#", "#######"], player: { depth: 1, level: 1, maxLevel: 1, hp: 17, maxHp: 17 },
+      monsters: [{ grid: { x: 3, y: 1 }, race: "grey mushroom patch", hp: 30, maxHp: 30, level: 1 }],
+      monsterRecall: () => "It can release spores to confuse (1d4)." });
+    expect(offered(planner(w).p.ask(w.view))).not.toContain("fight");
+  });
+
+  it("leaves confused mushroom contact before clearing the surrounding mice", () => {
+    const w = world({ map: ["#########", "#.......#", "#..@....#", "#.......#", "#########"],
+      player: { depth: 1, level: 1, maxLevel: 1, hp: 7, maxHp: 17, status: { confused: 50 } },
+      monsters: [
+        { grid: { x: 4, y: 2 }, raceIndex: 1, race: "grey mushroom patch", hp: 30, maxHp: 30, level: 1, raceFlags: ["NEVER_MOVE"] },
+        ...[1, 3].map((y) => ({ grid: { x: 4, y }, raceIndex: 2, race: "giant white mouse", level: 1, hp: 5, maxHp: 5, raceFlags: ["MULTIPLY"] })),
+      ], monsterRecall: (index) => index === 1 ? "It can release spores to confuse (1d4)." : "It can bite to hurt (1d2)." });
+    const q = reflexed(planner(w).p.rules!(w.view, "confused breeders"));
+    expect(q.answers["goal"]).toMatchObject({ choice: "retreat" });
+    expect(q.plan.step(w.view, w.act)?.code).toBe("walk");
+  });
+
+  it.each([false, true])("tries a probabilistic retreat from losing confused contact with potions %s", (potions) => {
+    const pack = potions ? ["3 Potions of Cure Light Wounds", "3 Scrolls of Phase Door"] : [];
+    const w = world({ map: ["#########", "#.......#", "#..@....#", "#.......#", "#########"],
+      player: { depth: 1, level: 1, maxLevel: 1, hp: 7, maxHp: 17, status: { confused: 50 } }, pack,
+      monsters: [{ grid: { x: 4, y: 2 }, race: "grey mushroom patch", hp: 30, maxHp: 30, level: 1, raceFlags: ["NEVER_MOVE"] }],
+      monsterRecall: () => "It can release spores to confuse (1d4)." });
+    Object.assign(w.view, { apiVersion: "2.0.0" });
+    const p = createGoalPlanner({ cfg: defaultCfg(), terrain: w.terrain, persona: defaultPersona(), log: () => {}, chaos: false });
+    const q = reflexed(p.rules!(w.view, "confused contact"));
+    expect(q.answers["goal"]).toMatchObject({ choice: "retreat" });
+    expect(q.context.offers.find((offer) => offer.goal === "retreat")).toMatchObject({ uncertain: true, forecast: { viable: false, unknown: expect.arrayContaining(["confusion"]) } });
+    expect(q.plan.step(w.view, w.act)?.code).toBe("walk");
+  });
+});
