@@ -91,6 +91,8 @@ export type FailureKind =
   | "over-cap";
 
 export interface Failure {
+  readonly cause?: string;
+  readonly cached?: boolean;
   readonly kind: FailureKind;
   /** A sentence for the player: what happened, then what to do. */
   readonly message: string;
@@ -159,9 +161,11 @@ export function statusFailure(
   status: number,
   headers: Readonly<Record<string, string>>,
 ): Failure {
+  const cause = `HTTP ${String(status)}`;
   if (status === 401 || status === 403) {
     return {
       kind: "key-refused",
+      cause,
       message: `${backend.label} refused the API key. Check the key in Squire's setup and try again.`,
       retryable: false,
     };
@@ -170,6 +174,7 @@ export function statusFailure(
     const after = retryAfter(headers);
     return {
       kind: "rate-limited",
+      cause,
       message: `${backend.label} asked Squire to slow down. Squire will try again shortly.`,
       retryable: true,
       ...(after === undefined ? {} : { retryAfterMs: after }),
@@ -178,12 +183,14 @@ export function statusFailure(
   if (status >= 500) {
     return {
       kind: "server-error",
+      cause,
       message: `${backend.label} had a problem of its own (HTTP ${String(status)}). Squire will try again shortly.`,
       retryable: true,
     };
   }
   return {
     kind: "bad-reply",
+    cause,
     message: `${backend.label} turned the request down (HTTP ${String(status)}). This is likely a bug in Squire; please report it.`,
     retryable: false,
   };
@@ -252,7 +259,12 @@ async function askOne(
   const headers: Record<string, string> = { "Content-Type": "application/json" };
   if (backend.secret !== undefined) headers["Authorization"] = `Bearer {secret:${backend.secret}}`;
 
-  const reply = await net.request({ url: backend.url, method: "POST", headers, body, timeoutMs: backend.timeoutMs });
+  let reply: Awaited<ReturnType<NetLike["request"]>>;
+  try { reply = await net.request({ url: backend.url, method: "POST", headers, body, timeoutMs: backend.timeoutMs }); }
+  catch {
+    return { ok: false, latencyMs: now() - started, failure: { kind: "unreachable", cause: "transport-exception",
+      message: `The transport could not reach ${backend.label}. Squire will try again shortly.`, retryable: true } };
+  }
   const latencyMs = now() - started;
 
   if (!reply.ok) {
@@ -262,6 +274,7 @@ async function askOne(
         latencyMs,
         failure: {
           kind: "not-allowed",
+          cause: "host-not-declared",
           message: `Squire is not allowed to reach ${backend.url}. Pick a server Squire's permissions name, or report this if you expected it to work.`,
           retryable: false,
         },
@@ -273,6 +286,7 @@ async function askOne(
         latencyMs,
         failure: {
           kind: "key-refused",
+          cause: "host-secret-missing",
           message: `No API key is set for ${backend.label}. Add one in Squire's setup.`,
           retryable: false,
         },
@@ -281,7 +295,7 @@ async function askOne(
     return {
       ok: false,
       latencyMs,
-      failure: { kind: "unreachable", message: `Could not reach ${backend.label}: ${reply.problem}`, retryable: true },
+      failure: { kind: "unreachable", cause: "transport-unreachable", message: `The transport could not reach ${backend.label}. Squire will try again shortly.`, retryable: true },
     };
   }
 
@@ -302,4 +316,32 @@ async function askOne(
     };
   }
   return { ok: true, answers: parsed.answers, usage: parsed.usage, model: parsed.model, latencyMs, server: backend.url };
+}
+
+
+export function createBackendClient(now: () => number, log: (line: string) => void) {
+  const states = new Map<string, { cause: string | null; attempt: number; until: number; failure: Failure | null }>();
+  return {
+    reset(): void {
+      for (const state of states.values()) { state.attempt = 0; state.until = 0; state.failure = null; }
+    },
+    async send(net: NetLike, backend: Backend, request: SystemOneRequest): Promise<AskResult> {
+      const key = JSON.stringify([backend.url, backend.model, backend.secret]);
+      let state = states.get(key);
+      if (state === undefined) { state = { cause: null, attempt: 0, until: 0, failure: null }; states.set(key, state); }
+      if (state.failure !== null && now() < state.until) return { ok: false, latencyMs: 0,
+        failure: { ...state.failure, cached: true, retryAfterMs: state.until - now() } };
+      const result = await ask(net, backend, request, now);
+      if (result.ok) {
+        if (state.cause !== null) log(`${backend.label} request recovered.`);
+        state.cause = null; state.attempt = 0; state.until = 0; state.failure = null;
+      } else {
+        const cause = result.failure.cause ?? result.failure.kind;
+        const wait = Math.min(60_000, result.failure.retryAfterMs ?? Math.min(30_000, 1000 * 2 ** Math.min(5, state.attempt)));
+        if (state.cause !== cause) log(`${backend.label} request failed (${cause}; ${result.failure.kind}); retry in ${String(wait)} ms.`);
+        state.cause = cause; state.attempt += 1; state.until = now() + wait; state.failure = result.failure;
+      }
+      return result;
+    },
+  };
 }

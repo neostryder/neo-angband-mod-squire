@@ -10,7 +10,7 @@
 
 import type { AgentCommand, AgentController, AgentView, ControllerKeyAnswer, ControllerKeyPress } from "@rpgm-tools/neo-angband-core";
 import type { Api2Host } from "./api2/host.js";
-import { ask, JEV, JEV_KEY_VARIABLES, type Backend, type NetLike } from "./brain/backend.js";
+import { ask, createBackendClient, JEV, JEV_KEY_VARIABLES, type Backend, type NetLike } from "./brain/backend.js";
 import { keyReady, type SecretsLike } from "./brain/boot.js";
 import { createBrain, outcomeLine, type Brain, type DecisionRecord, type PlanEnd, type Token } from "./brain/brain.js";
 import type { DecisionContext } from "./brain/context.js";
@@ -245,6 +245,7 @@ export function resetRuntime(): void {
 
 export function createRuntime(host: SquireHost, options: { readonly store?: KvStore; readonly now?: () => number } = {}): Runtime {
   const now = options.now ?? (() => Date.now());
+  const backendClient = createBackendClient(now, (line) => host.log(line));
   const store = options.store ?? indexedDbStore("neo-angband-squire");
   let config = readConfig(host.prefs?.get());
   const stored = readCharacter(host.characterStore?.get());
@@ -473,10 +474,12 @@ export function createRuntime(host: SquireHost, options: { readonly store?: KvSt
       const trimmed = value.trim();
       if (trimmed === "") {
         await net.secrets.delete("jev");
+        backendClient.reset();
         return "The Jev key is removed.";
       }
       const result = await net.secrets.set("jev", trimmed, { hosts: [new URL(JEV.url).host] });
       if (!result.ok) return result.problem ?? "The key could not be stored.";
+      backendClient.reset();
       return net.secrets.storage === "page"
         ? "The key is saved in this browser's storage, where other mods in the page could read it. The desktop app keeps it encrypted instead."
         : "The key is saved, encrypted by your operating system.";
@@ -486,6 +489,7 @@ export function createRuntime(host: SquireHost, options: { readonly store?: KvSt
       if (net === undefined) return "This version of the game cannot read keys for mods.";
       if (net.transport !== "relay") return "Reading a key from the environment works only in the desktop app.";
       const read = await net.secrets.fromEnv("jev", JEV_KEY_VARIABLES, { hosts: [new URL(JEV.url).host] });
+      if (read.ok) backendClient.reset();
       return read.ok ? "Squire will use the key from your environment." : read.problem;
     },
     async hasJevKey() {
@@ -527,7 +531,7 @@ export function createRuntime(host: SquireHost, options: { readonly store?: KvSt
           failure: { kind: "not-allowed" as const, message: "No model server is set up.", retryable: false },
         });
       }
-      return ask(net, backend, request, now);
+      return backendClient.send(net, backend, request);
     },
     tally: () => tally,
     onDecision(listener) {

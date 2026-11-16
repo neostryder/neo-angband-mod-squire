@@ -812,3 +812,56 @@ describe("plan completion hooks", () => {
     expect(ended).toHaveBeenCalledTimes(1);
   });
 });
+
+
+describe("Jev failure evidence and retry", () => {
+  it("distinguishes missing keys, HTTP refusals, limits and transport failures", async () => {
+    const replies: Awaited<ReturnType<NetLike["request"]>>[] = [
+      { ok: false, code: "secret-missing", problem: "private detail" },
+      ...[401, 403, 429].map((status) => ({ ok: true as const, status, headers: {}, body: "" })),
+      { ok: false, code: "unreachable", problem: "private detail" },
+    ];
+    const causes = [];
+    for (const reply of replies) {
+      const result = await ask({ transport: "relay", request: async () => reply }, JEV, REQUEST, () => 0);
+      causes.push(result.ok ? "ok" : result.failure.cause);
+    }
+    expect(causes).toEqual(["host-secret-missing", "HTTP 401", "HTTP 403", "HTTP 429", "transport-unreachable"]);
+  });
+
+  it("logs changed causes once and retries transient failures after shared backoff", async () => {
+    let now = 0;
+    const logs: string[] = [];
+    const request = vi.fn<NetLike["request"]>()
+      .mockResolvedValueOnce({ ok: true, status: 401, headers: {}, body: "" })
+      .mockResolvedValueOnce({ ok: true, status: 401, headers: {}, body: "" })
+      .mockResolvedValueOnce({ ok: true, status: 429, headers: { "retry-after": "3" }, body: "" })
+      .mockRejectedValueOnce(new Error("private transport detail"))
+      .mockResolvedValueOnce({ ok: true, status: 503, headers: {}, body: "" })
+      .mockResolvedValue({ ok: true, status: 200, headers: {}, body: GOOD_BODY });
+    const rt = createRuntime({ log: (line) => logs.push(line), net: { transport: "page", request,
+      secrets: { storage: "page", has: async () => ({ present: true }), set: async () => ({ ok: true, storage: "page" }),
+        delete: async () => ({ ok: true }), fromEnv: async () => ({ ok: true, storage: "page" }) } } }, { store: memoryStore(), now: () => now });
+    expect((await rt.send(REQUEST)).ok).toBe(false);
+    const cached = await rt.send(REQUEST);
+    expect(!cached.ok && cached.failure.cached).toBe(true);
+    expect(request).toHaveBeenCalledTimes(1);
+    for (const time of [1000, 3000, 6000, 14000]) { now = time; expect((await rt.send(REQUEST)).ok).toBe(false); }
+    now = 30000;
+    expect((await rt.send(REQUEST)).ok).toBe(true);
+    expect(request).toHaveBeenCalledTimes(6);
+    const evidence = logs.filter((line) => line.startsWith("Jev request"));
+    expect(evidence).toHaveLength(5);
+    for (const cause of ["HTTP 401", "HTTP 429", "transport-exception", "HTTP 503", "recovered"]) expect(evidence.join(" ")).toContain(cause);
+    expect(logs.join(" ")).not.toContain("private transport detail");
+    request.mockResolvedValueOnce({ ok: false, code: "secret-missing", problem: "private credential detail" });
+    expect((await rt.send(REQUEST)).ok).toBe(false);
+    const count = request.mock.calls.length;
+    expect((await rt.send(REQUEST)).ok).toBe(false);
+    expect(request).toHaveBeenCalledTimes(count);
+    await rt.setJevKey("test-placeholder");
+    expect((await rt.send(REQUEST)).ok).toBe(true);
+    expect(logs.join(" ")).not.toContain("test-placeholder");
+    expect(logs.join(" ")).not.toContain("private credential detail");
+  });
+});
