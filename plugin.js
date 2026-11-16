@@ -6770,6 +6770,58 @@ function writeRecord(log, record6) {
   }
   flush();
 }
+function decisionSignature(record6) {
+  const coarse = (value, step) => typeof value === "number" && Number.isFinite(value) ? Math.round(value / step) * step : value;
+  const sorted = (rows) => rows.sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)));
+  const candidates = Array.isArray(record6.candidates) ? sorted(record6.candidates.map((row2) => record6.event === "offer-set" ? [row2[0], coarse(row2[1], 0.25), coarse(row2[2], 5), coarse(row2[3], 5), row2[4]] : [row2[0], coarse(row2[1], 5), row2[2]])) : [];
+  const requirements = Array.isArray(record6.requirements) ? sorted(record6.requirements.map((row2) => [row2.name, row2.accepted, row2.satisfiable])) : record6.unmet;
+  return JSON.stringify({
+    character: record6.character,
+    depth: record6.depth,
+    levelId: record6.levelId,
+    destination: record6.destination,
+    decision: record6.decision,
+    allowed: record6.allowed,
+    actionable: record6.actionable,
+    routeChecked: record6.routeChecked,
+    reason: record6.reason,
+    candidates,
+    requirements,
+    blockers: Array.isArray(record6.blockers) ? [...record6.blockers].sort() : record6.blockers,
+    exclusions: Array.isArray(record6.exclusions) ? sorted(record6.exclusions.map((row2) => [...row2])) : record6.exclusions
+  });
+}
+function createDiagnosticLog(log, now = Date.now) {
+  const decisions = /* @__PURE__ */ new Map();
+  const repeat = (event, turn, scale2) => {
+    const previous = decisions.get(event);
+    if (previous === void 0 || turn < previous.turn || now() - previous.at >= 3e4 * scale2) return false;
+    if (previous.repeats === 0) previous.firstTurn = turn;
+    previous.repeats += 1;
+    previous.lastTurn = turn;
+    previous.turn = turn;
+    return true;
+  };
+  return {
+    repeat,
+    decision(record6, scale2, emit = (row2) => writeRecord(log, row2)) {
+      const event = String(record6.event);
+      const signature = decisionSignature(record6);
+      const previous = decisions.get(event);
+      const turn = Number(record6.turn);
+      const same3 = previous?.signature === signature && turn >= previous.turn;
+      if (same3 && repeat(event, turn, scale2)) return;
+      emit({
+        ...record6,
+        repeats: same3 ? previous.repeats : 0,
+        firstTurn: same3 && previous.repeats > 0 ? previous.firstTurn : record6.turn,
+        lastTurn: same3 && previous.repeats > 0 ? previous.lastTurn : record6.turn,
+        ...!same3 && previous !== void 0 && previous.repeats > 0 ? { previousRepeats: { count: previous.repeats, firstTurn: previous.firstTurn, lastTurn: previous.lastTurn } } : {}
+      });
+      decisions.set(event, { signature, at: now(), turn, repeats: 0, firstTurn: record6.turn, lastTurn: record6.turn });
+    }
+  };
+}
 var CHUNK = 200;
 var LIMIT = 2e4;
 var PREFIX = "squire/log/";
@@ -8271,7 +8323,7 @@ function fastPackOverwhelms(view, persona) {
   return [...groups.values()].some((count2) => count2 >= Math.ceil(1 + 2 * policy.appetite));
 }
 function createJourney(terrain, unseenDanger, levelsPersist = () => false, now = Date.now, log = () => {
-}, observedDamage = /* @__PURE__ */ new Map(), immediateDive = true, character = 0) {
+}, observedDamage = /* @__PURE__ */ new Map(), immediateDive = true, character = 0, records = createDiagnosticLog(log, now)) {
   const pacing2 = createLevelPacing();
   const exploration = createExplorationPressure();
   let pressure = null;
@@ -8281,7 +8333,7 @@ function createJourney(terrain, unseenDanger, levelsPersist = () => false, now =
   let levelTurn = 0;
   let levelAt = now();
   let inventoryAt = -Infinity;
-  const diagnostics = /* @__PURE__ */ new Map();
+  let lastDescentData = null;
   let diagnosticId = 0;
   let returnStock = null;
   let returnDepth = -1;
@@ -8729,51 +8781,49 @@ function createJourney(terrain, unseenDanger, levelsPersist = () => false, now =
     };
   }
   function diagnostic(event, view, data) {
-    const signature = JSON.stringify(data, (name, value) => ["restlessness", "effective", "value"].includes(name) ? void 0 : value);
-    const previous = diagnostics.get(event);
-    const interval = 1e4 * descentPolicy(lastPersona).scale;
-    if (event !== "inventory-minute" && previous?.signature === signature && now() - previous.at < interval) {
-      previous.repeats += 1;
-      return;
-    }
-    if (Array.isArray(data.requirements)) {
-      const rows = data.requirements;
-      const sources = [...new Set(rows.map((row2) => row2.why))];
-      const { requirements: _requirements, persona: _persona, quirks: _quirks, blockers, ...decision2 } = data;
-      data = {
-        unmet: [
-          ...rows.filter((row2) => !row2.accepted).map((row2) => ({ name: row2.name, value: row2.value, threshold: "effective" in row2 ? row2.effective : row2.threshold })),
-          ...Array.isArray(blockers) ? blockers.map((name) => ({ name, value: 0, threshold: 1 })) : []
-        ],
-        ...decision2,
-        appetite: descentPolicy(lastPersona).appetite,
-        requirements: rows.map((row2) => ({
-          name: row2.name,
-          value: row2.value,
-          threshold: row2.threshold,
-          ..."effective" in row2 && row2.effective !== row2.threshold ? { effective: row2.effective } : {},
-          accepted: row2.accepted,
-          satisfiable: row2.satisfiable,
-          source: sources.indexOf(row2.why)
-        })),
-        sources
-      };
-    }
-    writeRecord(log, {
+    if (event === "descent-decision") lastDescentData = data;
+    const record6 = {
       event,
       id: `s${String(++diagnosticId)}`,
       character,
-      frame: tacticalKey(view),
-      token: view.inputToken?.() ?? null,
       levelId: view.knownLevel?.()?.levelId ?? null,
       depth: playerSnapshot(view).depth,
       turn: view.turn(),
       levelMinutes: Number(((now() - levelAt) / 6e4).toFixed(2)),
       levelTurns: view.turn() - levelTurn,
-      repeats: previous?.repeats ?? 0,
       ...data
-    });
-    diagnostics.set(event, { signature, at: now(), turn: view.turn(), repeats: 0 });
+    };
+    const emit = (entry) => {
+      const metadata = { ...entry };
+      for (const name of Object.keys(data)) delete metadata[name];
+      let payload = data;
+      if (Array.isArray(data.requirements)) {
+        const rows = data.requirements;
+        const sources = [...new Set(rows.map((row2) => row2.why))];
+        const { requirements: _requirements, persona: _persona, quirks: _quirks, blockers, ...decision2 } = data;
+        payload = {
+          unmet: [
+            ...rows.filter((row2) => !row2.accepted).map((row2) => ({ name: row2.name, value: row2.value, threshold: "effective" in row2 ? row2.effective : row2.threshold })),
+            ...Array.isArray(blockers) ? blockers.map((name) => ({ name, value: 0, threshold: 1 })) : []
+          ],
+          ...decision2,
+          appetite: descentPolicy(lastPersona).appetite,
+          requirements: rows.map((row2) => ({
+            name: row2.name,
+            value: row2.value,
+            threshold: row2.threshold,
+            ..."effective" in row2 && row2.effective !== row2.threshold ? { effective: row2.effective } : {},
+            accepted: row2.accepted,
+            satisfiable: row2.satisfiable,
+            source: sources.indexOf(row2.why)
+          })),
+          sources
+        };
+      }
+      writeRecord(log, { ...metadata, frame: tacticalKey(view), token: view.inputToken?.() ?? null, ...payload });
+    };
+    if (event === "descent-decision" || event === "town-decision") records.decision(record6, descentPolicy(lastPersona).scale, emit);
+    else emit(record6);
   }
   const sourceCache = /* @__PURE__ */ new WeakMap();
   const assessmentCache = /* @__PURE__ */ new WeakMap();
@@ -8841,6 +8891,7 @@ function createJourney(terrain, unseenDanger, levelsPersist = () => false, now =
     const { value, cost, worthwhile, plan } = restockTrip(view, returnReason, route?.length ?? Infinity);
     const actionable = worthwhile && (route !== null || canRead(view) && recallItem(view) !== null && safeDelay(view));
     diagnostic("town-decision", view, {
+      destination: 0,
       reason: returnReason,
       decision: !actionable ? "rank town lower; purchase or route lost value" : returnCommitted ? "continue the committed purchase route" : "return to town",
       candidates: [["resupply", Number.isFinite(cost) ? cost - value : 0, actionable ? null : plan.purchases.length === 0 ? "no-affordable-unmet-purchases" : !worthwhile ? "trip-cost-exceeds-benefit" : "no-usable-return-route"]],
@@ -8965,7 +9016,6 @@ function createJourney(terrain, unseenDanger, levelsPersist = () => false, now =
       levelAt = now();
       levelTurn = turn;
       inventoryAt = -Infinity;
-      diagnostics.clear();
       dangerousFeeling = false;
     }
     dangerousFeeling ||= dangerousLevelFeeling(view.messages()) !== null;
@@ -9159,8 +9209,7 @@ function createJourney(terrain, unseenDanger, levelsPersist = () => false, now =
       const stamp = JSON.stringify([view.turn(), snapshotEpoch(), persona, recalling, returnReason, returnCommitted, breederLevel, Math.floor(now() / 1e3)]);
       const cached = shallowCache.get(view);
       if (cached?.stamp === stamp) {
-        const previous = diagnostics.get("descent-decision");
-        if (previous !== void 0) previous.repeats += 1;
+        if (lastDescentData !== null && !records.repeat("descent-decision", view.turn(), descentPolicy(persona).scale)) diagnostic("descent-decision", view, lastDescentData);
         return cached.value;
       }
       const route2 = checkedRoute(view, knownDownStairs(view, terrain));
@@ -9191,6 +9240,7 @@ function createJourney(terrain, unseenDanger, levelsPersist = () => false, now =
       const due2 = ready2 && diveSince !== null && (depthMinutes(view) > descentPolicy(persona).trainMinutes || now() - diveSince.time >= 15e3 * descentPolicy(persona).trainMinutes || view.turn() - diveSince.turn >= 100 * descentPolicy(persona).scale);
       const take2 = ready2 && (immediateDive || shallowDiveReady(view, player.depth + 1, persona) || due2);
       diagnostic("descent-decision", view, {
+        destination: player.depth + 1,
         decision: result.chosen,
         allowed: allowed2,
         routeChecked: route2 !== null,
@@ -9241,6 +9291,7 @@ function createJourney(terrain, unseenDanger, levelsPersist = () => false, now =
       if (!safeDelay(view)) blockers.push("safeDelay");
     }
     diagnostic("descent-decision", view, {
+      destination: player.depth + 1,
       decision: take ? "descend" : finalAllowed ? "rank descent below preparation" : "explore, recover or return",
       allowed: finalAllowed,
       routeChecked: route !== null,
@@ -11444,7 +11495,8 @@ function restrictTo(dist, allowed, offers) {
   return { ...kept, ...Object.fromEntries(offers.filter((o) => allowed.has(o.goal)).map((o) => [o.goal, 1 / (1 + o.risk * 8)])) };
 }
 function createGoalPlanner(options) {
-  let planner = createCharacterPlanner(options);
+  const records = createDiagnosticLog(options.log, options.now);
+  let planner = createCharacterPlanner(options, 0, records);
   let previous = null;
   let generation = 0;
   const contexts = /* @__PURE__ */ new WeakMap();
@@ -11455,7 +11507,7 @@ function createGoalPlanner(options) {
     if (born) {
       options.decisionMemory?.reset();
       generation += 1;
-      planner = createCharacterPlanner(options, generation);
+      planner = createCharacterPlanner(options, generation, records);
       options.log("A new character starts with fresh shopping, training and recovery decisions.");
     }
     planner.observe?.(view);
@@ -11509,7 +11561,7 @@ function createGoalPlanner(options) {
     }
   };
 }
-function createCharacterPlanner(options, character = 0) {
+function createCharacterPlanner(options, character, records) {
   const manual = createManual(options.birthOptions);
   const { cfg, terrain, log } = options;
   const levelsPersist = () => {
@@ -11576,7 +11628,7 @@ function createCharacterPlanner(options, character = 0) {
     });
   }
   const observedDamage = /* @__PURE__ */ new Map();
-  const journey = createJourney(terrain, (view) => situationNow(view).unseenDamage > 0, levelsPersist, options.now, log, observedDamage, options.reflex !== false, character);
+  const journey = createJourney(terrain, (view) => situationNow(view).unseenDamage > 0, levelsPersist, options.now, log, observedDamage, options.reflex !== false, character, records);
   const preparationNow = (view, depth2, persona = personaOf()) => journey.preparation(view, depth2, persona);
   const personaOption = options.persona;
   const personaOf = typeof personaOption === "function" ? personaOption : () => personaOption ?? null;
@@ -13232,7 +13284,7 @@ function createCharacterPlanner(options, character = 0) {
       if (exit !== void 0) lastExit = { goal: exit.goal, endpoint: exit.forecast.endpoint, turn, frame: decisionFrame };
       for (const offer of offers) audit.set(offer.goal, "offered");
       for (const [goal2, state2] of audit) if (state2 === "offered" && !offers.some((offer) => offer.goal === goal2)) audit.set(goal2, `dominated-by:${pruned.find((removed) => removed.goal === goal2)?.by ?? "final-offer-policy"}`);
-      writeRecord(log, {
+      records.decision({
         event: "offer-set",
         id: `offers${String(turn)}:${String(actionId)}`,
         character,
@@ -13242,7 +13294,7 @@ function createCharacterPlanner(options, character = 0) {
         depth: player.depth,
         candidates: pricedOffers.map((offer) => [offer.goal, offer.risk, offer.cost ?? 0, offer.survival ?? null, offer.forecast?.endpoint ?? null]),
         exclusions: [...audit].filter(([, predicate]) => predicate !== "offered")
-      });
+      }, descentPolicy(persona).scale);
       lastOfferAudit = auditText;
       if (creatureDamageFor(s, player.grid, terrain) >= player.hp) log(lastOfferAudit());
       const ailingNow = player.hp < player.maxHp && (player.status.poisoned > 0 || player.status.cut > 0);

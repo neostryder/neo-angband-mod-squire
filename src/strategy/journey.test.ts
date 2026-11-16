@@ -84,6 +84,20 @@ describe("round 13 town and descent progress", () => {
     expect(time).toBeLessThanOrEqual(30 * 60000);
   });
 
+  it("suppresses shallow evaluations while turns and preparation costs drift", () => {
+    let time = 0;
+    const logs: string[] = [];
+    const w = world({ map: ["######", "#.@>.#", "######"], player: { depth: 1, level: 4, maxLevel: 4, hp: 31, maxHp: 31, gold: 0 }, pack: ["3 Rations of Food"], worn: ["a Wooden Torch (5000 turns)"] });
+    const journey = createJourney(w.terrain, undefined, undefined, () => time, (line) => logs.push(line));
+    for (let index = 0; index < 20; index++) {
+      time = index * 100;
+      w.advance(10);
+      journey.dive(w.view, defaultPersona());
+    }
+    const events = logs.filter((line) => line.includes('"event":"descent-decision"')).map((line) => JSON.parse(line));
+    expect(events.filter((event) => event.part === 0)).toHaveLength(1);
+  });
+
   it("logs structured requirements, rate limits repeats and records inventory minutes", () => {
     let time = 0;
     const logs: string[] = [];
@@ -113,7 +127,7 @@ describe("round 13 town and descent progress", () => {
       expect(line!.indexOf('"unmet"')).toBeGreaterThan(0);
       expect(logs.filter((entry) => entry.startsWith("{")).every((entry) => entry.length <= 1800)).toBe(true);
     }
-    time = 11000;
+    time = 60000;
     w.advance(600);
     journey.dive(w.view, defaultPersona());
     expect(events().filter((event) => event.event === "descent-decision").at(-1).repeats).toBe(9);
@@ -2178,7 +2192,8 @@ describe("fresh character reserve returns", () => {
     time = 30 * 60000;
     w.advance(100);
     expect(journey.dive(w.view, defaultPersona()).allowed).toBe(true);
-    const event = logs.filter((line) => line.includes('"event":"descent-decision"')).map((line) => JSON.parse(line)).at(-1);
+    const parts = logs.filter((line) => line.includes('"event":"descent-decision"')).map((line) => JSON.parse(line));
+    const event = Object.assign({}, ...parts.filter((part) => part.id === parts.at(-1).id));
     expect(event.unmet.map((row: { name: string }) => row.name)).not.toContain("destinationSupplies");
     expect(event.candidates.some((row: unknown[]) => row[0] === "descend" && row[2] === null)).toBe(true);
   });

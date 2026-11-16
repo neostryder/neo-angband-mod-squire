@@ -45,6 +45,51 @@ export function writeRecord(log: (line: string) => void, record: Readonly<Record
   flush();
 }
 
+type DiagnosticRecord = Readonly<Record<string, unknown>>;
+
+/** The signature describes a choice rather than the clock that evaluated it. */
+function decisionSignature(record: DiagnosticRecord): string {
+  const coarse = (value: unknown, step: number) => typeof value === "number" && Number.isFinite(value) ? Math.round(value / step) * step : value;
+  const sorted = (rows: unknown[][]) => rows.sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)));
+  const candidates = Array.isArray(record.candidates) ? sorted(record.candidates.map((row: unknown[]) => record.event === "offer-set"
+    ? [row[0], coarse(row[1], 0.25), coarse(row[2], 5), coarse(row[3], 5), row[4]]
+    : [row[0], coarse(row[1], 5), row[2]])) : [];
+  const requirements = Array.isArray(record.requirements) ? sorted(record.requirements.map((row: Record<string, unknown>) => [row.name, row.accepted, row.satisfiable])) : record.unmet;
+  return JSON.stringify({ character: record.character, depth: record.depth, levelId: record.levelId, destination: record.destination,
+    decision: record.decision, allowed: record.allowed, actionable: record.actionable, routeChecked: record.routeChecked,
+    reason: record.reason, candidates, requirements, blockers: Array.isArray(record.blockers) ? [...record.blockers].sort() : record.blockers,
+    exclusions: Array.isArray(record.exclusions) ? sorted(record.exclusions.map((row: unknown[]) => [...row])) : record.exclusions });
+}
+
+export function createDiagnosticLog(log: (line: string) => void, now: () => number = Date.now) {
+  const decisions = new Map<string, { signature: string; at: number; turn: number; repeats: number; firstTurn: unknown; lastTurn: unknown }>();
+  const repeat = (event: string, turn: number, scale: number): boolean => {
+    const previous = decisions.get(event);
+    if (previous === undefined || turn < previous.turn || now() - previous.at >= 30000 * scale) return false;
+    if (previous.repeats === 0) previous.firstTurn = turn;
+    previous.repeats += 1;
+    previous.lastTurn = turn;
+    previous.turn = turn;
+    return true;
+  };
+  return {
+    repeat,
+    decision(record: DiagnosticRecord, scale: number, emit: (record: DiagnosticRecord) => void = (row) => writeRecord(log, row)): void {
+      const event = String(record.event);
+      const signature = decisionSignature(record);
+      const previous = decisions.get(event);
+      const turn = Number(record.turn);
+      const same = previous?.signature === signature && turn >= previous.turn;
+      if (same && repeat(event, turn, scale)) return;
+      emit({ ...record, repeats: same ? previous.repeats : 0,
+        firstTurn: same && previous.repeats > 0 ? previous.firstTurn : record.turn,
+        lastTurn: same && previous.repeats > 0 ? previous.lastTurn : record.turn,
+        ...(!same && previous !== undefined && previous.repeats > 0 ? { previousRepeats: { count: previous.repeats, firstTurn: previous.firstTurn, lastTurn: previous.lastTurn } } : {}) });
+      decisions.set(event, { signature, at: now(), turn, repeats: 0, firstTurn: record.turn, lastTurn: record.turn });
+    },
+  };
+}
+
 export interface LoggedDecision {
   readonly id: string;
   readonly runId: string;

@@ -67,7 +67,7 @@ import { arrivalFeeling, badLevelFeeling, lootOnlyFeeling } from "./level-feel.j
 import { fearedBand, feelingBelief, feelingLog, feelingToward, nudgeGrudges, type Feeling } from "../learning/grudges.js";
 import { priceGoal, type GoalGateMode, type RegretRecord } from "./regret.js";
 import { compareForecasts, allowedGoals, bandOf, classOf, CONFIDENCE_FLOOR, escapeQuestion, escapeThresholds, lowConfidencePick, pruneDominated, purposeClauses, type PackRecord } from "./tactics.js";
-import { writeRecord } from "../memory/log.js";
+import { createDiagnosticLog, writeRecord } from "../memory/log.js";
 import { createLoopGuard, type LoopFinding } from "./loops.js";
 import { createDecisionMemory, stuckThresholds, type DecisionMemory } from "./decision-memory.js";
 import { chokeLine, compass, hazardLine, hazardsNear, neighbourLine, seenBy, sightBreakLine, sightBreaks, stairLine, type SightBreak } from "./geometry.js";
@@ -1945,7 +1945,8 @@ function restrictTo(dist: Readonly<Record<string, number>>, allowed: ReadonlySet
 }
 
 export function createGoalPlanner(options: GoalPlannerOptions): Planner<GoalDigest> {
-  let planner = createCharacterPlanner(options);
+  const records = createDiagnosticLog(options.log, options.now);
+  let planner = createCharacterPlanner(options, 0, records);
   let previous: PlayerView | null = null;
   let generation = 0;
   const contexts = new WeakMap<GoalDigest, number>();
@@ -1959,7 +1960,7 @@ export function createGoalPlanner(options: GoalPlannerOptions): Planner<GoalDige
     if (born) {
       options.decisionMemory?.reset();
       generation += 1;
-      planner = createCharacterPlanner(options, generation);
+      planner = createCharacterPlanner(options, generation, records);
       options.log("A new character starts with fresh shopping, training and recovery decisions.");
     }
     planner.observe?.(view);
@@ -2000,7 +2001,7 @@ export function createGoalPlanner(options: GoalPlannerOptions): Planner<GoalDige
   };
 }
 
-function createCharacterPlanner(options: GoalPlannerOptions, character = 0): Planner<GoalDigest> {
+function createCharacterPlanner(options: GoalPlannerOptions, character: number, records: ReturnType<typeof createDiagnosticLog>): Planner<GoalDigest> {
   const manual = createManual(options.birthOptions);
   const { cfg, terrain, log } = options;
   const levelsPersist = (): boolean => {
@@ -2040,7 +2041,7 @@ function createCharacterPlanner(options: GoalPlannerOptions, character = 0): Pla
       actions: meaningful, lastExit, unobservedCommand: pendingAction === null ? null : { id: pendingAction.id, goal: pendingAction.goal, command: pendingAction.command, hpDelta: null } });
   }
   const observedDamage = new Map<string, number>();
-  const journey = createJourney(terrain, (view) => situationNow(view).unseenDamage > 0, levelsPersist, options.now, log, observedDamage, options.reflex !== false, character);
+  const journey = createJourney(terrain, (view) => situationNow(view).unseenDamage > 0, levelsPersist, options.now, log, observedDamage, options.reflex !== false, character, records);
   const preparationNow = (view: AgentView, depth: number, persona: Persona | null = personaOf()) => journey.preparation(view, depth, persona);
   const personaOption = options.persona;
   const personaOf = typeof personaOption === "function" ? personaOption : () => personaOption ?? null;
@@ -3929,9 +3930,9 @@ function createCharacterPlanner(options: GoalPlannerOptions, character = 0): Pla
       if (exit !== undefined) lastExit = { goal: exit.goal, endpoint: exit.forecast!.endpoint!, turn, frame: decisionFrame };
       for (const offer of offers) audit.set(offer.goal, "offered");
       for (const [goal, state] of audit) if (state === "offered" && !offers.some((offer) => offer.goal === goal)) audit.set(goal, `dominated-by:${pruned.find((removed) => removed.goal === goal)?.by ?? "final-offer-policy"}`);
-      writeRecord(log, { event: "offer-set", id: `offers${String(turn)}:${String(actionId)}`, character, frame: decisionFrame, token: view.inputToken?.() ?? null, turn, depth: player.depth,
+      records.decision({ event: "offer-set", id: `offers${String(turn)}:${String(actionId)}`, character, frame: decisionFrame, token: view.inputToken?.() ?? null, turn, depth: player.depth,
         candidates: pricedOffers.map((offer) => [offer.goal, offer.risk, offer.cost ?? 0, offer.survival ?? null, offer.forecast?.endpoint ?? null]),
-        exclusions: [...audit].filter(([, predicate]) => predicate !== "offered") });
+        exclusions: [...audit].filter(([, predicate]) => predicate !== "offered") }, descentPolicy(persona).scale);
       lastOfferAudit = auditText;
       if (creatureDamageFor(s, player.grid, terrain) >= player.hp) log(lastOfferAudit());
       /* The gate is asked in any fight where getting out is on offer. The persona sets

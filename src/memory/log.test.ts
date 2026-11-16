@@ -1,12 +1,50 @@
 import { expect, it } from "vitest";
 import { memoryStore } from "./kv.js";
-import { createDecisionLog, deleteRun, listRuns, writeRecord } from "./log.js";
+import { createDecisionLog, deleteRun, listRuns, writeRecord, createDiagnosticLog } from "./log.js";
 
 const input = {
   at: 1, turn: 1, trigger: "start", backend: "Jev", question: "move", choice: "north",
   confidence: 0.8, probs: { north: 0.8 }, state: {}, options: ["north"], plan: "walk north",
   latencyMs: 5, inputTokens: 20, outputTokens: 1, estimatedTokens: false,
 };
+
+it.each(["descent-decision", "town-decision", "offer-set"])("suppresses volatile %s fields and reports bounded repeats", (event) => {
+  let time = 0;
+  const lines: string[] = [];
+  const records = createDiagnosticLog((line) => lines.push(line), () => time);
+  const record = (turn: number) => ({ event, id: `s${String(turn)}`, character: 0, turn, depth: 1, destination: 2,
+    frame: String(turn), token: { revision: turn }, decision: "explore", allowed: true,
+    candidates: [["explore", -1 - turn / 10000, null], ["descend", 10 + turn / 10000, null]],
+    requirements: [{ name: "healing", accepted: false, satisfiable: false, value: turn / 100, threshold: 1 + turn / 10000 }] });
+  for (let turn = 0; turn < 20; turn++) { time = turn * 100; records.decision(record(turn), 1); }
+  expect(lines).toHaveLength(1);
+  time = 29999;
+  records.decision(record(20), 1);
+  expect(lines).toHaveLength(1);
+  time = 30000;
+  records.decision(record(21), 1);
+  expect(JSON.parse(lines.at(-1)!)).toMatchObject({ repeats: 20, firstTurn: 1, lastTurn: 20 });
+  records.decision({ ...record(22), decision: "descend" }, 1);
+  records.decision({ ...record(23), decision: "descend", destination: 3 }, 1);
+  records.decision({ ...record(24), decision: "descend", destination: 3, candidates: [["descend", 10, "no-light"]] }, 1);
+  expect(lines).toHaveLength(5);
+});
+
+it("scales the repeat interval and compares candidate sets independent of order", () => {
+  let time = 0;
+  const lines: string[] = [];
+  const records = createDiagnosticLog((line) => lines.push(line), () => time);
+  const record = { event: "offer-set", character: 0, turn: 0, candidates: [["explore", 0, 0, 40, null], ["rest", 0, 0, 40, null]], exclusions: [["fight", "no-target"]] };
+  records.decision(record, 1.5);
+  time = 30000;
+  records.decision({ ...record, turn: 10, candidates: [...record.candidates].reverse() }, 1.5);
+  expect(lines).toHaveLength(1);
+  time = 45000;
+  records.decision({ ...record, turn: 20 }, 1.5);
+  expect(JSON.parse(lines.at(-1)!)).toMatchObject({ repeats: 1, firstTurn: 10, lastTurn: 10 });
+  records.decision({ ...record, turn: 21, exclusions: [["fight", "unsafe-route"]] }, 1.5);
+  expect(lines).toHaveLength(3);
+});
 
 it("keeps linked diagnostic parts below truncation without dropping unmet requirements", () => {
   const lines: string[] = [];
