@@ -2,7 +2,7 @@ import type { AgentCommand, AgentView, StoreItemView, StoreView } from "@rpgm-to
 import { describe, expect, it } from "vitest";
 import { FEAT, itemNamed, suppliedWorld, world, type World } from "../harness.js";
 import { DIRECTIONS } from "../grid.js";
-import { defaultPersona } from "../persona/persona.js";
+import { archetype, defaultPersona } from "../persona/persona.js";
 import type { Aim } from "../strategy/aims.js";
 import { emptyFlourishes } from "../learning/family-ways.js";
 import { aimPurchase } from "./aims-shop.js";
@@ -368,7 +368,7 @@ describe("home routing", () => {
       { ...itemNamed("a Scroll of Phase Door", 0), index: 1, price: 0, number: 5 },
     ] };
     const w = world({ map: ["#####", "#@.H#", "#####"], player: { cls: "Warrior", depth: 0, gold: 100 }, pack: [], stores: [home], worn: ["a Wooden Torch (5000 turns)"] });
-    const plan = townTripPlan(w.terrain, defaultPersona(), new Set(), () => {}, [], emptyFlourishes, undefined, undefined, UNKNOWN_HOME, () => {});
+    const plan = townTripPlan(w.terrain, archetype("coward"), new Set(), () => {}, [], emptyFlourishes, undefined, undefined, UNKNOWN_HOME, () => {});
     expect(plan.step(w.view, w.act)).toMatchObject({ code: "walk" });
     w.moveTo({ x: 3, y: 1 });
     expect(plan.step(w.view, w.act)).toMatchObject({ code: "shop-buy", args: { index: 0 } });

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { suppliedWorld, world, type WorldSpec } from "../harness.js";
+import { FEAT, itemNamed, suppliedWorld, world, type WorldSpec } from "../harness.js";
 import { defaultCfg } from "../settings.js";
 import type { Answer, ChoiceQuestion } from "./systemone.js";
 import { answerKeyOf, createGoalPlanner, escapeShare, GOAL_POLICY_VERSION, healthBand, QUESTION_PACK_VERSION, RECALL_WAIT_TURNS, recallPending, SAFETY_GOALS, threatIndex, townErrand, type GoalDigest } from "./goals.js";
@@ -5223,3 +5223,40 @@ it.each(["goal", "in_character", "chaos", "refusal"])("keeps a Jev-ranked %s beh
   const rules = createGoalPlanner({ cfg: defaultCfg(), terrain: w.terrain, persona, log: () => {} });
   expect(reflexed(rules.rules!(w.view, "empty breeder reserves")).plan.label).toBe("back away");
 });
+
+
+it("keeps town escape scrolls while a quiet departure is blocked", () => {
+  const w = world({ map: ["########", "#@.....#", "########"], player: { depth: 0, level: 2, maxLevel: 2, hp: 36, maxHp: 36 },
+    pack: ["5 Potions of Cure Light Wounds", "5 Scrolls of Phase Door", "5 Rations of Food", "3 Wooden Torches (5000 turns)"], worn: ["a Wooden Torch (5000 turns)"] });
+  const memory = createDecisionMemory(() => 0);
+  for (let i = 0; i < 30; i++) { memory.begin("wait", w.view); w.advance(10); memory.finish(w.view); }
+  const p = createGoalPlanner({ cfg: defaultCfg(), terrain: w.terrain, persona: defaultPersona(), log: () => {}, chaos: false, now: () => 0, decisionMemory: memory, focus: () => new Set(["phase"]) });
+  for (let i = 0; i < 35; i++) {
+    const q = reflexed(p.rules!(w.view, "quiet town"));
+    expect(q.plan.step(w.view, w.act)?.code).not.toBe("read");
+    q.plan.end?.(w.view);
+    w.advance(10);
+  }
+});
+
+it("reopens the supply shop after town reserves fall during the same visit", () => {
+  const stocked = ["5 Potions of Cure Light Wounds", "5 Rations of Food", "5 Wooden Torches (5000 turns)"];
+  const w = world({ map: ["#######", "#@A..>#", "#######"], player: { depth: 0, level: 2, maxLevel: 2, hp: 36, maxHp: 36, gold: 165 },
+    pack: stocked, worn: ["a Wooden Torch (5000 turns)"], stores: [{ feat: FEAT.ALCHEMY, featName: "Alchemy Shop", isHome: false,
+      owner: { name: "Bert", purse: 1000 }, stock: [{ ...itemNamed("40 Scrolls of Phase Door", 0), index: 0, number: 40, price: 15 }] }] });
+  w.moveTo({ x: 2, y: 1 });
+  const p = createGoalPlanner({ cfg: defaultCfg(), terrain: w.terrain, persona: archetype("coward"), log: () => {}, chaos: false });
+  const q = reflexed(p.rules!(w.view, "buy escapes"));
+  expect(q.plan.step(w.view, w.act)?.code).toBe("shop-buy");
+  w.setPack([...stocked, "20 Scrolls of Phase Door"]);
+  w.setPlayer({ gold: 90 });
+  expect(q.plan.step(w.view, w.act)?.code).toBe("shop-exit");
+  q.plan.end?.(w.view);
+  p.ask(w.view);
+  w.setPack(stocked);
+  w.advance(10);
+  const again = reflexed(p.rules!(w.view, "replace spent escapes"));
+  expect(again.answers["goal"]).toMatchObject({ choice: "shop" });
+  expect(again.plan.step(w.view, w.act)?.code).toBe("shop-buy");
+});
+

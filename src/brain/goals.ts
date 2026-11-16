@@ -56,7 +56,7 @@ import { descentEscapes, holdDescent } from "../strategy/hold.js";
 import { drive, nudgePursuits, pursuitFacts } from "../strategy/pursuits.js";
 import type { PurchaseKind } from "../strategy/judgment.js";
 import { breedersOverwhelm, createJourney, SEARCH_HP_FRACTION } from "../strategy/journey.js";
-import { deepDescentDepth, deepDescentReady, unknownScrollReady, gapFacts, identifyPreparation, missingPreparation, poisonRecovery, readinessThreshold, descentPolicy, restRestoresMana, supplyMargin, supplies, shallowDiveReady, shallowDiveChecks } from "../strategy/readiness.js";
+import { deepDescentDepth, deepDescentReady, unknownScrollReady, gapFacts, essentialNeeds, identifyPreparation, missingPreparation, poisonRecovery, readinessThreshold, descentPolicy, restRestoresMana, supplyMargin, supplies, shallowDiveReady, shallowDiveChecks } from "../strategy/readiness.js";
 import { birthConstraints, createManual, type BirthOption, type BirthRule } from "./manual.js";
 import type { Aim } from "../strategy/aims.js";
 import type { StoreMemory } from "../town/memory.js";
@@ -2033,6 +2033,7 @@ function createCharacterPlanner(options: GoalPlannerOptions): Planner<GoalDigest
   const grudgeNoticed = new Set<number>();
   const visitedShops = new Set<number>();
   let shopping: Plan | null = null;
+  let townStock = new Map<string, number>();
   /* Studies already tried, as "level:spell", so a study the game refused is not repeated. */
   const triedStudies = new Set<string>();
   const refusedWear = new Set<number>();
@@ -3606,6 +3607,16 @@ function createCharacterPlanner(options: GoalPlannerOptions): Planner<GoalDigest
       if (player.depth > 0) {
         visitedShops.clear();
         shopping = null;
+        townStock.clear();
+      } else {
+        const needs = essentialNeeds(view, persona);
+        if (needs.some((need) => need.have < need.want && need.have < (townStock.get(need.kind) ?? need.have))) {
+          visitedShops.clear();
+          shopping = null;
+          refused.delete("shop");
+          stalled.delete("shop");
+        }
+        townStock = new Map(needs.map((need) => [need.kind, need.have]));
       }
       if (player.dead || player.winner) return { handBack: player.dead ? "The character has died." : "The character has won." };
       if (journey.refreshReturn(view)) {
@@ -3764,6 +3775,7 @@ function createCharacterPlanner(options: GoalPlannerOptions): Planner<GoalDigest
         widenedReasons.add(reason);
         if (tellWiden) log(`goal: nothing to offer (light ${String(player.light)}, blind ${String(player.status.blind)}, confused ${String(player.status.confused)}, offered: ${tried.join(", ") || "none"}, stalled: ${[...stalled.keys()].join(", ") || "none"}, refused: ${[...refused.keys()].join(", ") || "none"})`);
         offeredWiden = true;
+        const reposition = player.depth > 0 || knownDownStairs(view, terrain).length > 0 && journey.checkedRoute(view, knownDownStairs(view, terrain)) === null;
         const wider = offersFor(s, cfg, terrain, persona, visitedShops, triedStudies, newLevel, recalling, true, saving, badFeeling, aims, [], emptyFlourishes(), undefined, undefined, exploreExhausted, usableGoal("shop"), quietArrival, refusedWear, lootView(view));
         /* A loop does not exhaust unknown ground when no other goal can make progress. */
         if (reachableFrontier(view, terrain) && !wider.some((o) => o.goal === "explore") && !walksIntoDeath(s, terrain, "explore")) wider.push({ goal: "explore", criteria: "Explore reachable unknown ground to earn experience at this depth.", risk: exposure(s) + 0.02 });
@@ -3782,14 +3794,14 @@ function createCharacterPlanner(options: GoalPlannerOptions): Planner<GoalDigest
             if (player.depth > 0 && usableGoal("leave_level") && journey.checkedRoute(view, stairs) !== null) {
               strandedRefresh = true;
               offers = [{ goal: "leave_level", criteria: "Take a checked staircase to leave the position where exploration failed.", risk: 0.02, survival: player.hp }];
-            } else if (canRead(view) && s.awake.length === 0 && s.unseenDamage === 0) {
+            } else if (reposition && canRead(view) && s.awake.length === 0 && s.unseenDamage === 0) {
               if (s.pack.descent.length > 0 && usableGoal("deep_descent") && player.hp >= player.maxHp * (1 - drive(persona) / 2)) offers = [{ goal: "deep_descent", criteria: "Read Deep Descent to leave the position where exploration failed.", risk: 0.2, survival: player.hp }];
               else if (s.pack.phase.length > 0 && usableGoal("phase")) offers = [{ goal: "phase", criteria: "Read Phase Door to find another route after exploration failed.", risk: 0.05, survival: player.hp }];
             }
           }
         }
         const idle = decisionMemory.facts(view, persona);
-        if (offers.length === 0 && idle.decisionsSinceProgress >= stuckThresholds(persona).repeat && canRead(view) && s.awake.length === 0 && s.unseenDamage === 0) {
+        if (reposition && offers.length === 0 && idle.decisionsSinceProgress >= stuckThresholds(persona).repeat && canRead(view) && s.awake.length === 0 && s.unseenDamage === 0) {
           if (s.pack.phase.length > 0 && usableGoal("phase")) offers.push({ goal: "phase", criteria: "Read Phase Door to leave this exhausted position and look for a route onward.", risk: 0.05 + 0.1 * (1 - drive(persona)), survival: player.hp });
           else if (s.pack.descent.length > 0 && usableGoal("deep_descent") && player.hp >= player.maxHp * (1 - drive(persona) / 2)) offers.push({ goal: "deep_descent", criteria: "Read Deep Descent after repeated failed exploration to reach fresh ground.", risk: 0.2 + 0.1 * (1 - drive(persona)), survival: player.hp });
         }
