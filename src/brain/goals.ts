@@ -869,7 +869,7 @@ function retreatStep(s: Situation, terrain: Terrain, flight: "any" | "down" | "n
     const route = escapeRoute(s, terrain, flight === "down" ? knownDownStairs(s.view, terrain) : knownStairs(s.view, terrain));
     if (route !== null) return route;
   }
-  if (s.view.player().status.confused > 0 || s.awake.some((monster) => steps(s.view.player().grid, monster.grid) <= 1 &&
+  if (s.view.player().status.confused > 0 || s.awake.some((monster) => monster.raceFlags.includes("UNIQUE") && steps(s.view.player().grid, monster.grid) <= 1 &&
     monster.speed > s.view.player().speed && !neverMoves(s.view, monster) && !disables(s, monster))) return null;
   const at = s.view.player().grid;
   const threats = s.threats.filter((m) => !m.asleep).map((m) => m.grid);

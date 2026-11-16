@@ -5095,3 +5095,17 @@ it("executes an actionable healing return before exploring more of DL2", () => {
   w.advance(20);
   expect(q.plan.step(w.view, w.act)?.code).toBe("ascend");
 });
+
+
+it.each([[35, 100], [18, 110]])("backs away from the soldier and eye at %i HP and speed %i", (hp, speed) => {
+  const w = world({ map: ["#########", "#.......#", "#...@...#", "#.......#", "#.......#", "#########"],
+    player: { cls: "Priest", depth: 2, level: 6, maxLevel: 6, hp, maxHp: 60, speed },
+    monsters: [
+      { grid: { x: 3, y: 1 }, race: "radiation eye", raceIndex: 1, level: 3, spellFlags: ["DRAIN_MANA"], knownSpellFlags: ["DRAIN_MANA"] },
+      { grid: { x: 5, y: 3 }, race: "soldier", raceIndex: 2, glyph: "p", level: 2 },
+    ], monsterRecall: (index) => index === 1 ? "It can gaze to reduce strength (1d6). It may cast spells which drain mana." : "It can hit to hurt (1d7) and hit to hurt (1d7)." });
+  const p = createGoalPlanner({ cfg: defaultCfg(), terrain: w.terrain, persona: defaultPersona(), log: () => {}, chaos: false });
+  const q = p.rules!(w.view, "losing contact");
+  expect(offered(q)).toContain("retreat");
+  expect("handBack" in q ? undefined : q.plan?.step(w.view, w.act)?.code).toBe("walk");
+});

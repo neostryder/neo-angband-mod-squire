@@ -586,3 +586,11 @@ it("keeps an unknown low-level human above the nuisance prior", () => {
       averageHp: 18, health: "unhurt", status: [], spellFrequency: null, innateFrequency: null } }]);
   expect(forecastExposure(w.view).upper).toBeLessThanOrEqual(5);
 });
+
+
+it("does not turn a learned mana drain into HP damage away from the eye", () => {
+  const w = world({ map: ["########", "#.@...e#", "########"],
+    monsters: [{ grid: { x: 6, y: 1 }, race: "radiation eye", level: 3, raceFlags: ["NEVER_MOVE"], spellFlags: ["DRAIN_MANA"], knownSpellFlags: ["DRAIN_MANA"] }],
+    monsterRecall: () => "It can gaze to reduce strength (1d6). It may cast spells which drain mana." });
+  expect(incomingDamage(w.view, undefined, 1, w.terrain).damage).toBe(0);
+});
