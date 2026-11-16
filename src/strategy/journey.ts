@@ -77,6 +77,18 @@ export function breedersOverwhelm(view: AgentView, terrain: Terrain, persona: Pe
   return overwhelmed;
 }
 
+export function fastPackOverwhelms(view: AgentView, persona: Persona | null): boolean {
+  const player = playerSnapshot(view);
+  const policy = descentPolicy(persona);
+  if (player.depth === 0 || player.level > Math.ceil(3 + 4 * (1 - policy.appetite))) return false;
+  const groups = new Map<string, number>();
+  for (const monster of monsterSnapshot(view)) {
+    if (!monster.visible || monster.speed <= player.speed || monster.raceFlags.includes("NEVER_MOVE")) continue;
+    groups.set(monster.race, (groups.get(monster.race) ?? 0) + 1);
+  }
+  return [...groups.values()].some((count) => count >= Math.ceil(1 + 2 * policy.appetite));
+}
+
 export function createJourney(terrain: Terrain, unseenDanger?: (view: AgentView) => boolean, levelsPersist: () => boolean = () => false, now: () => number = Date.now, log: (message: string) => void = () => {}, observedDamage: ReadonlyMap<string, number> = new Map(), immediateDive = true) {
   const pacing = createLevelPacing();
   const exploration = createExplorationPressure();
@@ -694,7 +706,7 @@ export function createJourney(terrain: Terrain, unseenDanger?: (view: AgentView)
     const growing = breederCounts.some((sample) => sample.count > 0 && count - sample.count >= Math.ceil(1 + 2 * boldness + patience) &&
       view.turn() - sample.turn >= actionTurns * (1 + 4 * patience));
     if (breederCounts.at(-1)?.turn !== view.turn()) breederCounts.push({ turn: view.turn(), count });
-    if (player.depth > 0 && growing) breederLevel = true;
+    if (player.depth > 0 && (growing || fastPackOverwhelms(view, persona))) breederLevel = true;
     if (player.depth > 0 && breedersOverwhelm(view, terrain, lastPersona, observedDamage)) breederLevel = true;
     return breederLevel;
   }
@@ -1287,7 +1299,7 @@ export function createJourney(terrain: Terrain, unseenDanger?: (view: AgentView)
       if (goal === "descend" && refreshReturn(view)) return act.descend();
       if (wide && goal === "explore" || goal === "explore" && searching(view)) return plan.step(view, act);
       if (breederLevel && goal === "explore") return explore({ view, act }, true);
-      if (breederLevel && (goal === "rest" || goal === "descend" || goal !== null && OPTIONAL.has(goal))) return refuse("breeder growth or the clearing forecast requires the exit route");
+      if (breederLevel && (goal === "rest" || goal === "descend" || goal !== null && OPTIONAL.has(goal))) return refuse("breeder growth, clearing cost or a fast pack requires the exit route");
       if (breederLevel && goal !== null && ["fight", "shoot", "throw_oil", "cast_attack", "aim_wand"].includes(goal)) {
         const target = pickTarget(monsterSnapshot(view), player.grid, { wakeSleepers: true, reach: AUTOFIGHT_REACH });
         if (target === null || goal === "fight" && steps(target.grid, player.grid) > 1) return refuse("the breeder exit permits melee only against an adjacent blocker");

@@ -5260,3 +5260,32 @@ it("reopens the supply shop after town reserves fall during the same visit", () 
   expect(again.plan.step(w.view, w.act)?.code).toBe("shop-buy");
 });
 
+
+it("walks the breeder stair search before clearing another adjacent replacement", () => {
+  const w = world({ map: ["##########", "#........#", "#..@....,#", "#........#", "##########"],
+    player: { cls: "Warrior", depth: 3, level: 5, maxLevel: 5, hp: 60, maxHp: 60, blows: 100, toDam: 10 },
+    pack: ["5 Potions of Cure Light Wounds", "3 Rations of Food"], worn: ["a Dagger (1d4) (+0,+0)", "a Wooden Torch (5000 turns)"],
+    monsters: [{ grid: { x: 4, y: 2 }, race: "giant white louse", level: 1, hp: 1, maxHp: 1, raceFlags: ["MULTIPLY"] }],
+    monsterRecall: () => "It can bite to hurt (1d1)." });
+  const p = createGoalPlanner({ cfg: defaultCfg(), terrain: w.terrain, persona: defaultPersona(), log: () => {}, chaos: false });
+  p.ask(w.view);
+  w.advance(40);
+  w.setMonsters([{ x: 4, y: 2 }, { x: 6, y: 1 }, { x: 7, y: 1 }, { x: 6, y: 3 }, { x: 7, y: 3 }].map((grid) => ({ grid, race: "giant white louse", level: 1, hp: 1, maxHp: 1, raceFlags: ["MULTIPLY"] })));
+  const q = reflexed(p.rules!(w.view, "growing breeders"));
+  expect(q.answers["goal"]).not.toMatchObject({ choice: "fight" });
+  expect(q.plan.step(w.view, w.act)?.code).toBe("walk");
+});
+
+it.each([false, true])("leaves a visible fast spider pack by the checked stairs with ranked play %s", (ranked) => {
+  const w = world({ map: ["############", "#..........#", "#<..@.....>#", "#..........#", "############"],
+    player: { cls: "Warrior", depth: 1, level: 2, maxLevel: 2, hp: 36, maxHp: 36, blows: 100 },
+    pack: ["5 Potions of Cure Light Wounds", "3 Scrolls of Phase Door", "5 Rations of Food"], worn: ["a Dagger (1d4) (+0,+0)", "a Wooden Torch (5000 turns)"],
+    monsters: [1, 2, 3].map((y) => ({ grid: { x: 8, y }, race: "cave spider", glyph: "S", speed: 115, level: 2, asleep: true, hp: 8, maxHp: 8 })) });
+  const p = createGoalPlanner({ cfg: defaultCfg(), terrain: w.terrain, persona: defaultPersona(), log: () => {}, chaos: false, reflex: !ranked });
+  const q = ranked ? p.ask(w.view) : p.rules!(w.view, "fast pack");
+  if ("handBack" in q) throw new Error(q.handBack);
+  const choice = "reflex" in q ? q : p.choose(pick("fight"), q.context, w.view, "Jev");
+  if (!("plan" in choice)) throw new Error(choice.handBack);
+  expect(choice.plan.label).toBe("take the stairs up");
+  expect(choice.plan.step(w.view, w.act)).toEqual({ code: "walk", dir: 4 });
+});

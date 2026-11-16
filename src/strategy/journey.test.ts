@@ -5,7 +5,7 @@ import { defaultCfg } from "../settings.js";
 import { newProgress } from "../progress.js";
 import { createGoalPlanner, type Goal, type Offer } from "../brain/goals.js";
 import { candidateAims } from "./aims.js";
-import { createJourney } from "./journey.js";
+import { createJourney, fastPackOverwhelms } from "./journey.js";
 import { invalidateHazards } from "../map.js";
 import { stuckThresholds } from "../brain/decision-memory.js";
 import { archetype, defaultPersona } from "../persona/persona.js";
@@ -2152,4 +2152,18 @@ describe("fresh character reserve returns", () => {
     const journey = createJourney(w.terrain);
     expect(journey.apply(offers("rest", "explore"), w.view, defaultPersona(), new Set(), false).some((offer) => offer.goal === "leave_level")).toBe(false);
   });
+});
+
+
+it("scales fast pack departure with appetite and ignores a lone or slower creature", () => {
+  const w = world({ map: ROOM, player: { depth: 1, level: 2, speed: 110 },
+    monsters: [3, 4].map((x) => ({ grid: { x, y: 1 }, race: "cave spider", speed: 115, level: 2 })) });
+  expect(fastPackOverwhelms(w.view, archetype("coward"))).toBe(true);
+  expect(fastPackOverwhelms(w.view, defaultPersona())).toBe(true);
+  expect(fastPackOverwhelms(w.view, archetype("diver"))).toBe(false);
+  w.setPlayer({ speed: 115 });
+  expect(fastPackOverwhelms(w.view, defaultPersona())).toBe(false);
+  w.setPlayer({ speed: 110 });
+  w.setMonsters([{ grid: { x: 3, y: 1 }, race: "cave spider", speed: 115, level: 2 }]);
+  expect(fastPackOverwhelms(w.view, defaultPersona())).toBe(false);
 });

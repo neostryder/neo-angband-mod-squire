@@ -251,7 +251,7 @@ export function forecastFight(frame: TacticalFrame, target: MonsterView, attack:
   const poisonTail = untreated ? Math.max(0, view.player().status.poisoned - horizon) : 0;
   const player = view.player();
   const cureView = { ...view, player: () => ({ ...player, hp: 0 }) };
-  const healing = !target.raceFlags.includes("UNIQUE") && loss.status === 0 && one.status === 0 && two.upper + reserve < player.hp && !untreated
+  const healing = !target.raceFlags.includes("UNIQUE") && !target.raceFlags.includes("MULTIPLY") && loss.status === 0 && one.status === 0 && two.upper + reserve < player.hp && !untreated
     ? readPack(view).heal.reduce((sum, potion) => {
       const count = view.inventory().find((item) => item.handle === potion.handle)?.number ?? 0;
       const restored = Math.min(healingAmount(cureView, potion), Math.max(0, player.maxHp - one.upper - reserve));

@@ -55,7 +55,7 @@ import { nudgeAims, steerOffers, type AimTag, type Steering } from "../strategy/
 import { descentEscapes, holdDescent } from "../strategy/hold.js";
 import { drive, nudgePursuits, pursuitFacts } from "../strategy/pursuits.js";
 import type { PurchaseKind } from "../strategy/judgment.js";
-import { breedersOverwhelm, createJourney, SEARCH_HP_FRACTION } from "../strategy/journey.js";
+import { breedersOverwhelm, createJourney, fastPackOverwhelms, SEARCH_HP_FRACTION } from "../strategy/journey.js";
 import { deepDescentDepth, deepDescentReady, unknownScrollReady, gapFacts, essentialNeeds, identifyPreparation, missingPreparation, poisonRecovery, readinessThreshold, descentPolicy, restRestoresMana, supplyMargin, supplies, shallowDiveReady, shallowDiveChecks } from "../strategy/readiness.js";
 import { birthConstraints, createManual, type BirthOption, type BirthRule } from "./manual.js";
 import type { Aim } from "../strategy/aims.js";
@@ -1023,6 +1023,7 @@ function walksIntoDeath(s: Situation, terrain: Terrain, goal: Goal): boolean {
       if (player.hp - contact.damage < Math.max(2, player.maxHp * 0.1) || contact.status > 0) return true;
     }
   }
+  if (goal === "explore" && s.breederExit === true && s.unseenDamage === 0) return false;
   if (s.threats.length === 0 && s.unseenDamage === 0) return false;
   const incoming = creatureDamageFor(s, s.view.player().grid, terrain);
   if (!(goal === "descend" && stairsUnderfoot(s, terrain)) && s.awake.some((monster) => !neverMoves(s.view, monster) && steps(player.grid, monster.grid) <= 1) && incoming > 0) return true;
@@ -3362,7 +3363,11 @@ function createCharacterPlanner(options: GoalPlannerOptions): Planner<GoalDigest
       s.awake.some((monster) => monster.raceFlags.includes("MULTIPLY") && steps(monster.grid, s.view.player().grid) <= 1);
     const stock = woundedBreederContact ? supplies(s.view) : null;
     const emptyBreederContact = stock !== null && stock.cures + stock.phase + stock.escapes === 0;
-    if (safetyOnly && !emptyBreederContact) return null;
+    if (safetyOnly && !emptyBreederContact && s.breederExit !== true) return null;
+    if (s.breederExit === true) {
+      if (offers.some((offer) => offer.goal === "leave_level" && (offer.survival ?? 0) > 0) && journey.exitWay(s.view) !== null) return { goal: "leave_level", why: "follow the checked population exit" };
+      if (journey.searching(s.view) && offers.some((offer) => offer.goal === "explore") && journey.canExplore(s.view, true)) return { goal: "explore", why: "walk the population exit search before clearing replacements" };
+    }
     if (s.view.player().status.confused > 0 && offers.some((offer) => offer.goal === "retreat" && offer.uncertain === true) &&
       !offers.some((offer) => offer.goal === "heal" && offer.forecast?.viable === true)) return { goal: "retreat", why: "try to leave losing contact while confused" };
     if (s.view.player().status.confused > 0 && offers.some((offer) => offer.goal === "heal" && (offer.survival ?? 0) > 0)) return { goal: "heal", why: "cure confusion before attempting a safe step" };
@@ -3394,7 +3399,7 @@ function createCharacterPlanner(options: GoalPlannerOptions): Planner<GoalDigest
     const lossBudget = s.view.player().hp * policy.risk;
     const affordableFight = attacks.some((offer) => offer.forecast?.viable === true && offer.forecast.scenarioLoss - (offer.forecast.healing ?? 0) * cureShare <= lossBudget);
     const cure = offers.find((offer) => offer.goal === "heal" && offer.forecast?.viable === true);
-    if (affordableFight && cure !== undefined && s.hpShare < escapeShare(persona, s.view.player().level)) return { goal: "heal", why: "spend a cure to finish the affordable fight" };
+    if (affordableFight && attacks.every((offer) => (offer.forecast?.scenarioLoss ?? Infinity) > lossBudget) && cure !== undefined && s.hpShare < escapeShare(persona, s.view.player().level)) return { goal: "heal", why: "spend a cure to finish the affordable fight" };
     const freeRetreat = offers.find((offer) => offer.goal === "retreat" && (offer.survival ?? 0) > 0 &&
       offer.forecast !== undefined && offer.forecast.scenarioLoss <= lossBudget && offer.forecast.scenarioLoss < damageFor(s).damage);
     if (s.unseenDamage === 0 && freeRetreat !== undefined && !affordableFight) return { goal: "retreat", why: s.hpShare < escapeShare(persona, s.view.player().level) ? "below the persona's recovery line" : "leave a fight outside the persona's loss budget" };
@@ -3407,7 +3412,6 @@ function createCharacterPlanner(options: GoalPlannerOptions): Planner<GoalDigest
       if (escape !== undefined) return { goal: escape.goal, why: "leave a fight outside the persona's loss budget" };
     }
     if (s.breederExit === true && journey.searching(s.view) && s.hpShare >= escapeShare(persona, s.view.player().level)) {
-      if (s.target !== null && steps(s.view.player().grid, s.target.grid) <= 1 && s.target.raceFlags.includes("MULTIPLY") && offers.some((offer) => offer.goal === "fight" && (offer.survival ?? 0) > 0)) return { goal: "fight", why: "clear the breeder blocking the stair search" };
       const escape = offers.find((offer) => ["phase", "teleport", "cast_escape"].includes(offer.goal) && (offer.survival ?? 0) > 0);
       if (escape !== undefined && damageFor(s).damage > s.view.player().hp * descentPolicy(persona).risk) return { goal: escape.goal, why: "break contact before the breeder stair search exceeds the persona's loss budget" };
       if (offers.some((offer) => offer.goal === "explore")) return { goal: "explore", why: "find a staircase away from the breeders" };
@@ -4043,8 +4047,11 @@ function createCharacterPlanner(options: GoalPlannerOptions): Planner<GoalDigest
       const failed = settleLoop(digest);
       const gate = digest.pack?.gate;
       const safety = reflexFor(digest.offers, personaOf(), digest.situation ?? "", view.turn(), options.orders?.passes(view) ?? new Set(), situationNow(view), true);
-      const survivalAllowed = safety === null ? null : new Set(digest.offers.filter((offer) => offer.goal === safety.goal ||
-        classOf(safety.goal) === "escape" && classOf(offer.goal) === "escape" && offer.forecast?.viable === true && (offer.survival ?? 0) > 0).map((offer) => offer.goal as string));
+      const populationSearch = safety?.why === "walk the population exit search before clearing replacements" || safety?.why === "follow the checked population exit";
+      const forcedStairs = populationSearch && safety?.goal === "leave_level" && fastPackOverwhelms(view, personaOf());
+      const survivalAllowed = safety === null ? null : new Set(digest.offers.filter((offer) => offer.goal === safety.goal || !forcedStairs && (
+        populationSearch && (offer.goal === "close_door" || classOf(offer.goal) === "escape" && (offer.survival ?? 0) > 0) ||
+        classOf(safety.goal) === "escape" && classOf(offer.goal) === "escape" && offer.forecast?.viable === true && (offer.survival ?? 0) > 0)).map((offer) => offer.goal as string));
       if (safety !== null) log(`goal: survival gate for ${safety.why}; choosing among ${[...survivalAllowed!].join(", ")}`);
       let allowed: ReadonlySet<string> | null = survivalAllowed;
       if (gate !== undefined) {
@@ -4171,7 +4178,7 @@ function createCharacterPlanner(options: GoalPlannerOptions): Planner<GoalDigest
       if (["explore", "rest", "fetch"].includes(plan.label) && takeDive(view)) return "A down staircase has a checked route and the dive policy calls for descent.";
       const exiting = journey.breederExit(view);
       /* A search for the missing staircase has to run; interrupting it every step was the loop. */
-      if (exiting && !(plan.label === "explore" && journey.searchingNow(view)) && ["explore", "rest", "fetch"].includes(plan.label)) return "Breeder growth or the clearing forecast marked this level for departure.";
+      if (exiting && !(plan.label === "explore" && journey.searchingNow(view)) && ["explore", "rest", "fetch"].includes(plan.label)) return "Breeder growth, clearing cost or a fast pack marked this level for departure.";
       const watched = plan as Partial<WatchedPlan> & { settle?: (v: AgentView) => void; goal?: Goal | null; lostActions?: (v: AgentView) => number; mismatch?: (v: AgentView) => string | null; dangerRose?: (v: AgentView) => string | null; travelWatch?: TravelWatch };
       watched.settle?.(view);
       /* Paralysis never shows at an input wait: the game skips the character's
