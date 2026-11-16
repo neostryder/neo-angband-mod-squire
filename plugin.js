@@ -4680,6 +4680,8 @@ function forecastWalk(frame, route, stair = false) {
   }
   const tile = view.cell(previous.x, previous.y);
   const checkedStair = stair && tile !== null && frame.context.terrain !== void 0 && (frame.context.terrain.isUpStair(tile.feat) || frame.context.terrain.isDownStair(tile.feat));
+  const poisonUnknown = checkedStair && player.status.poisoned > 0 && view.apiVersion.startsWith("2.");
+  const poisonHorizon = checkedStair && player.status.poisoned > 0 ? poisonUnknown ? 2 : Math.max(0, player.status.poisoned - route.length - 1) : 0;
   const contact = forecastExposure(view, previous, checkedStair ? 1 : 2, frame.context.terrain, pursuitFacts2(frame, monsters, route.length));
   if (checkedStair) {
     mean2 += contact.mean;
@@ -4687,23 +4689,23 @@ function forecastWalk(frame, route, stair = false) {
     worst = worst === null || contact.worst === null ? null : worst + contact.worst;
   }
   if (checkedStair && player.status.poisoned > 0) {
-    const tail = forecastExposure(view, previous, view.apiVersion.startsWith("2.") ? 2 : Math.max(0, player.status.poisoned - route.length - 1), frame.context.terrain, { ...frame.context.facts, monsters: [], unseenDamage: 0 });
+    const tail = forecastExposure(view, previous, poisonHorizon, frame.context.terrain, { ...frame.context.facts, monsters: [], unseenDamage: 0 });
     mean2 += tail.mean;
     upper += tail.upper;
     worst = worst === null || tail.worst === null ? null : worst + tail.worst;
   }
   const hidden = monsters.every((monster) => monster.raceFlags.includes("NEVER_MOVE") || !inLineOfFire(view, monster.grid, previous));
   const escaped = valid2 && (checkedStair || hidden && contact.upper === 0 && contact.status === 0);
-  const loss = { mean: mean2, upper, worst, status, unknown: escaped ? [] : ["pursuit"] };
+  const loss = { mean: mean2, upper, worst, status, unknown: [...escaped ? [] : ["pursuit"], ...poisonUnknown ? ["poison-duration"] : []] };
   return {
-    horizon: route.length + (checkedStair ? 1 : 2),
+    horizon: route.length + (checkedStair ? 1 : 2) + poisonHorizon,
     loss,
     after: player.hp - upper,
     viable: escaped && player.hp - upper >= Math.max(2, player.maxHp * 0.1) && status === 0,
     escaped,
     failure: valid2 ? 0 : 1,
     recontact: checkedStair ? 0 : contact.upper,
-    complete: valid2 && escaped,
+    complete: valid2 && escaped && !poisonUnknown,
     endpoint: checkedStair ? `stair:${key(previous)}` : escaped ? `recovery:${key(previous)}` : `position:${key(previous)}`
   };
 }

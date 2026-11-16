@@ -48,6 +48,15 @@ it("prices carried poison after a stair without pricing the old attacker after d
   expect(forecast.after).toBeLessThan(30);
 });
 
+it("keeps the priced poison horizon and unknown timer in a stair forecast", () => {
+  const w = world({ map: ["#####", "#<..#", "#####"], player: { depth: 2, hp: 30, maxHp: 30, status: { poisoned: 7 } } });
+  w.moveTo({ x: 1, y: 1 });
+  const forecast = () => forecastWalk(tacticalFrame(w.view, { terrain: w.terrain }), [], true);
+  expect(forecast()).toMatchObject({ horizon: 7, escaped: true, complete: true });
+  Object.assign(w.view, { apiVersion: "2.0.0" });
+  expect(forecast()).toMatchObject({ horizon: 3, escaped: true, complete: false, loss: { unknown: ["poison-duration"] } });
+});
+
 it("prices an unknown HP scenario with the same persona quantile as retaliation", () => {
   const w = world({ map: ROOM, player: { blows: 100 }, worn: ["a Dagger (1d4) (+0,+0)"], monsters: [{ grid: { x: 3, y: 2 }, level: 2,
     knownCombat: { averageHp: null, health: "unhurt", blows: [], status: [], spellFrequency: null, innateFrequency: null } }] });

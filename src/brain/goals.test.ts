@@ -2332,7 +2332,7 @@ describe("soak findings", () => {
     expect(choice.plan.step(w.view, w.act)).toEqual({ code: "walk", dir: 6 });
   });
 
-  it("explores past the leash when a survival shortfall blocks descent", () => {
+  it("keeps exploration and descent available despite a supply shortfall", () => {
     const w = suppliedWorld({ map: ["#######################", "#<@>.................,#", "#######################"], player: { cls: "Rogue", level: 2, maxLevel: 2, depth: 1, maxDepth: 1, hp: 14, maxHp: 14 } });
     const { p } = planner(w);
     const q = asked(p.ask(w.view));
@@ -4586,7 +4586,7 @@ describe("lab descent and breeder decisions", () => {
     expect(offered(planner(w, true).p.ask(w.view))).toContain("descend");
   });
 
-  it("uses the paced floor at a seen stair without waiting for another readiness answer", () => {
+  it("uses the checked shallow route without another readiness answer", () => {
     let time = 0;
     const w = suppliedWorld({ map: ["##########", "#<@....>,#", "##########"], player: { cls: "Warrior", depth: 5, maxDepth: 5, level: 6, maxLevel: 6 }, pack: ["a Scroll of Word of Recall"] });
     const p = createGoalPlanner({ cfg: defaultCfg(), terrain: w.terrain, log: () => {}, now: () => time });
@@ -4922,7 +4922,7 @@ describe("shared early dive policy", () => {
     expect(choice !== null && "plan" in choice ? choice.plan.step(w.view, w.act)?.code : null).toBe("walk");
   });
 
-  it.each([false, true])("forces a safe known descent after the persona delay when preparation is met and reflexes %s", (reflex) => {
+  it.each([false, true])("prioritizes a safe known descent through the persona assessment with reflexes %s", (reflex) => {
     let time = 0;
     const w = suppliedWorld({ map: ["########", "#<@..>,#", "########"], player: { cls: "Warrior", depth: 5, maxDepth: 5, level: 10, maxLevel: 10, hp: 100, maxHp: 100 } });
     const p = createGoalPlanner({ cfg: defaultCfg(), terrain: w.terrain, reflex, log: () => {}, persona: archetype("coward"), now: () => time });

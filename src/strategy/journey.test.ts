@@ -41,7 +41,7 @@ describe("round 13 town and descent progress", () => {
     expect(journey.guarded("descend", { label: "down", step: (_view, act) => act.descend() }).step(w.view, w.act)?.code ?? null).toBe(gap === "light" ? null : "descend");
   });
 
-  it("softens surplus reserves sooner for bold characters with evidence of readiness", () => {
+  it("does not delay a bold prepared descent longer than a cautious one", () => {
     const times = [archetype("coward"), defaultPersona(), archetype("diver")].map((persona) => {
       let time = 0;
       const w = world({ map: ["######", "#.@>.#", "######"], player: { depth: 1, level: 10, maxLevel: 10, hp: 100, maxHp: 100, gold: 0 }, pack: ["4 Rations of Food", "5 Flasks of Oil", "a Potion of Cure Light Wounds", "a Scroll of Phase Door"], worn: ["a Wooden Torch (5000 turns)"] });
@@ -1978,7 +1978,7 @@ describe("early dive progress guarantee", () => {
     expect(journey.dive(w.view).take).toBe(true);
   });
 
-  it.each(["hurt", "poison", "blind", "confused", "stun", "food", "light", "level", "hp", "monster", "sleeper", "recall"])("keeps the %s survival check after the deadline", (reason) => {
+  it.each(["hurt", "poison", "blind", "confused", "stun", "food", "light", "level", "hp", "monster", "sleeper", "recall"])("separates the %s physical check from preparation debt after the deadline", (reason) => {
     let time = 0;
     const w = suppliedWorld({ map: ["########", "#<@..>,#", "########"], player: { cls: "Warrior", depth: 5, level: 7, maxLevel: 7 } });
     const journey = createJourney(w.terrain, undefined, undefined, () => time);
