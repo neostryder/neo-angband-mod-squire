@@ -304,7 +304,7 @@ describe("stair reversal guards", () => {
     expect(journey.stairCommand(w.view, w.act.ascend())?.code).toBe("ascend");
   });
 
-  it("allows a visible attacker to demand an immediate return, then caps reversals even in danger", () => {
+  it("keeps an immediate escape executable after the quiet reversal allowance is spent", () => {
     let time = 0;
     const w = suppliedWorld({ map: ROOM, player: { depth: 1 } });
     const journey = createJourney(w.terrain, undefined, undefined, () => time);
@@ -317,9 +317,12 @@ describe("stair reversal guards", () => {
       w.setMonsters([{ grid: { x: depth === 2 ? 2 : 5, y: 1 }, race: "soldier", level: 6 }]);
       w.advance(10);
       const command = depth === 2 ? w.act.ascend() : w.act.descend();
-      expect(journey.stairCommand(w.view, command)?.code ?? null).toBe(flip < 3 ? command.code : null);
+      expect(journey.stairCommand(w.view, command)?.code).toBe(command.code);
     }
+    w.setMonsters([]);
+    expect(journey.stairCommand(w.view, w.act.descend())).toBeNull();
     time = 60001;
+    w.advance(10);
     expect(journey.stairCommand(w.view, w.act.descend())?.code).toBe("descend");
   });
 
@@ -336,6 +339,36 @@ describe("stair reversal guards", () => {
     expect(journey.safeDelay(w.view)).toBe(true);
     w.setMonsters([]);
     expect(journey.stairCommand(w.view, w.act.ascend())).toBeNull();
+  });
+});
+
+describe("encounter completion", () => {
+  it.each([2, 20])("refuses an exposed Recall countdown at %i HP", (hp) => {
+    const w = suppliedWorld({ map: ROOM, player: { depth: 1, hp, maxHp: 40 }, pack: ["a Scroll of Word of Recall"],
+      monsters: [{ grid: { x: 3, y: 1 }, race: "soldier", level: 6 }] });
+    const journey = createJourney(w.terrain);
+    journey.apply([], w.view, defaultPersona(), new Set(), false);
+    const plan = journey.guarded("recall_town", { label: "recall", step: (_view, act) => act.read(w.view.inventory()[0]!.handle) });
+    expect(plan.step(w.view, w.act)).toBeNull();
+    expect(plan.refusal?.()).toContain("countdown");
+  });
+
+  it("retains recovery after Phase until observed separation and rejects a damaged retreat", () => {
+    const w = suppliedWorld({ map: ["#########", "#<@....,#", "#########"], player: { depth: 1, hp: 20, maxHp: 40 } });
+    const journey = createJourney(w.terrain);
+    journey.apply([], w.view, defaultPersona(), new Set(), false);
+    journey.noteCommand("phase", w.act.read(1), w.view);
+    w.advance(10);
+    const out = journey.apply(offers("explore", "fetch", "descend", "rest"), w.view, defaultPersona(), new Set(), false);
+    expect(out.map((offer) => offer.goal)).not.toContain("fetch");
+    expect(out.map((offer) => offer.goal)).not.toContain("descend");
+    expect(out.map((offer) => offer.goal)).toContain("rest");
+    journey.noteCommand("retreat", w.act.move(6), w.view);
+    w.advance(10);
+    w.setPlayer({ hp: 18 });
+    w.setMonsters([{ grid: { x: 3, y: 1 }, race: "soldier", level: 6 }]);
+    const renewed = journey.apply([{ goal: "retreat", criteria: "back away", risk: 0.2, forecast: { meanLoss: 1, scenarioLoss: 2, after: 16, actions: 1, viable: false, complete: false, unknown: ["pursuit"] } }], w.view, defaultPersona(), new Set(), false);
+    expect(renewed.some((offer) => offer.goal === "retreat")).toBe(false);
   });
 });
 

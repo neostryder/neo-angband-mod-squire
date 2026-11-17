@@ -5,10 +5,19 @@ import { attackOptions, attackOutcome, healingAmount, healingPotion, healingStat
 import { readPack } from "./pack.js";
 import { forecastExposure } from "./threat-model.js";
 import { poisonRecovery } from "../strategy/readiness.js";
-import { assessEncounter, attackLaw, escapeAlternative, forecastFight, forecastHeal, forecastPhase, forecastRetreat, forecastWalk, stationaryTtk, tacticalFrame, tacticalKey } from "./forecast.js";
+import { assessEncounter, attackLaw, escapeAlternative, forecastFight, forecastHeal, forecastPhase, forecastRecall, forecastRetreat, forecastWalk, stationaryTtk, tacticalFrame, tacticalKey } from "./forecast.js";
 import { defaultPersona } from "../persona/persona.js";
 
 const ROOM = ["############", "#..........#", "#.@........#", "#..........#", "############"];
+
+it("prices Recall through its full countdown and requires a defensible wait", () => {
+  const w = world({ map: ROOM, player: { depth: 1, hp: 20, maxHp: 40 }, monsters: [{ grid: { x: 7, y: 2 }, level: 2 }], monsterRecall: () => "It can bite to hurt (1d4)." });
+  const forecast = () => forecastRecall(tacticalFrame(w.view, { terrain: w.terrain }), defaultPersona());
+  expect(forecast()).toMatchObject({ horizon: 35, actions: 35, viable: false, complete: false });
+  expect(forecast().scenarioLoss).toBeGreaterThan(20);
+  w.setMonsters([]);
+  expect(forecast()).toMatchObject({ viable: true, complete: true, endpoint: "recall:town" });
+});
 
 it("keeps known melee damage during approach without claiming an immediate kill", () => {
   const w = world({ map: ROOM, player: { blows: 100 }, worn: ["a Dagger (1d4) (+0,+0)"], monsters: [{ grid: { x: 6, y: 2 }, hp: 2, maxHp: 2 }] });

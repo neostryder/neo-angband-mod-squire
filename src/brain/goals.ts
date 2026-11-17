@@ -28,7 +28,7 @@ import { newProgress, type Progress } from "../progress.js";
 import { awakeInSight, inSight, pickTarget } from "../threat.js";
 import { travelTo } from "../travel.js";
 import { engineTravel } from "../travel-engine.js";
-import { forecastContext, assessEncounter, bindAttack, escapeAlternative, fightAlternative, forecastFight, forecastHeal, forecastPhase, forecastRetreat, forecastWalk, tacticalFrame, tacticalKey, type ActionBinding, type TacticalAlternative, type TacticalFrame } from "./forecast.js";
+import { forecastContext, assessEncounter, bindAttack, escapeAlternative, fightAlternative, forecastFight, forecastHeal, forecastPhase, forecastRecall, forecastRetreat, forecastWalk, tacticalFrame, tacticalKey, type ActionBinding, type TacticalAlternative, type TacticalFrame } from "./forecast.js";
 import { volleyAvailable, volleySteps, type RangedGoal } from "./volley.js";
 import { AUTOFIGHT_REACH, autofight } from "../missions/autofight.js";
 import { autoexplore } from "../missions/autoexplore.js";
@@ -1342,9 +1342,10 @@ export function offersFor(s: Situation, cfg: SquireCfg, terrain: Terrain, person
     add("wait", "Wait for the Word of Recall already read to take effect.", exposure(s) * 0.8, s.awake.length === 0);
   }
   /* A second reading cancels a recall already under way, so none is offered while one is pending. */
-  if (!recallActive && player.depth > 0 && recall !== null && (nearDeath || (fastUnique !== undefined && !immediateDanger(s)))) {
+  const recallForecast = recall === null ? undefined : forecastRecall(frame, persona);
+  if (!recallActive && player.depth > 0 && recall !== null && recallForecast?.viable === true && (nearDeath || (fastUnique !== undefined && !immediateDanger(s)))) {
     add("recall_town", `Read Word of Recall to leave the dungeon. It takes 15 to 34 turns (${turnsBand(15)} at best) to work and cannot stop the next blow.`, exposure(s));
-  } else if (!recallActive && player.depth > 0 && recall !== null && lowOnSupplies(needs) && tripPays && !immediateDanger(s)) {
+  } else if (!recallActive && player.depth > 0 && recall !== null && recallForecast?.viable === true && lowOnSupplies(needs) && tripPays && !immediateDanger(s)) {
     const low = needs.filter((n) => n.kind !== "recall" && n.have < (n.kind === "healing" ? 2 : n.kind === "phase" ? 1 : n.hungry ? 1 : 0));
     add("recall_town", `Read Word of Recall to return to town and restock. The character is low on ${low.map((n) => n.name).join(", ")}.`, townRisk);
   }
@@ -1715,7 +1716,8 @@ export function offersFor(s: Situation, cfg: SquireCfg, terrain: Terrain, person
     const offer = out[i]!;
     let evaluated: TacticalAlternative | undefined;
     let action = offer.action;
-    if (offer.goal === "phase" || offer.goal === "teleport" || offer.goal === "cast_escape") {
+    if (offer.goal === "recall_town") evaluated = recallForecast;
+    else if (offer.goal === "phase" || offer.goal === "teleport" || offer.goal === "cast_escape") {
       const source = offer.goal === "phase" ? s.pack.phase[0] : offer.goal === "cast_escape" ? s.pack.escapeSpell[0] : s.pack.teleport.find((item) => !/Teleport Level/i.test(item.name));
       const fail = source === undefined ? null : "sidx" in source ? (view.spellInfo?.(source.sidx)?.failChance ?? source.fail) / 100 : /Staff/i.test(source.name) ? (deviceFail(view, source) ?? 50) / 100 : 0;
       evaluated = escapeAlternative(forecastPhase(frame, fail, offer.goal === "teleport"));
@@ -2431,6 +2433,7 @@ function createCharacterPlanner(options: GoalPlannerOptions, character: number, 
       }
       if (command === null && unsafe === null && (issued === 0 || offeredCommand !== null || plan.refusal?.() != null)) refusal(v, offeredCommand, plan.refusal?.() ?? (refusedItem ? "item-refused-on-this-floor" : distrustedCommand ? "inherited-item-distrust" : offeredCommand !== null ? "stair-reversal-guard" : "no-executable-command"));
       if (command !== null) {
+        journey.noteCommand(goal, command, v);
         const player = v.player();
         const id = `${decision}.${String(++commandId)}`;
         const record = { event: "action-command", id, character, decision, frame, token: v.inputToken?.() ?? null, turn: v.turn(), depth: player.depth, levelId: v.knownLevel?.()?.levelId ?? null, goal, command };
@@ -3033,6 +3036,8 @@ function createCharacterPlanner(options: GoalPlannerOptions, character: number, 
          * leads somewhere safer, and only backs up a few steps when not. */
         const flight = retreatStairs(situationNow(view), terrain, offeredWiden, escapeShare(personaOf(), view.player().level));
         const depth = view.player().depth;
+        let hp = view.player().hp;
+        let turn = view.turn();
         return stepsPlan("back away", view, (ctx, i) => {
           if (ctx.view.player().depth !== depth) return null;
           const here = ctx.view.player().grid;
@@ -3042,6 +3047,10 @@ function createCharacterPlanner(options: GoalPlannerOptions, character: number, 
           if (flight === "none" && i >= RETREAT_STEPS) return null;
           const checked = retreatStep(situationNow(ctx.view), terrain, flight);
           if (checked === null) return null;
+          const continuation = forecastRetreat(tacticalFrame(ctx.view, combatContext(situationNow(ctx.view))), checked.at);
+          if (ctx.view.turn() > turn && (ctx.view.player().hp < hp || !continuation.forecast.escaped && continuation.forecast.recontact > 0)) return null;
+          hp = ctx.view.player().hp;
+          turn = ctx.view.turn();
           const dir = directionToward(here, checked.at);
           if (dir === null) return null;
           return isClosedDoor(ctx.view, terrain, checked.at) ? ctx.act.open(dir) : ctx.act.move(dir);
@@ -4201,6 +4210,7 @@ function createCharacterPlanner(options: GoalPlannerOptions, character: number, 
           })[0];
           const fallback = fallbackOffer?.goal;
           if (fallback === undefined) return ownChoice(digest, view);
+          if (candidates.every((offer) => offer.forecast?.viable === false)) log(`goal: least-loss fallback (${fallback}); every executable forecast is nonviable`);
           log(`goal: none fit in danger, taking the survival fallback (${fallback})`);
           digest.fallback = fallback;
           settleFallback(view);

@@ -900,20 +900,20 @@ describe("third soak survival regressions", () => {
     expect(plan.step(w.view, w.act)).toEqual({ code, args: { handle: 1 } });
   });
 
-  it("offers recall without gold in the priest's last recorded situation and fights during immediate danger", () => {
+  it("excludes the priest's lethal Recall countdown and retains a least-loss fallback", () => {
     const w = world({ map: CORRIDOR, player: { cls: "Priest", level: 1, hp: 0, maxHp: 13, sp: 1, maxSp: 2, gold: 0 },
       monsters: [naga, { grid: { x: 5, y: 1 }, race: "cutpurse", level: 2 }], pack: ["a Scroll of Word of Recall"] });
     const { p, logged } = planner(w);
     const q = asked(p.ask(w.view));
-    expect(q.context.offers.find((o) => o.goal === "recall_town")?.criteria).toContain("15 to 34 turns");
+    expect(q.context.offers.some((o) => o.goal === "recall_town")).toBe(false);
     expect(fallback(w, p).step(w.view, w.act)).toEqual({ code: "melee", dir: 6 });
     expect(logged).toContain("goal: none fit in danger, taking the survival fallback (fight)");
   });
 
-  it("uses recall before the priest's naga reaches melee range", () => {
+  it("backs away before the priest's naga reaches melee range instead of starting Recall", () => {
     const w = world({ map: CORRIDOR, player: { cls: "Priest", level: 1, hp: 1, maxHp: 13, gold: 0 },
       monsters: [{ ...naga, grid: { x: 5, y: 1 } }], pack: ["a Scroll of Word of Recall"] });
-    expect(fallback(w).step(w.view, w.act)).toEqual({ code: "read", args: { handle: 1 } });
+    expect(fallback(w).step(w.view, w.act)).toEqual({ code: "walk", dir: 4 });
   });
 
   it("withholds Deep Descent from an unprepared priest even before contact", () => {

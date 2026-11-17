@@ -52,6 +52,17 @@ export function escapeAlternative(escape: EscapeForecast, actions = 1): Tactical
     meanLoss: escape.loss.mean, scenarioLoss: escape.loss.upper, after: escape.after, actions, viable: escape.viable, unknown: escape.loss.unknown };
 }
 
+/** Recall must fund the reading action and the longest displayed countdown in place. */
+export function forecastRecall(frame: TacticalFrame, persona: Persona | null): TacticalAlternative {
+  const player = frame.view.player();
+  const horizon = 35;
+  const loss = forecastExposure(frame.view, player.grid, horizon, frame.context.terrain, frame.context.facts);
+  const reserve = player.maxHp * (0.05 + 0.15 * (persona?.sliders.selfpreservation ?? 55) / 100);
+  const viable = player.hp - loss.upper >= reserve && loss.status === 0 && loss.unknown.length === 0;
+  return { horizon, endpoint: "recall:town", complete: viable, escaped: viable, recontact: loss.upper,
+    meanLoss: loss.mean, scenarioLoss: loss.upper, after: player.hp - loss.upper, actions: horizon, viable, unknown: loss.unknown };
+}
+
 export interface FightForecast {
   readonly hpScenario: number;
   readonly horizon: number;
