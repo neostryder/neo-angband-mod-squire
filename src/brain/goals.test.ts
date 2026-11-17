@@ -58,6 +58,26 @@ it("closes one engagement on a public kill event with its oil expenditure", () =
   expect(episodes[0]).toMatchObject({ target: { id: 1 }, accepted: true, result: "kill", expenditure: { oil: 1 }, elapsedTurns: 10 });
 });
 
+it("retains observed mana spending when recovery later refills it within an engagement", () => {
+  const w = world({ map: ["########", "#<@....#", "########"], player: { cls: "Mage", depth: 1, level: 1, maxLevel: 1, sp: 4, maxSp: 4 }, pack: ["Magic for Beginners"],
+    spells: [{ name: "Magic Missile", sidx: 0, mana: 2, fail: 0 }], monsters: [{ id: 1, grid: { x: 5, y: 1 }, hp: 12, maxHp: 12, raceFlags: ["NEVER_BLOW"] }] });
+  const { p, logged } = planner(w);
+  const q = asked(p.ask(w.view));
+  const choice = p.choose(pick("cast_attack"), q.context, w.view);
+  if (!("plan" in choice)) throw new Error("expected a spell");
+  expect(choice.plan.step(w.view, w.act)?.code).toBe("cast");
+  w.advance(10);
+  w.setPlayer({ sp: 2 });
+  p.observe?.(w.view);
+  w.setPlayer({ sp: 4 });
+  w.setMonsters([]);
+  Object.assign(w.view, { combatEvents: () => [{ attacker: "player", target: { monster: 1 }, kind: "spell", hit: true, died: true, grid: { x: 5, y: 1 } }] });
+  p.observe?.(w.view);
+  const episode = logged.filter((line) => line.includes('"event":"combat-episode"')).map((line) => JSON.parse(line));
+  expect(episode).toHaveLength(1);
+  expect(episode[0].expenditure.mana).toBe(2);
+});
+
 it("ends the old character history before an identical external replacement and logs actual participation", () => {
   const w = world({ map: ["#######", "#<@..,#", "#######"], player: { depth: 1, level: 1, maxLevel: 1, exp: 0, maxExp: 0 } });
   let identity = "first";

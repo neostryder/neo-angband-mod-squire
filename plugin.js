@@ -11847,8 +11847,6 @@ function createCharacterPlanner(options, character, records) {
     if (episode === null) return;
     const before = episode;
     episode = null;
-    const facts = measurements(view);
-    const stock = supplies(view);
     writeRecord(log, {
       event: "combat-episode",
       id: before.id,
@@ -11862,13 +11860,11 @@ function createCharacterPlanner(options, character, records) {
       elapsedTurns: Math.max(0, view.turn() - before.turn),
       elapsedMs: Math.max(0, (options.now ?? Date.now)() - before.at),
       hpDelta: view.player().hp - before.hp,
-      expenditure: { oil: Math.max(0, before.oil - facts.offense.oil), missiles: Math.max(0, before.missiles - facts.offense.missiles), cures: Math.max(0, before.cures - stock.cures), escapes: Math.max(0, before.escapes - facts.actualEscapes.scrolls - (facts.actualEscapes.charges ?? 0)), mana: Math.max(0, before.mana - view.player().sp) }
+      expenditure: before.expenditure
     });
   }
   function beginEpisode(view, target, offer) {
     if (episode !== null || target === null || !target.visible || view.player().depth === 0) return;
-    const facts = measurements(view);
-    const stock = supplies(view);
     episode = {
       id: `e${String(character)}:${String(++episodeId)}`,
       target: { id: target.id, race: target.race },
@@ -11876,11 +11872,7 @@ function createCharacterPlanner(options, character, records) {
       turn: view.turn(),
       at: (options.now ?? Date.now)(),
       hp: view.player().hp,
-      oil: facts.offense.oil,
-      missiles: facts.offense.missiles,
-      cures: stock.cures,
-      escapes: facts.actualEscapes.scrolls + (facts.actualEscapes.charges ?? 0),
-      mana: view.player().sp,
+      expenditure: { oil: 0, missiles: 0, cures: 0, escapes: 0, mana: 0 },
       accepted: false,
       reason: offer?.forecast?.viable === false ? "encounter-forecast-nonviable" : "exit-or-recovery-preferred"
     };
@@ -11920,6 +11912,14 @@ function createCharacterPlanner(options, character, records) {
       const before = pendingAction;
       pendingAction = null;
       const delta = resources(view).map((count2, index) => count2 - before.resources[index]);
+      if (episode !== null) {
+        const after = measurements(view);
+        episode.expenditure.oil += Math.max(0, before.facts.offense.oil - after.offense.oil);
+        episode.expenditure.missiles += Math.max(0, before.facts.offense.missiles - after.offense.missiles);
+        episode.expenditure.cures += Math.max(0, -delta[0]);
+        episode.expenditure.escapes += Math.max(0, before.facts.actualEscapes.scrolls + (before.facts.actualEscapes.charges ?? 0) - after.actualEscapes.scrolls - (after.actualEscapes.charges ?? 0));
+        episode.expenditure.mana += Math.max(0, before.mana - player.sp);
+      }
       const elapsed = view.turn() - before.turn;
       const changed = elapsed !== 0 || player.depth !== before.depth || player.hp !== before.hp || player.gold !== before.gold || key(player.grid) !== before.grid || delta.some((count2) => count2 !== 0);
       const interrupted = !changed || elapsed === 0 || before.command === "walk" && key(player.grid) === before.grid || actionSituation(view) !== before.situation;
@@ -12321,7 +12321,7 @@ function createCharacterPlanner(options, character, records) {
         const situation = actionSituation(v);
         const routine = goal === "explore" && ["walk", "search", "hold"].includes(command.code) && !v.monsters().some((monster) => monster.visible);
         const emitted = records.actionCommand(record6, situation, routine);
-        pendingAction = { id, decision: decision2, frame, goal, command: command.code, turn: v.turn(), depth: player.depth, hp: player.hp, gold: player.gold, grid: key(player.grid), resources: resources(v), record: record6, emitted, situation };
+        pendingAction = { id, decision: decision2, frame, goal, command: command.code, turn: v.turn(), depth: player.depth, hp: player.hp, gold: player.gold, grid: key(player.grid), resources: resources(v), facts: measurements(v), mana: player.sp, record: record6, emitted, situation };
         idleWaits = goal === "wait" || goal === "endure" ? idleWaits + 1 : 0;
         quietTactics = ["wait", "endure", "step_aside"].includes(goal ?? "") && v.player().hp >= tacticHp ? quietTactics + 1 : 0;
         tacticHp = v.player().hp;
