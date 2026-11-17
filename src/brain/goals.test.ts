@@ -1961,8 +1961,9 @@ describe("town goals", () => {
   });
 
   it("offers town stairs after a shop has no stock to read", () => {
-    const w = suppliedWorld({ map: ["######", "#@>A##", "######"], player: { depth: 0, gold: 100 }, pack: ["a Scroll of Word of Recall"] });
+    const w = suppliedWorld({ map: ["######", "#@>A##", "######"], player: { depth: 0, gold: 100 }, pack: ["a Scroll of Word of Recall", "6 Flasks of Oil"] });
     const { p } = planner(w);
+    w.setPack(["2 Potions of Cure Light Wounds", "2 Scrolls of Phase Door", "5 Rations of Food", "6 Flasks of Oil"]);
     const q = asked(p.ask(w.view));
     expect(offered(q)).toContain("shop");
     expect(offered(q)).not.toContain("descend");
@@ -1975,9 +1976,10 @@ describe("town goals", () => {
     expect(goals).toContain("descend");
   });
 
-  it("offers town stairs when a shop plan made no progress", () => {
-    const w = suppliedWorld({ map: ["######", "#@>A##", "######"], player: { depth: 0, cls: "Blackguard", hp: 30, maxHp: 60, sp: 0, maxSp: 3 } });
+  it("recovers before a reduced town departure when a shop plan made no progress", () => {
+    const w = suppliedWorld({ map: ["######", "#@>A##", "######"], player: { depth: 0, cls: "Blackguard", hp: 30, maxHp: 60, sp: 0, maxSp: 3 }, pack: ["6 Flasks of Oil"] });
     const { p } = planner(w);
+    w.setPack(["2 Potions of Cure Light Wounds", "2 Scrolls of Phase Door", "5 Rations of Food", "6 Flasks of Oil"]);
     const q = asked(p.ask(w.view));
     const choice = p.choose(pick("shop"), q.context, w.view);
     if (!("plan" in choice)) throw new Error("expected a shop plan");
@@ -1986,7 +1988,9 @@ describe("town goals", () => {
     const goals = offered(p.ask(w.view));
     expect(goals).toContain("rest");
     expect(goals).not.toContain("shop");
-    expect(goals).toContain("descend");
+    expect(goals).not.toContain("descend");
+    w.setPlayer({ hp: 60 });
+    expect(offered(p.ask(w.view))).toContain("descend");
   });
 
   it("keeps exploring town when every visible grid is explored but the stairs are unknown", () => {
@@ -4970,7 +4974,7 @@ describe("shared early dive policy", () => {
 
   it.each([false, true])("prioritizes a safe known descent through the persona assessment with reflexes %s", (reflex) => {
     let time = 0;
-    const w = suppliedWorld({ map: ["########", "#<@..>,#", "########"], player: { cls: "Warrior", depth: 5, maxDepth: 5, level: 10, maxLevel: 10, hp: 100, maxHp: 100 } });
+    const w = suppliedWorld({ map: ["########", "#<@..>,#", "########"], player: { cls: "Warrior", depth: 5, maxDepth: 5, level: 10, maxLevel: 10, hp: 100, maxHp: 100 }, pack: ["6 Flasks of Oil"] });
     const p = createGoalPlanner({ cfg: defaultCfg(), terrain: w.terrain, reflex, log: () => {}, persona: archetype("coward"), now: () => time });
     p.ask(w.view);
     if (!reflex) expect(p.trigger(w.view, { label: "explore", step: () => null })).toBeNull();

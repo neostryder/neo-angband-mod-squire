@@ -221,14 +221,14 @@ describe("town readiness reads drive", () => {
     expect(readinessExtra(archetype("berserker"))).toBe(0);
     expect(readinessExtra(null)).toBe(1);
     expect(readinessExtra(archetype("tourist"))).toBe(2);
-    const w = world({ map: ROOM, player: { depth: 0, light: 1 }, pack: ["a Potion of Cure Light Wounds", "a Scroll of Phase Door", "2 Rations of Food", "a Wooden Torch (5000 turns)"], worn: ["a Wooden Torch (5000 turns)"] });
+    const w = world({ map: ROOM, player: { depth: 0, light: 1 }, pack: ["3 Potions of Cure Light Wounds", "3 Scrolls of Phase Door", "5 Flasks of Oil", "2 Rations of Food", "a Wooden Torch (5000 turns)"], worn: ["a Wooden Torch (5000 turns)"] });
     expect(missingEssentials(w.view, archetype("berserker"))).toEqual([]);
-    expect(missingEssentials(w.view, archetype("tourist")).map((need) => need.kind)).toEqual(expect.arrayContaining(["healing", "phase", "food"]));
+    expect(missingEssentials(w.view, archetype("tourist")).map((need) => need.kind)).toEqual(expect.arrayContaining(["protection", "food"]));
   });
 
   it("keeps today's wants and wording for the default persona", () => {
     const w = world({ map: ROOM, player: { depth: 0, light: 0 } });
     expect(missingEssentials(w.view, defaultPersona()).map((need) => need.reason)).toEqual(missingEssentials(w.view).map((need) => need.reason));
-    expect(missingEssentials(w.view).map((need) => need.reason)).toEqual(expect.arrayContaining(["two healing potions", "two usable Phase Doors", "two food units"]));
+    expect(missingEssentials(w.view).map((need) => need.reason)).toEqual(expect.arrayContaining(["three healing potions", "three usable Phase Doors", "two food units"]));
   });
 });

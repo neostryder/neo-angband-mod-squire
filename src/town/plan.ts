@@ -238,7 +238,21 @@ export function townTripPlan(terrain: Terrain, persona: Persona | null, visited:
         const order = purchaseOrder?.() ?? null;
         const needs = basketNeeds(view, supplyNeeds(view, pack, persona, flourishes().darkLesson), persona);
         const starterPending = needs.some((need) => need.essential && need.have < need.want);
-        const list = shoppingList(needs, store, view.player().gold, persona, order);
+        const otherShops = shopEntrances(view, terrain).filter((shop) => shop.feat !== cell.feat && !visited.has(shop.feat));
+        const openingReserve = view.player().level <= 5 && view.player().maxDepth < 5 ? needs.reduce((sum, need) => {
+          const shop = otherShops.find((entrance) => storesFor(need.kind).includes(entrance.name));
+          if (shop === undefined || need.have >= need.want) return sum;
+          const memory = current?.storeMemory?.find((entry) => entry.feat === shop.feat && stockConfidence(entry, view.turn()) > 0);
+          const price = memory === undefined ? PRICE_FLOOR[need.kind] : Math.min(...memory.stock.filter((item) => item.count > 0 && matchesSupplyName(item.name, need.name)).map((item) => item.price));
+          const quantity = need.kind === "healing" || need.kind === "phase" ? Math.max(0, 1 - need.have) : need.essential ? need.want - need.have : 0;
+          return sum + (Number.isFinite(price) ? quantity * price : 0);
+        }, 0) : 0;
+        const firstCurrent = needs.filter((need) => need.essential && need.have === 0 && storesFor(need.kind).includes(store.featName)).reduce((sum, need) => {
+          const price = Math.min(...store.stock.filter((item) => item.number > 0 && item.price !== undefined && item.price > 0 && matchesSupplyName(shownName(item) ?? "", need.name)).map((item) => item.price!));
+          return sum + (Number.isFinite(price) ? price : 0);
+        }, 0);
+        const held = Math.min(openingReserve, Math.max(0, view.player().gold - firstCurrent));
+        const list = shoppingList(needs, store, Math.max(0, view.player().gold - held), persona, order);
         const purchase = list[0];
         /* With the supplies settled, the gold on hand can fund the top aim, unless the persona chose to keep it. */
         const saving = order !== null && order.includes("save") && order.indexOf("save") < (order.includes("gear") ? order.indexOf("gear") : order.length);
@@ -271,27 +285,29 @@ export function townTripPlan(terrain: Terrain, persona: Persona | null, visited:
         log(`shop: done in the ${store.featName} with ${String(view.player().gold)} gold (${shelf})`);
         return act.shopExit();
       }
-      const next = neededEntrances(view, terrain, persona, visited, currentAims, flourishes(), current?.storeMemory, homeMemory.current())[0];
+      const entrances = neededEntrances(view, terrain, persona, visited, currentAims, flourishes(), current?.storeMemory, homeMemory.current());
+      const next = entrances[0];
       if (next === undefined) {
         log("shop: no shop left with anything needed");
         return null;
       }
       /* Walk around a townsperson where the streets allow it. */
       const occupied = (grid: { readonly x: number; readonly y: number }) => view.monsters().some((monster) => monster.visible && monster.grid.x === grid.x && monster.grid.y === grid.y);
-      const travel = travelTo({ view, act, terrain, cfg: defaultCfg(), progress, log: () => {} }, [next], occupied);
+      const approaches = entrances.filter((entrance) => entrance.feat === next.feat);
+      const travel = travelTo({ view, act, terrain, cfg: defaultCfg(), progress, log: () => {} }, approaches, occupied);
       if (travel.kind === "step") {
         waited.delete(next.feat);
         return travel.command;
       }
-      if (travel.kind === "unreachable" && searchSteps < 100) {
+      if (travel.kind === "unreachable") {
         /* Mapped shop doors can be disconnected from the streets remembered after a respawn. */
         const enter = (grid: Loc) => {
           const square = view.cell(grid.x, grid.y);
           return square !== null && (square.known || square.inView) && square.passable && !square.trap &&
             !terrain.isHarmful(square.feat) && !occupied(grid) && !refusedSteps.has(key(grid));
         };
-        const direct = flowFrom({ goals: [next], canEnter: enter });
-        const candidates = frontiers(view, terrain).filter((grid) => !searched.has(`${String(next.feat)}:${key(grid)}`) && enter(grid));
+        const direct = flowFrom({ goals: approaches, canEnter: enter });
+        const candidates = searchSteps >= 100 ? [] : frontiers(view, terrain).filter((grid) => !searched.has(`${String(next.feat)}:${key(grid)}`) && enter(grid));
         searched.add(`${String(next.feat)}:${key(at)}`);
         const field = Number.isFinite(direct.distance(at)) ? direct : flowFrom({ goals: candidates.filter((grid) => key(grid) !== key(at)), canEnter: enter });
         const direction = stepDown(field, at, (grid) => enter(grid) && (isWalkable(view, terrain, grid) || view.cell(grid.x, grid.y)?.inView === true));

@@ -5,6 +5,25 @@ import { defaultPersona } from "../persona/persona.js";
 import { lowOnSupplies, supplyNeeds } from "./needs.js";
 
 describe("town supplies", () => {
+  it.each(["Warrior", "Blackguard", "Paladin", "Rogue", "Mage", "Necromancer", "Priest", "Druid"])("provisions offensive oil for a starting %s even with a learned spell", (cls) => {
+    const w = world({ map: ["@"], player: { depth: 0, cls, sp: 5, maxSp: 5 }, spells: [{ name: "Magic Missile", sidx: 0, mana: 1 }], worn: ["a Wooden Torch (5000 turns)"] });
+    const needs = supplyNeeds(w.view, readPack(w.view), defaultPersona());
+    expect(needs.find((need) => need.kind === "oil")).toMatchObject({ want: ["Mage", "Necromancer", "Priest", "Druid"].includes(cls) ? 8 : 6, have: 0, essential: true });
+    expect(needs.find((need) => need.kind === "healing")?.want).toBe(3);
+    expect(needs.find((need) => need.kind === "phase")?.want).toBe(3);
+    expect(needs.find((need) => need.kind === "light")?.want).toBe(0);
+  });
+
+  it("allocates matching Ranger ammunition and offensive oil above lantern fuel", () => {
+    const w = world({ map: ["@"], player: { depth: 0, cls: "Ranger" }, worn: ["a Short Bow", "a Lantern (7500 turns)"], pack: ["7 Arrows", "2 Bolts", "a Flask of Oil"] });
+    const needs = supplyNeeds(w.view, readPack(w.view), defaultPersona());
+    expect(needs.find((need) => need.kind === "ammo")).toMatchObject({ want: 20, have: 7, essential: true });
+    expect(needs.find((need) => need.kind === "oil")).toMatchObject({ want: 4, have: 1 });
+    w.setPlayer({ light: 0 });
+    Object.assign(w.view, { equipment: () => [{ ...w.view.inventory()[2]!, name: "a Lantern (10 turns)", tval: 17, timeout: 10 }] });
+    const withoutBow = supplyNeeds(w.view, readPack(w.view), defaultPersona());
+    expect(withoutBow.find((need) => need.kind === "oil")!.want).toBeGreaterThan(6);
+  });
   it("wants no recall scroll before the next intended descent can reach level 5", () => {
     const shallow = world({ map: ["###", "#@#", "###"], player: { maxDepth: 3 } });
     expect(supplyNeeds(shallow.view, readPack(shallow.view), null).find((n) => n.kind === "recall")?.want).toBe(0);
@@ -46,8 +65,8 @@ describe("town supplies", () => {
   });
 
   it("keeps scroll supplies for a dark warrior and lowers healing only for a usable healing spell", () => {
-    const warrior = world({ map: ["@"], player: { cls: "Warrior", level: 1, light: 0, depth: 0 } });
-    const priest = world({ map: ["@"], player: { cls: "Priest", level: 1, sp: 2, maxSp: 2, depth: 0 }, spells: [{ name: "Minor Healing", sidx: 0, mana: 1 }] });
+    const warrior = world({ map: ["@"], player: { cls: "Warrior", level: 6, light: 0, depth: 0 } });
+    const priest = world({ map: ["@"], player: { cls: "Priest", level: 6, sp: 2, maxSp: 2, depth: 0 }, spells: [{ name: "Minor Healing", sidx: 0, mana: 1 }] });
     const need = (w: typeof warrior, kind: string) => supplyNeeds(w.view, readPack(w.view), null).find((n) => n.kind === kind)?.want;
     expect(need(warrior, "healing")).toBe(6);
     expect(need(warrior, "phase")).toBe(5);

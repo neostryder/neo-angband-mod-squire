@@ -135,7 +135,7 @@ function commandText(command: AgentCommand): string {
 }
 
 describe("town trip", () => {
-  it("buys readiness reserves before optional throwing oil", () => {
+  it("funds offensive oil and a reduced balanced recovery kit across both shops", () => {
     const ware = (name: string, index: number, price: number, number: number): StoreItemView => ({ ...itemNamed(name, 0), index, price, number } as StoreItemView);
     const stores: StoreView[] = [
       { feat: FEAT.ALCHEMY, featName: "Alchemy Shop", isHome: false, owner: { name: "Mauser", purse: 10000 }, stock: [ware("a Potion of Cure Light Wounds", 0, 20, 20), ware("a Scroll of Phase Door", 1, 15, 20)] },
@@ -154,9 +154,9 @@ describe("town trip", () => {
     expect(kit.heal).toHaveLength(1);
     expect(kit.phase).toHaveLength(1);
     expect(kit.oil).toHaveLength(1);
-    expect(w.view.inventory().find((item) => item.name?.includes("Flasks of Oil"))?.number).toBe(2);
-    expect(missingEssentials(w.view)).toEqual([]);
-    expect(gold).toBe(0);
+    expect(w.view.inventory().find((item) => item.name?.includes("Flasks of Oil"))?.number).toBe(8);
+    expect(missingEssentials(w.view).map((need) => need.kind)).toEqual(["healing", "phase"]);
+    expect(gold).toBe(2);
   });
 
   it("fills readiness from both stores with 300 gold and one ration before gear or savings", () => {
@@ -182,10 +182,10 @@ describe("town trip", () => {
       }
       ({ pack, gold } = applyTownCommand(w, pack, gold, stores));
     }
-    expect(purchases.slice(0, 5)).toEqual(["1 a Ration of Food", "2 a Wooden Torch (5000 turns)", "2 a Scroll of Phase Door", "2 a Potion of Cure Light Wounds", "1 a Potion of Neutralize Poison"]);
+    expect(purchases.slice(0, 5)).toEqual(["6 a Flask of Oil", "1 a Ration of Food", "3 a Scroll of Phase Door", "3 a Potion of Cure Light Wounds", "1 a Potion of Neutralize Poison"]);
     expect(missingEssentials(w.view, persona)).toEqual([]);
     expect(gold).toBeGreaterThanOrEqual(0);
-    expect(readPack(w.view).oil).toEqual([]);
+    expect(readPack(w.view).oil).toHaveLength(1);
   });
 
   it("names no shop for a need the purse cannot buy even one of", () => {
@@ -338,7 +338,8 @@ describe("a first town trip's commands", () => {
     expect(commands.filter((command) => command.startsWith("shop-sell"))).toHaveLength(2);
     expect(commands.at(-1)).toBe("shop-exit");
     expect(carried).not.toContain("15 Flasks of Oil");
-    expect(missingEssentials(w.view, persona)).toEqual([]);
+    expect(missingEssentials(w.view, persona).map((need) => need.kind)).toEqual(["healing", "phase"]);
+    expect(readPack(w.view).heal.length + readPack(w.view).phase.length + readPack(w.view).oil.length).toBe(3);
     expect(gold).toBeGreaterThanOrEqual(0);
   });
 });
@@ -377,7 +378,7 @@ describe("home routing", () => {
     expect(neededEntrances(w.view, w.terrain, persona, new Set(), [], emptyFlourishes(), undefined, UNKNOWN_HOME)[0]?.name).toBe("Home");
     expect(plan.step(w.view, w.act)).toMatchObject({ code: "walk" });
     w.moveTo({ x: 3, y: 1 });
-    expect(plan.step(w.view, w.act)).toEqual({ code: "shop-buy", args: { index: 0, quantity: 2 } });
+    expect(plan.step(w.view, w.act)).toEqual({ code: "shop-buy", args: { index: 0, quantity: 3 } });
     expect(saved.entered).toBe(true);
     /* A reload reads the home back, and the remembered stock still routes a need there. */
     const reloaded = readHomeStock(JSON.parse(JSON.stringify(saved)));
@@ -387,7 +388,7 @@ describe("home routing", () => {
     expect(neededEntrances(w.view, w.terrain, persona, new Set(), [], emptyFlourishes(), undefined, reloaded).map((entry) => entry.name)).toContain("Home");
     /* A second trip from the reloaded stock withdraws the same ware. */
     const second = townTripPlan(w.terrain, persona, new Set(), () => {}, [], emptyFlourishes, undefined, undefined, reloaded, () => {});
-    expect(second.step(w.view, w.act)).toEqual({ code: "shop-buy", args: { index: 0, quantity: 2 } });
+    expect(second.step(w.view, w.act)).toEqual({ code: "shop-buy", args: { index: 0, quantity: 3 } });
   });
 
   it("takes a second ware from the home on the same visit", () => {
@@ -419,7 +420,7 @@ describe("home routing", () => {
     const plan = townTripPlan(w.terrain, defaultPersona(), new Set(), () => {}, [], emptyFlourishes, undefined, undefined, UNKNOWN_HOME, (stock) => { saved = stock; });
     expect(plan.step(w.view, w.act)).toEqual({ code: "walk", dir: 6 });
     w.moveTo({ x: 3, y: 1 });
-    expect(plan.step(w.view, w.act)).toEqual({ code: "shop-sell", args: { handle: 1, quantity: 4 } });
+    expect(plan.step(w.view, w.act)).toEqual({ code: "shop-sell", args: { handle: 1, quantity: 7 } });
     expect(saved.entered).toBe(true);
   });
 
@@ -512,6 +513,28 @@ describe("refused sales", () => {
 });
 
 describe("unreachable town shops", () => {
+  it("rechecks a visible direct shop approach after the frontier search budget", () => {
+    const row = `#@${".".repeat(105)}A#`;
+    const w = world({ map: ["#".repeat(row.length), row, "#".repeat(row.length)], player: { depth: 0, gold: 100 } });
+    const view: AgentView = { ...w.view, cell: (x, y) => {
+      const cell = w.view.cell(x, y);
+      return cell !== null && y === 1 && x > 1 && x < row.length - 2 ? { ...cell, known: false, inView: true } : cell;
+    } };
+    const visited = new Set<number>();
+    const plan = townTripPlan(w.terrain, null, visited);
+    for (let step = 0; step < 106; step++) {
+      expect(plan.step(view, w.act)).toEqual({ code: "walk", dir: 6 });
+      w.moveTo({ x: w.at().x + 1, y: 1 });
+    }
+    expect(visited.has(FEAT.ALCHEMY)).toBe(false);
+  });
+  it("rechecks every remembered entrance before declaring alchemy unreachable", () => {
+    const w = world({ map: ["##########", "#A#>@..A.#", "##########"], player: { depth: 0, gold: 100 }, pack: [] });
+    const visited = new Set<number>();
+    const plan = townTripPlan(w.terrain, null, visited);
+    expect(plan.step(w.view, w.act)).toEqual({ code: "walk", dir: 6 });
+    expect(visited.has(FEAT.ALCHEMY)).toBe(false);
+  });
   it("walks visible passable streets that are not remembered and reaches alchemy", () => {
     const w = world({ map: ["#######", "#>@..A#", "#######"], player: { depth: 0, gold: 100 }, pack: [] });
     const view: AgentView = { ...w.view, cell: (x, y) => {

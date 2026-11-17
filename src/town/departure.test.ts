@@ -61,10 +61,10 @@ describe("the town survival basket", () => {
     expect(departure.status(w.view, w.terrain, null, new Set()).earning).toBe(true);
   });
 
-  it("keeps throwing oil out of the readiness basket", () => {
-    const w = world({ map: ["@"], player: { maxSp: 2 }, worn: ["a Wooden Torch (5000 turns)"], pack: PANTRY });
+  it("includes offensive oil in the opening basket", () => {
+    const w = world({ map: ["@"], player: { depth: 0, maxSp: 2 }, worn: ["a Wooden Torch (5000 turns)"], pack: PANTRY });
     const basket = basketNeeds(w.view, supplyNeeds(w.view, readPack(w.view), null));
-    expect(basket.find((need) => need.kind === "oil")).toBeUndefined();
+    expect(basket.find((need) => need.kind === "oil")).toMatchObject({ want: 6, essential: true });
   });
 
   it("buys an affordable essential before earning and permits earning after that store is exhausted", () => {
@@ -74,7 +74,7 @@ describe("the town survival basket", () => {
     expect(departure.status(w.view, w.terrain, null, new Set())).toMatchObject({ ready: false, earning: false });
     expect(departure.status(w.view, w.terrain, null, new Set([FEAT.ALCHEMY]))).toMatchObject({ earning: true });
     w.setPlayer({ gold: 5 });
-    expect(departure.status(w.view, w.terrain, null, new Set([FEAT.ALCHEMY]))).toMatchObject({ ready: false, earning: true, target: 76 });
+    expect(departure.status(w.view, w.terrain, null, new Set([FEAT.ALCHEMY]))).toMatchObject({ ready: false, earning: true, target: 114 });
     departure.begin(w.view, 76);
     w.setPlayer({ depth: 1, gold: 75 });
     expect(departure.finished(w.view)).toBe(false);
@@ -136,11 +136,11 @@ describe("the town survival basket", () => {
     expect(shoppingList(needs, general, 10, persona).map((purchase) => purchase.kind)).toEqual(["light", "food"]);
   });
 
-  it("holds optional stock across stores while food or fuel is missing", () => {
+  it("keeps the remaining opening cures, Phase and oil eligible across stores", () => {
     const w = world({ map: ["@"], player: { depth: 0 }, pack: ["2 Potions of Cure Light Wounds", "2 Scrolls of Phase Door"] });
     const basket = basketNeeds(w.view, supplyNeeds(w.view, readPack(w.view), null));
-    expect(shoppingList(basket, alchemy, 100, null)).toEqual([]);
-    expect(basket.find((need) => need.kind === "oil")).toBeUndefined();
+    expect(shoppingList(basket, alchemy, 100, null).map((purchase) => purchase.kind)).toEqual(["phase", "healing"]);
+    expect(basket.find((need) => need.kind === "oil")).toMatchObject({ essential: true });
   });
 });
 
@@ -157,7 +157,7 @@ it("keeps entered prices after an empty refresh instead of treating the shop as 
   const w = world({ map: ["######", "#@A.>#", "######"], player: { depth: 0, gold: 16 }, worn: ["a Wooden Torch (5000 turns)"], pack: [...PANTRY, "15 Flasks of Oil"], stores: [alchemy] });
   const departure = createDeparture();
   w.moveTo({ x: 2, y: 1 });
-  expect(departure.status(w.view, w.terrain, null, new Set([FEAT.ALCHEMY]))).toMatchObject({ earning: true, target: 76 });
+  expect(departure.status(w.view, w.terrain, null, new Set([FEAT.ALCHEMY]))).toMatchObject({ earning: true, target: 114 });
   w.moveTo({ x: 4, y: 1 });
   departure.observe(w.view, w.terrain);
   w.advance(10);
@@ -165,7 +165,7 @@ it("keeps entered prices after an empty refresh instead of treating the shop as 
   departure.observe(w.view, w.terrain);
   w.advance(10);
   w.setPlayer({ depth: 0 });
-  expect(departure.status(w.view, w.terrain, null, new Set())).toMatchObject({ earning: true, target: 76 });
+  expect(departure.status(w.view, w.terrain, null, new Set())).toMatchObject({ earning: true, target: 114 });
   w.setPlayer({ gold: 18 });
   expect(departure.status(w.view, w.terrain, null, new Set()).earning).toBe(false);
 });

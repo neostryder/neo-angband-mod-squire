@@ -2,7 +2,7 @@
 
 import type { AgentView, ItemView } from "../host-adapter.js";
 import { canRead, detectionSources, hungry, readPack } from "../brain/pack.js";
-import { poisonCures, shownName, supplyName, type SupplyNeed } from "../town/needs.js";
+import { poisonCures, shownName, supplyName, supplyNeeds, type SupplyNeed } from "../town/needs.js";
 import { TV } from "../gear/compare.js";
 import type { Persona } from "../persona/persona.js";
 import { drive } from "./pursuits.js";
@@ -212,6 +212,11 @@ export interface ShallowTravelContext {
   readonly minutes: number;
 }
 
+export function executableOffense(view: AgentView): boolean {
+  const pack = readPack(view);
+  return view.player().status.paralyzed === 0 && (pack.oil.length > 0 || pack.launcher && pack.ammo.length > 0 || pack.attackSpell.length > 0 || pack.attackWand.length > 0);
+}
+
 /** Preparation debt competes with executable activities under one persona's costs. */
 export function assessShallowTravel(view: AgentView, persona: Persona | null, context: ShallowTravelContext) {
   const player = view.player();
@@ -223,8 +228,7 @@ export function assessShallowTravel(view: AgentView, persona: Persona | null, co
   const martial = ["Warrior", "Blackguard", "Paladin", "Ranger"].includes(player.cls);
   const hp = (10 + (player.depth - 1) * (martial ? 6 : 5) + 24 * Math.max(0, 0.5 - policy.appetite)) * policy.scale;
   const level = Math.max(1, (player.depth + 1 - policy.appetite) * (["Mage", "Necromancer"].includes(player.cls) ? 1 : 0.8) * policy.scale);
-  const pack = readPack(view);
-  const offense = !["Mage", "Necromancer"].includes(player.cls) || pack.attackSpell.length > 0 || pack.attackWand.length > 0 || pack.oil.length > 0 || pack.launcher && pack.ammo.length > 0;
+  const offense = executableOffense(view);
   const debt = { level: Math.max(0, level - player.maxLevel) / Math.max(1, level), hp: Math.max(0, hp - player.maxHp) / Math.max(1, hp),
     offense: offense ? 0 : 1, healing: Math.max(0, policy.reserve - stock.cures) / policy.reserve,
     escapes: Math.max(0, escapeReserve(view, player.depth + 1, persona) - stock.phase - stock.escapes) / policy.reserve,
@@ -495,24 +499,27 @@ export function essentialNeeds(view: AgentView, persona: Persona | null = null):
   const stock = supplies(view);
   const wants = basketWants(persona);
   const lantern = view.equipment().some((item) => item !== null && /\bLantern\b/i.test(shownName(item) ?? ""));
+  const opening = view.player().depth === 0 && Math.max(view.player().maxDepth + 1, 1) <= 5 && view.player().level <= 5;
+  const kit = opening ? supplyNeeds(view, readPack(view), persona) : [];
   return [
-    { kind: "healing", name: "Cure Light Wounds", have: stock.cures, want: wants.healing, essential: true },
-    { kind: "phase", name: "Phase Door", have: canRead(view) ? stock.phase + stock.escapes : 0, want: escapeReserve(view, Math.max(1, view.player().depth), persona, wants.phase), essential: true },
+    { kind: "healing", name: "Cure Light Wounds", have: stock.cures, want: kit.find((need) => need.kind === "healing")?.want ?? wants.healing, essential: true },
+    { kind: "phase", name: "Phase Door", have: canRead(view) ? stock.phase + stock.escapes : 0, want: kit.find((need) => need.kind === "phase")?.want ?? escapeReserve(view, Math.max(1, view.player().depth), persona, wants.phase), essential: true },
+    ...kit.filter((need) => need.kind === "oil" || need.kind === "ammo"),
     { kind: "food", name: "Ration of Food", have: stock.food, want: wants.food, essential: true },
     ...(Math.max(view.player().depth + 1, view.player().maxDepth + 1) >= descentPolicy(persona).poisonDepth
       ? [{ kind: "poison" as const, name: "Neutralize Poison", have: stock.poison, want: descentPolicy(persona).reserve, essential: true }] : []),
     ...(!stock.lastingLight ? [{ kind: "light" as const, name: supplyName("light", view.player().level, lantern, null),
-      have: stock.workingLight ? stock.fuel : -1, want: wants.light, essential: true }] : []),
+      have: stock.workingLight ? stock.fuel : -1, want: kit.find((need) => need.kind === "light")?.want ?? wants.light, essential: true }] : []),
   ];
 }
 
 /** Town preparation keeps the persona's reserve preference when the trip begins. */
 export function missingEssentials(view: AgentView, persona: Persona | null = null): Requirement[] {
   return essentialNeeds(view, persona).filter((need) => need.have < need.want).map((need) => ({
-    kind: need.kind as Requirement["kind"],
+    kind: need.kind === "oil" || need.kind === "ammo" ? "protection" : need.kind as Requirement["kind"],
     reason: need.kind === "healing" ? `${countWord(need.want)} healing potion${need.want === 1 ? "" : "s"}` :
       need.kind === "phase" ? `${countWord(need.want)} usable Phase Door${need.want === 1 ? "" : "s"}` :
-      need.kind === "food" ? `${countWord(need.want)} food units` : need.kind === "poison" ? "a poison cure" : `working light and ${countWord(need.want)} fuel unit${need.want === 1 ? "" : "s"}`,
+      need.kind === "food" ? `${countWord(need.want)} food units` : need.kind === "oil" || need.kind === "ammo" ? `${String(need.want)} ${need.name} for ranged attacks` : need.kind === "poison" ? "a poison cure" : `working light and ${countWord(need.want)} fuel unit${need.want === 1 ? "" : "s"}`,
   }));
 }
 

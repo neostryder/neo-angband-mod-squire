@@ -30,7 +30,7 @@ export interface Sale {
 
 export type { SupplyKind } from "./needs.js";
 
-const PRIORITY: readonly SupplyKind[] = ["healing", "poison", "phase", "food", "light", "escape", "recall", "oil", "ammo"];
+const PRIORITY: readonly SupplyKind[] = ["healing", "phase", "oil", "ammo", "poison", "food", "light", "escape", "recall"];
 
 /** Fixed stock categories in Angband 4.2 store.txt. */
 export function storesFor(kind: SupplyKind): readonly string[] {
@@ -53,14 +53,19 @@ export function shoppingList(needs: readonly SupplyNeed[], store: StoreView, gol
     .sort((a, b) => a.ware.price! - b.ware.price!);
   const boughtFor = new Map<SupplyKind, number>();
   const stockBought = new Map<number, number>();
-  for (const { need, ware } of candidates) {
-    const quantity = Math.min(need.want - need.have - (boughtFor.get(need.kind) ?? 0), ware.number - (stockBought.get(ware.index) ?? 0), Math.floor(left / ware.price!));
-    if (quantity <= 0) continue;
-    out.push({ index: ware.index, quantity, kind: need.kind, name: shownName(ware) ?? need.name });
-    left -= quantity * ware.price!;
-    stockBought.set(ware.index, (stockBought.get(ware.index) ?? 0) + quantity);
+  for (;;) {
+    const next = candidates.filter(({ need, ware }) => need.have + (boughtFor.get(need.kind) ?? 0) < need.want &&
+      (stockBought.get(ware.index) ?? 0) < ware.number && ware.price! <= left)
+      .sort((a, b) => (a.need.have + (boughtFor.get(a.need.kind) ?? 0)) / a.need.want - (b.need.have + (boughtFor.get(b.need.kind) ?? 0)) / b.need.want || a.ware.price! - b.ware.price!)[0];
+    if (next === undefined) break;
+    const { need, ware } = next;
+    const index = out.findIndex((purchase) => purchase.index === ware.index);
+    if (index < 0) out.push({ index: ware.index, quantity: 1, kind: need.kind, name: shownName(ware) ?? need.name });
+    else out[index] = { ...out[index]!, quantity: out[index]!.quantity + 1 };
+    left -= ware.price!;
+    stockBought.set(ware.index, (stockBought.get(ware.index) ?? 0) + 1);
     for (const covered of essential.filter((entry) => matchesSupplyName(shownName(ware) ?? "", entry.name))) {
-      boughtFor.set(covered.kind, (boughtFor.get(covered.kind) ?? 0) + quantity);
+      boughtFor.set(covered.kind, (boughtFor.get(covered.kind) ?? 0) + 1);
     }
   }
   const bought = new Set<number>();
@@ -69,7 +74,7 @@ export function shoppingList(needs: readonly SupplyNeed[], store: StoreView, gol
     .sort((a, b) => (order.includes(a) ? order.indexOf(a) : order.length) - (order.includes(b) ? order.indexOf(b) : order.length));
   for (const kind of kinds) {
     const need = needs.find((entry) => entry.kind === kind);
-    if (need === undefined || need.essential || need.have >= need.want || !storesFor(kind).includes(store.featName)) continue;
+    if (need === undefined || need.essential || need.have + (boughtFor.get(kind) ?? 0) >= need.want || !storesFor(kind).includes(store.featName)) continue;
     const ware = store.stock.find((item) => {
       const name = shownName(item);
       return !bought.has(item.index) && name !== null && matchesSupplyName(name, need.name) &&

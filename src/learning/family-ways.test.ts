@@ -336,7 +336,7 @@ describe("lessons of the dark", () => {
   });
 
   it("keeps the survival basket ahead of the extra fuel target", () => {
-    const w = world({ map: ["@"], player: { depth: 0, light: 0 } });
+    const w = world({ map: ["@"], player: { depth: 0, level: 6, light: 0 } });
     const needs = supplyNeeds(w.view, readPack(w.view), parent(), true);
     expect(needs.find((n) => n.kind === "light")?.want).toBe(3);
     expect(basketNeeds(w.view, needs).find((n) => n.kind === "light")?.want).toBe(2);
@@ -344,7 +344,7 @@ describe("lessons of the dark", () => {
 
   it.each([false, true])("buys an actual extra fuel unit for a lantern: %s", (lantern) => {
     const wareName = lantern ? "a Flask of Oil" : "a Wooden Torch";
-    const w = world({ map: ["@G"], player: { depth: 0 }, worn: [lantern ? "a Lantern (7500 turns)" : "a Wooden Torch (5000 turns)"],
+    const w = world({ map: ["@G"], player: { depth: 0, level: 6 }, worn: [lantern ? "a Lantern (7500 turns)" : "a Wooden Torch (5000 turns)"],
       pack: ["6 Potions of Cure Light Wounds", "5 Scrolls of Phase Door", "5 Rations of Food", "2 Wooden Torches (5000 turns)", "15 Flasks of Oil"] });
     w.moveTo({ x: 1, y: 0 });
     w.setStores([{ feat: 6, featName: "General Store", isHome: false, owner: { name: "Shopkeeper", purse: 1000 },

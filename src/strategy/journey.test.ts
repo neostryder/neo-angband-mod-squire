@@ -877,7 +877,7 @@ describe("journey descent clock", () => {
     expect(journey.dive(w.view).allowed).toBe(false);
     time = 7 * 60000;
     expect(journey.dive(w.view).take).toBe(false);
-    w.setPack(["5 Potions of Cure Light Wounds", "5 Scrolls of Phase Door", "4 Rations of Food", "2 Wooden Torches (5000 turns)"]);
+    w.setPack(["5 Potions of Cure Light Wounds", "5 Scrolls of Phase Door", "4 Rations of Food", "2 Wooden Torches (5000 turns)", "6 Flasks of Oil"]);
     expect(journey.dive(w.view).take).toBe(true);
     w.moveTo({ x: 6, y: 1 });
     expect(journey.guarded("descend", { label: "down", step: (_view, act) => act.descend() }).step(w.view, w.act)).toEqual({ code: "descend" });
@@ -1486,7 +1486,7 @@ describe("journey offer and execution guards", () => {
   });
 
   it("checks the actual Recall landing depth, rather than a shallower fraction", () => {
-    const w = suppliedWorld({ map: ROOM, player: { depth: 0, maxDepth: 4, level: 3, maxLevel: 3, hp: 30, maxHp: 30 }, pack: ["a Scroll of Word of Recall"] });
+    const w = suppliedWorld({ map: ROOM, player: { depth: 0, maxDepth: 5, level: 3, maxLevel: 3, hp: 30, maxHp: 30 }, pack: ["a Scroll of Word of Recall", "6 Flasks of Oil"] });
     expect(goals(w, undefined, false, offers("descend", "recall_dungeon"))).toEqual(["descend"]);
     w.setPlayer({ maxDepth: 3 });
     expect(goals(w, undefined, false, offers("recall_dungeon"))).toEqual(["recall_dungeon"]);
@@ -1673,7 +1673,7 @@ describe("bounded exploration and earning", () => {
     w.advance(400);
     expect(available()).toContain("fetch");
     expect(journey.leashed(w.view, { x: 24, y: 1 })).toBe(true);
-    w.setPack(["2 Rations of Food", "2 Potions of Cure Light Wounds", "2 Scrolls of Phase Door", "2 Wooden Torches (5000 turns)"]);
+    w.setPack(["2 Rations of Food", "2 Potions of Cure Light Wounds", "2 Scrolls of Phase Door", "2 Wooden Torches (5000 turns)", "6 Flasks of Oil"]);
     w.advance(10);
     expect(journey.dive(w.view, persona).take).toBe(true);
   });
@@ -1891,7 +1891,7 @@ describe("leaving town ready", () => {
     const out = leaveTown(w);
     expect(out.handBack).toBeNull();
     expect(out.trail[0]).toBe("explore");
-    expect(out.descend?.criteria).not.toContain("Earn gold");
+    expect(out.descend?.criteria).toContain("Earn gold");
     expect(out.trail.some((goals) => goals.includes("wait"))).toBe(false);
   });
 
@@ -1908,7 +1908,7 @@ describe("leaving town ready", () => {
     const out = leaveTown(w);
     expect(out.handBack).toBeNull();
     expect(out.trail[0]).toContain("shop");
-    expect(out.descend?.criteria).not.toContain("Earn gold");
+    expect(out.descend?.criteria).toContain("Earn gold");
   });
 
   it("still goes down to earn when the town cannot sell it the missing healing it wants", () => {
@@ -1918,7 +1918,7 @@ describe("leaving town ready", () => {
     const w = world({ map: DARK_TOWN, player: { ...WARRIOR, gold: 5 }, pack: ["2 Rations of Food", "2 Scrolls of Phase Door", "2 Wooden Torches (5000 turns)"], worn: WORN, stores: [alchemy] });
     const out = leaveTown(w);
     expect(out.handBack).toBeNull();
-    expect(out.descend?.criteria).toContain("Earn gold on dungeon level 1 for the missing two healing potions");
+    expect(out.descend?.criteria).toContain("Earn gold on dungeon level 1 for the missing three healing potions");
   });
 });
 
@@ -2044,13 +2044,13 @@ describe("early dive progress guarantee", () => {
 
   it.each(["hurt", "poison", "blind", "confused", "stun", "food", "light", "level", "hp", "monster", "sleeper", "recall"])("separates the %s physical check from preparation debt after the deadline", (reason) => {
     let time = 0;
-    const w = suppliedWorld({ map: ["########", "#<@..>,#", "########"], player: { cls: "Warrior", depth: 5, level: 7, maxLevel: 7 } });
+    const w = suppliedWorld({ map: ["########", "#<@..>,#", "########"], player: { cls: "Warrior", depth: 5, level: 7, maxLevel: 7 }, pack: ["6 Flasks of Oil"] });
     const journey = createJourney(w.terrain, undefined, undefined, () => time);
     journey.dive(w.view);
     if (reason === "hurt") w.setPlayer({ hp: 47 });
     if (["poison", "blind", "confused", "stun"].includes(reason)) w.setPlayer({ status: { [reason === "poison" ? "poisoned" : reason]: 1 } });
-    if (reason === "food") w.setPack(["3 Potions of Cure Light Wounds", "3 Scrolls of Phase Door", "2 Wooden Torches (5000 turns)"]);
-    if (reason === "light") w.setPack(["5 Rations of Food", "3 Potions of Cure Light Wounds", "3 Scrolls of Phase Door"]);
+    if (reason === "food") w.setPack(["3 Potions of Cure Light Wounds", "3 Scrolls of Phase Door", "2 Wooden Torches (5000 turns)", "6 Flasks of Oil"]);
+    if (reason === "light") w.setPack(["5 Rations of Food", "3 Potions of Cure Light Wounds", "3 Scrolls of Phase Door", "6 Flasks of Oil"]);
     if (reason === "level") w.setPlayer({ level: 1, maxLevel: 1 });
     if (reason === "hp") w.setPlayer({ hp: 20, maxHp: 20 });
     if (reason === "monster" || reason === "sleeper") w.setMonsters([{ grid: { x: 4, y: 1 }, race: "cave orc", asleep: reason === "sleeper" }]);

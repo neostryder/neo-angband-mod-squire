@@ -3,7 +3,7 @@
 import type { AgentView, ItemView } from "../host-adapter.js";
 import { hungry, type Pack } from "../brain/pack.js";
 import type { Persona } from "../persona/persona.js";
-import { descentPolicy } from "../strategy/readiness.js";
+import { descentPolicy, lightBudget, supplies } from "../strategy/readiness.js";
 
 export type SupplyKind = "healing" | "poison" | "phase" | "escape" | "recall" | "oil" | "food" | "light" | "ammo";
 
@@ -79,29 +79,36 @@ export function supplyNeeds(view: AgentView, pack: Pack, persona: Persona | null
   const consumables = persona?.sliders.consumables ?? 50;
   const escapes = persona?.sliders.escapes ?? 50;
   const healAt = persona?.sliders.healat ?? 50;
+  const opening = view.player().depth === 0 && destination <= 5 && level <= 5;
+  const offensiveScale = 0.5 + ((persona?.sliders.range ?? 50) + consumables) / 200;
+  const caster = ["Mage", "Necromancer", "Priest", "Druid"].includes(view.player().cls);
   const make = (kind: SupplyKind, want: number, extra: Pick<SupplyNeed, "hungry" | "essential"> = {}): SupplyNeed => {
     const name = kind === "healing" && destination >= 10 ? "Cure Critical Wounds" : supplyName(kind, level, lantern, launcher);
     return { kind, want, have: count(items, name), name, ...extra };
   };
   const healingBase = view.player().cls === "Warrior" ? 6 : pack.healSpell.length > 0 ? 3 : 5;
-  const healing = Math.max(2, scale(healingBase, consumables, 2) + Math.max(0, Math.round((healAt - 50) / 25)));
+  const healing = opening ? Math.max(1, Math.round(3 * (0.5 + (healAt + (persona?.sliders.selfpreservation ?? 55)) / 200))) :
+    Math.max(2, scale(healingBase, consumables, 2) + Math.max(0, Math.round((healAt - 50) / 25)));
   const spareFuel = darkLesson && persona?.toggles.darkLessons === true;
   /* Lantern fuel shares the oil stack, so the spare must exceed its usual target. */
-  const lightTarget = Math.max(scale(2, consumables, 2), spareFuel && lantern && level < 20 ? 15 : 0) + (spareFuel ? 1 : 0);
+  const stock = supplies(view);
+  const tripFuel = stock.workingLight && stock.lightTurns >= lightBudget(persona) ? 0 : 1;
+  const lightTarget = Math.max(opening ? tripFuel : scale(2, consumables, 2), spareFuel && lantern && level < 20 ? 15 : 0) + (spareFuel ? 1 : 0);
+  const offensiveOil = Math.max(1, Math.round((caster ? 8 : view.player().cls === "Ranger" && pack.launcher ? 4 : 6) * offensiveScale));
   /* Near the surface the stairs are close, and a recall scroll costs most of a
    * new character's gold, which healing potions need more. */
   const recall = destination >= RECALL_FROM_DEPTH ? scale(1, escapes, 1) : 0;
   return [
     make("healing", healing),
-    make("phase", scale(5, escapes, 2)),
+    make("phase", scale(opening ? 3 : 5, escapes, opening ? 1 : 2)),
     ...(destination >= descentPolicy(persona).poisonDepth ? [make("poison", descentPolicy(persona).reserve)] : []),
     ...(destination >= 10 ? [make("escape", destination > 25 ? 6 : 2)] : []),
     make("recall", recall),
-    ...(["Mage", "Necromancer"].includes(view.player().cls) && pack.attackSpell.length === 0 && pack.attackWand.length === 0 && !(pack.launcher && pack.ammo.length > 0)
-      ? [make("oil", Math.ceil(3 * descentPolicy(persona).scale), { essential: true })] : []),
-    make("food", scale(5, consumables, 5), { hungry: hungry(view) }),
+    ...(opening || caster && pack.attackSpell.length === 0 && pack.attackWand.length === 0 && !(pack.launcher && pack.ammo.length > 0)
+      ? [make("oil", offensiveOil + (lantern ? lightTarget : 0), { essential: true })] : []),
+    make("food", opening ? Math.max(1, descentPolicy(persona).food) : scale(5, consumables, 5), { hungry: hungry(view) }),
     ...(!view.player().objectFlags.includes("NO_FUEL") && !view.player().classFlags.includes("UNLIGHT") ? [make("light", lightTarget)] : []),
-    ...(pack.launcher && launcher !== null ? [make("ammo", scale(40, consumables, 1))] : []),
+    ...(pack.launcher && launcher !== null ? [make("ammo", Math.max(1, Math.round((opening ? 20 : 40) * offensiveScale)), opening ? { essential: true } : {})] : []),
   ];
 }
 

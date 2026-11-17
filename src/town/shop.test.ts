@@ -18,6 +18,16 @@ function alchemy(stock: StoreItemView[]): StoreView {
 }
 
 describe("shop choices", () => {
+  it("buys a smaller balanced kit at displayed prices before spare stacks", () => {
+    const needs: SupplyNeed[] = [
+      { kind: "healing", name: "Cure Light Wounds", want: 3, have: 0, essential: true },
+      { kind: "phase", name: "Phase Door", want: 3, have: 0, essential: true },
+    ];
+    const store = alchemy([ware("a Potion of Cure Light Wounds", 0, 20, 20), ware("a Scroll of Phase Door", 1, 15, 20)]);
+    const list = shoppingList(needs, store, 50, defaultPersona());
+    expect(list.find((entry) => entry.kind === "healing")?.quantity).toBe(1);
+    expect(list.find((entry) => entry.kind === "phase")?.quantity).toBe(2);
+  });
   it("buys caster fallback oil while an unrelated recovery purchase remains unaffordable", () => {
     const w = world({ map: ["@"], player: { depth: 0, cls: "Mage", gold: 9 }, worn: ["a Wooden Torch (5000 turns)"] });
     const needs = basketNeeds(w.view, supplyNeeds(w.view, readPack(w.view), defaultPersona()), defaultPersona());
@@ -26,7 +36,7 @@ describe("shop choices", () => {
   });
   it("counts quivered arrows before budgeting the remaining stack at the shown price", () => {
     const w = world({ map: ["###", "#@#", "###"], player: { depth: 0, gold: 17 }, worn: ["a Short Bow"] });
-    Object.assign(w.view, { quiver: () => [{ ...itemNamed("39 Arrows (1d4) (+0,+0)", 200), number: 39 }] });
+    Object.assign(w.view, { quiver: () => [{ ...itemNamed("19 Arrows (1d4) (+0,+0)", 200), number: 19 }] });
     const needs = supplyNeeds(w.view, readPack(w.view), defaultPersona()).filter((need) => need.kind === "ammo");
     const store = { ...alchemy([ware("40 Arrows (1d4) (+0,+0)", 0, 2, 40)]), featName: "General Store" };
     expect(shoppingList(needs, store, 17, defaultPersona())).toEqual([
@@ -71,7 +81,7 @@ describe("shop choices", () => {
     const w = world({ map: ["@"], player: { cls: "Warrior", level: 1, depth: 0, gold: 65 }, pack: ["a Ration of Food", "a Wooden Torch"] });
     const store = alchemy([ware("a Potion of Cure Light Wounds", 0, 20, 10), ware("a Scroll of Phase Door", 1, 18, 10), ware("a Scroll of Word of Recall", 2, 125, 10)]);
     const needs = supplyNeeds(w.view, readPack(w.view), null);
-    expect(needs.find((n) => n.kind === "healing")?.want).toBe(6);
+    expect(needs.find((n) => n.kind === "healing")?.want).toBe(3);
     const list = shoppingList(basketNeeds(w.view, needs), store, 65, null);
     expect(list.map((item) => item.kind)).toEqual(["phase", "healing"]);
     expect(list.reduce((sum, item) => sum + item.quantity * store.stock[item.index]!.price!, 0)).toBe(56);
@@ -287,5 +297,5 @@ it("counts starter oil toward lantern fuel without buying beyond fifteen flasks"
     { kind: "light", name: "Flask of Oil", want: 2, have: 0 },
   ];
   const store: StoreView = { ...alchemy([ware("40 Flasks of Oil", 0, 3, 40)]), featName: "General Store" };
-  expect(shoppingList(needs, store, 100, null)).toEqual([{ index: 0, quantity: 15, kind: "light", name: "40 Flasks of Oil" }]);
+  expect(shoppingList(needs, store, 100, null)).toEqual([{ index: 0, quantity: 15, kind: "oil", name: "40 Flasks of Oil" }]);
 });

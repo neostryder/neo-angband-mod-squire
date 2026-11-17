@@ -3692,6 +3692,10 @@ function escapeReserve(view, depth2, persona, reserve = descentReserve(view, dep
   const policy = descentPolicy(persona);
   return persona !== null && depth2 <= Math.ceil(1 + 2 * policy.appetite) && supplies(view).cures > policy.reserve ? Math.ceil(reserve * Math.max(0, 1 - 3 * policy.appetite)) : reserve;
 }
+function executableOffense(view) {
+  const pack = readPack(view);
+  return view.player().status.paralyzed === 0 && (pack.oil.length > 0 || pack.launcher && pack.ammo.length > 0 || pack.attackSpell.length > 0 || pack.attackWand.length > 0);
+}
 function assessShallowTravel(view, persona, context) {
   const player = view.player();
   const policy = descentPolicy(persona);
@@ -3708,8 +3712,7 @@ function assessShallowTravel(view, persona, context) {
   const martial = ["Warrior", "Blackguard", "Paladin", "Ranger"].includes(player.cls);
   const hp = (10 + (player.depth - 1) * (martial ? 6 : 5) + 24 * Math.max(0, 0.5 - policy.appetite)) * policy.scale;
   const level = Math.max(1, (player.depth + 1 - policy.appetite) * (["Mage", "Necromancer"].includes(player.cls) ? 1 : 0.8) * policy.scale);
-  const pack = readPack(view);
-  const offense = !["Mage", "Necromancer"].includes(player.cls) || pack.attackSpell.length > 0 || pack.attackWand.length > 0 || pack.oil.length > 0 || pack.launcher && pack.ammo.length > 0;
+  const offense = executableOffense(view);
   const debt = {
     level: Math.max(0, level - player.maxLevel) / Math.max(1, level),
     hp: Math.max(0, hp - player.maxHp) / Math.max(1, hp),
@@ -3958,24 +3961,27 @@ function essentialNeeds(view, persona = null) {
   const stock = supplies(view);
   const wants = basketWants(persona);
   const lantern = view.equipment().some((item) => item !== null && /\bLantern\b/i.test(shownName2(item) ?? ""));
+  const opening = view.player().depth === 0 && Math.max(view.player().maxDepth + 1, 1) <= 5 && view.player().level <= 5;
+  const kit = opening ? supplyNeeds(view, readPack(view), persona) : [];
   return [
-    { kind: "healing", name: "Cure Light Wounds", have: stock.cures, want: wants.healing, essential: true },
-    { kind: "phase", name: "Phase Door", have: canRead(view) ? stock.phase + stock.escapes : 0, want: escapeReserve(view, Math.max(1, view.player().depth), persona, wants.phase), essential: true },
+    { kind: "healing", name: "Cure Light Wounds", have: stock.cures, want: kit.find((need) => need.kind === "healing")?.want ?? wants.healing, essential: true },
+    { kind: "phase", name: "Phase Door", have: canRead(view) ? stock.phase + stock.escapes : 0, want: kit.find((need) => need.kind === "phase")?.want ?? escapeReserve(view, Math.max(1, view.player().depth), persona, wants.phase), essential: true },
+    ...kit.filter((need) => need.kind === "oil" || need.kind === "ammo"),
     { kind: "food", name: "Ration of Food", have: stock.food, want: wants.food, essential: true },
     ...Math.max(view.player().depth + 1, view.player().maxDepth + 1) >= descentPolicy(persona).poisonDepth ? [{ kind: "poison", name: "Neutralize Poison", have: stock.poison, want: descentPolicy(persona).reserve, essential: true }] : [],
     ...!stock.lastingLight ? [{
       kind: "light",
       name: supplyName("light", view.player().level, lantern, null),
       have: stock.workingLight ? stock.fuel : -1,
-      want: wants.light,
+      want: kit.find((need) => need.kind === "light")?.want ?? wants.light,
       essential: true
     }] : []
   ];
 }
 function missingEssentials(view, persona = null) {
   return essentialNeeds(view, persona).filter((need) => need.have < need.want).map((need) => ({
-    kind: need.kind,
-    reason: need.kind === "healing" ? `${countWord(need.want)} healing potion${need.want === 1 ? "" : "s"}` : need.kind === "phase" ? `${countWord(need.want)} usable Phase Door${need.want === 1 ? "" : "s"}` : need.kind === "food" ? `${countWord(need.want)} food units` : need.kind === "poison" ? "a poison cure" : `working light and ${countWord(need.want)} fuel unit${need.want === 1 ? "" : "s"}`
+    kind: need.kind === "oil" || need.kind === "ammo" ? "protection" : need.kind,
+    reason: need.kind === "healing" ? `${countWord(need.want)} healing potion${need.want === 1 ? "" : "s"}` : need.kind === "phase" ? `${countWord(need.want)} usable Phase Door${need.want === 1 ? "" : "s"}` : need.kind === "food" ? `${countWord(need.want)} food units` : need.kind === "oil" || need.kind === "ammo" ? `${String(need.want)} ${need.name} for ranged attacks` : need.kind === "poison" ? "a poison cure" : `working light and ${countWord(need.want)} fuel unit${need.want === 1 ? "" : "s"}`
   }));
 }
 function basketWants(persona) {
@@ -4071,25 +4077,31 @@ function supplyNeeds(view, pack, persona, darkLesson = false) {
   const consumables = persona?.sliders.consumables ?? 50;
   const escapes = persona?.sliders.escapes ?? 50;
   const healAt = persona?.sliders.healat ?? 50;
+  const opening = view.player().depth === 0 && destination <= 5 && level <= 5;
+  const offensiveScale = 0.5 + ((persona?.sliders.range ?? 50) + consumables) / 200;
+  const caster = ["Mage", "Necromancer", "Priest", "Druid"].includes(view.player().cls);
   const make = (kind, want, extra = {}) => {
     const name = kind === "healing" && destination >= 10 ? "Cure Critical Wounds" : supplyName(kind, level, lantern, launcher);
     return { kind, want, have: count(items, name), name, ...extra };
   };
   const healingBase = view.player().cls === "Warrior" ? 6 : pack.healSpell.length > 0 ? 3 : 5;
-  const healing = Math.max(2, scale(healingBase, consumables, 2) + Math.max(0, Math.round((healAt - 50) / 25)));
+  const healing = opening ? Math.max(1, Math.round(3 * (0.5 + (healAt + (persona?.sliders.selfpreservation ?? 55)) / 200))) : Math.max(2, scale(healingBase, consumables, 2) + Math.max(0, Math.round((healAt - 50) / 25)));
   const spareFuel = darkLesson && persona?.toggles.darkLessons === true;
-  const lightTarget = Math.max(scale(2, consumables, 2), spareFuel && lantern && level < 20 ? 15 : 0) + (spareFuel ? 1 : 0);
+  const stock = supplies(view);
+  const tripFuel = stock.workingLight && stock.lightTurns >= lightBudget(persona) ? 0 : 1;
+  const lightTarget = Math.max(opening ? tripFuel : scale(2, consumables, 2), spareFuel && lantern && level < 20 ? 15 : 0) + (spareFuel ? 1 : 0);
+  const offensiveOil = Math.max(1, Math.round((caster ? 8 : view.player().cls === "Ranger" && pack.launcher ? 4 : 6) * offensiveScale));
   const recall = destination >= RECALL_FROM_DEPTH ? scale(1, escapes, 1) : 0;
   return [
     make("healing", healing),
-    make("phase", scale(5, escapes, 2)),
+    make("phase", scale(opening ? 3 : 5, escapes, opening ? 1 : 2)),
     ...destination >= descentPolicy(persona).poisonDepth ? [make("poison", descentPolicy(persona).reserve)] : [],
     ...destination >= 10 ? [make("escape", destination > 25 ? 6 : 2)] : [],
     make("recall", recall),
-    ...["Mage", "Necromancer"].includes(view.player().cls) && pack.attackSpell.length === 0 && pack.attackWand.length === 0 && !(pack.launcher && pack.ammo.length > 0) ? [make("oil", Math.ceil(3 * descentPolicy(persona).scale), { essential: true })] : [],
-    make("food", scale(5, consumables, 5), { hungry: hungry(view) }),
+    ...opening || caster && pack.attackSpell.length === 0 && pack.attackWand.length === 0 && !(pack.launcher && pack.ammo.length > 0) ? [make("oil", offensiveOil + (lantern ? lightTarget : 0), { essential: true })] : [],
+    make("food", opening ? Math.max(1, descentPolicy(persona).food) : scale(5, consumables, 5), { hungry: hungry(view) }),
     ...!view.player().objectFlags.includes("NO_FUEL") && !view.player().classFlags.includes("UNLIGHT") ? [make("light", lightTarget)] : [],
-    ...pack.launcher && launcher !== null ? [make("ammo", scale(40, consumables, 1))] : []
+    ...pack.launcher && launcher !== null ? [make("ammo", Math.max(1, Math.round((opening ? 20 : 40) * offensiveScale)), opening ? { essential: true } : {})] : []
   ];
 }
 var PRICE_FLOOR = { healing: 20, poison: 75, phase: 15, escape: 40, recall: 125, oil: 3, food: 3, light: 4, ammo: 1 };
@@ -5416,7 +5428,7 @@ function inCharacterInstructions(persona) {
 // src/town/shop.ts
 var TV_MAGIC = { STAFF: 22, WAND: 23, ROD: 24, SCROLL: 25, POTION: 26 };
 var TV_TRADE = { FLASK: 27, FOOD: 28, MUSHROOM: 29, MAGIC_BOOK: 30, PRAYER_BOOK: 31, NATURE_BOOK: 32, SHADOW_BOOK: 33 };
-var PRIORITY = ["healing", "poison", "phase", "food", "light", "escape", "recall", "oil", "ammo"];
+var PRIORITY = ["healing", "phase", "oil", "ammo", "poison", "food", "light", "escape", "recall"];
 function storesFor(kind) {
   return kind === "healing" || kind === "poison" || kind === "phase" || kind === "escape" || kind === "recall" ? ["Alchemy Shop"] : ["General Store"];
 }
@@ -5429,14 +5441,17 @@ function shoppingList(needs, store, gold, persona, order = null) {
   const candidates = essential.flatMap((need) => store.stock.filter((ware) => ware.number > 0 && ware.price !== void 0 && ware.price > 0 && matchesSupplyName(shownName2(ware) ?? "", need.name)).map((ware) => ({ need, ware }))).sort((a, b) => a.ware.price - b.ware.price);
   const boughtFor = /* @__PURE__ */ new Map();
   const stockBought = /* @__PURE__ */ new Map();
-  for (const { need, ware } of candidates) {
-    const quantity = Math.min(need.want - need.have - (boughtFor.get(need.kind) ?? 0), ware.number - (stockBought.get(ware.index) ?? 0), Math.floor(left / ware.price));
-    if (quantity <= 0) continue;
-    out.push({ index: ware.index, quantity, kind: need.kind, name: shownName2(ware) ?? need.name });
-    left -= quantity * ware.price;
-    stockBought.set(ware.index, (stockBought.get(ware.index) ?? 0) + quantity);
+  for (; ; ) {
+    const next = candidates.filter(({ need: need2, ware: ware2 }) => need2.have + (boughtFor.get(need2.kind) ?? 0) < need2.want && (stockBought.get(ware2.index) ?? 0) < ware2.number && ware2.price <= left).sort((a, b) => (a.need.have + (boughtFor.get(a.need.kind) ?? 0)) / a.need.want - (b.need.have + (boughtFor.get(b.need.kind) ?? 0)) / b.need.want || a.ware.price - b.ware.price)[0];
+    if (next === void 0) break;
+    const { need, ware } = next;
+    const index = out.findIndex((purchase) => purchase.index === ware.index);
+    if (index < 0) out.push({ index: ware.index, quantity: 1, kind: need.kind, name: shownName2(ware) ?? need.name });
+    else out[index] = { ...out[index], quantity: out[index].quantity + 1 };
+    left -= ware.price;
+    stockBought.set(ware.index, (stockBought.get(ware.index) ?? 0) + 1);
     for (const covered of essential.filter((entry) => matchesSupplyName(shownName2(ware) ?? "", entry.name))) {
-      boughtFor.set(covered.kind, (boughtFor.get(covered.kind) ?? 0) + quantity);
+      boughtFor.set(covered.kind, (boughtFor.get(covered.kind) ?? 0) + 1);
     }
   }
   const bought = /* @__PURE__ */ new Set();
@@ -5444,7 +5459,7 @@ function shoppingList(needs, store, gold, persona, order = null) {
   const kinds = order === null ? PRIORITY : [...PRIORITY].filter((kind) => saveAt === -1 || !order.includes(kind) || order.indexOf(kind) < saveAt).sort((a, b) => (order.includes(a) ? order.indexOf(a) : order.length) - (order.includes(b) ? order.indexOf(b) : order.length));
   for (const kind of kinds) {
     const need = needs.find((entry) => entry.kind === kind);
-    if (need === void 0 || need.essential || need.have >= need.want || !storesFor(kind).includes(store.featName)) continue;
+    if (need === void 0 || need.essential || need.have + (boughtFor.get(kind) ?? 0) >= need.want || !storesFor(kind).includes(store.featName)) continue;
     const ware = store.stock.find((item) => {
       const name = shownName2(item);
       return !bought.has(item.index) && name !== null && matchesSupplyName(name, need.name) && item.price !== void 0 && item.price > 0;
@@ -7234,7 +7249,21 @@ function townTripPlan(terrain, persona, visited = /* @__PURE__ */ new Set(), log
         const order = purchaseOrder2?.() ?? null;
         const needs = basketNeeds(view, supplyNeeds(view, pack, persona, flourishes().darkLesson), persona);
         const starterPending = needs.some((need) => need.essential && need.have < need.want);
-        const list = shoppingList(needs, store, view.player().gold, persona, order);
+        const otherShops = shopEntrances(view, terrain).filter((shop) => shop.feat !== cell2.feat && !visited.has(shop.feat));
+        const openingReserve = view.player().level <= 5 && view.player().maxDepth < 5 ? needs.reduce((sum, need) => {
+          const shop = otherShops.find((entrance) => storesFor(need.kind).includes(entrance.name));
+          if (shop === void 0 || need.have >= need.want) return sum;
+          const memory = current2?.storeMemory?.find((entry) => entry.feat === shop.feat && stockConfidence(entry, view.turn()) > 0);
+          const price = memory === void 0 ? PRICE_FLOOR[need.kind] : Math.min(...memory.stock.filter((item) => item.count > 0 && matchesSupplyName(item.name, need.name)).map((item) => item.price));
+          const quantity = need.kind === "healing" || need.kind === "phase" ? Math.max(0, 1 - need.have) : need.essential ? need.want - need.have : 0;
+          return sum + (Number.isFinite(price) ? quantity * price : 0);
+        }, 0) : 0;
+        const firstCurrent = needs.filter((need) => need.essential && need.have === 0 && storesFor(need.kind).includes(store.featName)).reduce((sum, need) => {
+          const price = Math.min(...store.stock.filter((item) => item.number > 0 && item.price !== void 0 && item.price > 0 && matchesSupplyName(shownName2(item) ?? "", need.name)).map((item) => item.price));
+          return sum + (Number.isFinite(price) ? price : 0);
+        }, 0);
+        const held2 = Math.min(openingReserve, Math.max(0, view.player().gold - firstCurrent));
+        const list = shoppingList(needs, store, Math.max(0, view.player().gold - held2), persona, order);
         const purchase = list[0];
         const saving = order !== null && order.includes("save") && order.indexOf("save") < (order.includes("gear") ? order.indexOf("gear") : order.length);
         const aimed = starterPending || missingEssentials(view, persona).length > 0 || saving ? null : aimPurchase(currentAims.filter((aim) => !boughtFor.has(aim.label)), store, view.player().gold, view);
@@ -7262,25 +7291,27 @@ function townTripPlan(terrain, persona, visited = /* @__PURE__ */ new Set(), log
         log(`shop: done in the ${store.featName} with ${String(view.player().gold)} gold (${shelf})`);
         return act.shopExit();
       }
-      const next = neededEntrances(view, terrain, persona, visited, currentAims, flourishes(), current2?.storeMemory, homeMemory.current())[0];
+      const entrances = neededEntrances(view, terrain, persona, visited, currentAims, flourishes(), current2?.storeMemory, homeMemory.current());
+      const next = entrances[0];
       if (next === void 0) {
         log("shop: no shop left with anything needed");
         return null;
       }
       const occupied = (grid) => view.monsters().some((monster) => monster.visible && monster.grid.x === grid.x && monster.grid.y === grid.y);
+      const approaches = entrances.filter((entrance) => entrance.feat === next.feat);
       const travel = travelTo({ view, act, terrain, cfg: defaultCfg(), progress, log: () => {
-      } }, [next], occupied);
+      } }, approaches, occupied);
       if (travel.kind === "step") {
         waited.delete(next.feat);
         return travel.command;
       }
-      if (travel.kind === "unreachable" && searchSteps < 100) {
+      if (travel.kind === "unreachable") {
         const enter2 = (grid) => {
           const square = view.cell(grid.x, grid.y);
           return square !== null && (square.known || square.inView) && square.passable && !square.trap && !terrain.isHarmful(square.feat) && !occupied(grid) && !refusedSteps.has(key(grid));
         };
-        const direct = flowFrom({ goals: [next], canEnter: enter2 });
-        const candidates = frontiers(view, terrain).filter((grid) => !searched.has(`${String(next.feat)}:${key(grid)}`) && enter2(grid));
+        const direct = flowFrom({ goals: approaches, canEnter: enter2 });
+        const candidates = searchSteps >= 100 ? [] : frontiers(view, terrain).filter((grid) => !searched.has(`${String(next.feat)}:${key(grid)}`) && enter2(grid));
         searched.add(`${String(next.feat)}:${key(at)}`);
         const field = Number.isFinite(direct.distance(at)) ? direct : flowFrom({ goals: candidates.filter((grid) => key(grid) !== key(at)), canEnter: enter2 });
         const direction = stepDown(field, at, (grid) => enter2(grid) && (isWalkable(view, terrain, grid) || view.cell(grid.x, grid.y)?.inView === true));

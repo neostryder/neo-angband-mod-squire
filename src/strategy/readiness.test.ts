@@ -4,11 +4,25 @@ import { suppliedWorld, world } from "../harness.js";
 import { candidateAims } from "./aims.js";
 import { deepDescentDepth, deepDescentReady, unknownScrollReady, assessDescent, assessShallowTravel, basketWants, descentPolicy, descentGaps, descentWait, gapFacts, identifyPreparation, missingEssentials, missingPreparation, readinessThreshold, supplies, supplyMargin, shallowDiveReady, tripLight } from "./readiness.js";
 import { archetype, defaultPersona } from "../persona/persona.js";
+import { supplyNeeds } from "../town/needs.js";
+import { readPack } from "../brain/pack.js";
 
 const ROOM = ["#####", "#<@>#", "#####"];
 
 describe("one shallow travel assessment", () => {
   const context = { route: 1, recover: false, fight: null, explore: true, resupply: null, committed: false, stairPermission: true, recalling: false, minutes: 5 };
+
+  it.each(["Warrior", "Priest", "Druid", "Ranger"])("counts only carried executable ranged stock for %s offense", (cls) => {
+    const w = suppliedWorld({ map: ROOM, player: { cls, depth: 1, sp: 0 }, pack: [], worn: ["a Short Bow", "a Wooden Torch (5000 turns)"], spells: [{ name: "Magic Missile", sidx: 0, mana: 1 }] });
+    const debt = () => assessShallowTravel(w.view, defaultPersona(), context).debt.offense;
+    expect(debt()).toBe(1);
+    w.setPack(["a Flask of Oil"]);
+    expect(debt()).toBe(0);
+    w.setPack(["3 Bolts"]);
+    expect(debt()).toBe(1);
+    w.setPack(["3 Arrows"]);
+    expect(debt()).toBe(0);
+  });
 
   it("compares novice preparation debt without removing descent", () => {
     const w = world({ map: ROOM, player: { cls: "Mage", depth: 4, level: 1, maxLevel: 1, hp: 12, maxHp: 12 }, worn: ["a Wooden Torch (5000 turns)"], pack: ["2 Rations of Food"] });
@@ -388,7 +402,7 @@ describe("supply evidence and margins", () => {
   it("counts only the fuel the wielded light can use", () => {
     const torch = world({ map: ROOM, player: { depth: 0, light: 0 }, worn: ["a Wooden Torch (5000 turns)"], pack: ["2 Flasks of Oil"] });
     expect(supplies(torch.view).fuel).toBe(0);
-    expect(missingEssentials(torch.view).map((need) => need.kind)).toContain("light");
+    expect(missingEssentials(torch.view).map((need) => need.kind)).not.toContain("light");
     const lantern = world({ map: ROOM, player: { depth: 0, light: 0 }, worn: ["a Lantern (7500 turns)"], pack: ["2 Flasks of Oil", "a Wooden Torch (5000 turns)"] });
     expect(supplies(lantern.view)).toMatchObject({ workingLight: true, fuel: 2 });
   });
@@ -420,8 +434,9 @@ describe("supply evidence and margins", () => {
   it("never sends a character home from level 1 with the basket the town just filled, whatever the persona", () => {
     for (const persona of [archetype("berserker"), null, archetype("tourist")]) {
       const w = world({ map: ROOM, player: { depth: 0, light: 1 }, worn: ["a Wooden Torch (5000 turns)"] });
-      const want = basketWants(persona);
-      w.setPack([`${String(want.healing)} Potions of Cure Light Wounds`, `${String(want.phase)} Scrolls of Phase Door`, `${String(want.food)} Rations of Food`, `${String(want.light)} Wooden Torches (5000 turns)`]);
+      const kit = supplyNeeds(w.view, readPack(w.view), persona);
+      const want = { ...basketWants(persona), healing: kit.find((need) => need.kind === "healing")!.want, phase: kit.find((need) => need.kind === "phase")!.want };
+      w.setPack([`${String(want.healing)} Potions of Cure Light Wounds`, `${String(want.phase)} Scrolls of Phase Door`, `${String(want.food)} Rations of Food`, `${String(want.light)} Wooden Torches (5000 turns)`, `${String(kit.find((need) => need.kind === "oil")!.want)} Flasks of Oil`]);
       expect(missingEssentials(w.view, persona)).toEqual([]);
       w.setPlayer({ depth: 1 });
       expect(supplyMargin(w.view, persona)).toBeNull();
