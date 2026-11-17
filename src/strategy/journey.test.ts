@@ -353,6 +353,15 @@ describe("stair reversal guards", () => {
 });
 
 describe("encounter completion", () => {
+  it("includes a visible sleeper in the full Recall waiting plan", () => {
+    const w = suppliedWorld({ map: ["#########", "#<@.....#", "#########"], player: { depth: 1, hp: 40, maxHp: 40 }, pack: ["a Scroll of Word of Recall"],
+      monsters: [{ grid: { x: 5, y: 1 }, asleep: true, level: 10 }], monsterRecall: () => "It can hit to hurt (4d8)." });
+    const journey = createJourney(w.terrain);
+    journey.apply([], w.view, defaultPersona(), new Set(), false);
+    const plan = journey.guarded("recall_town", { label: "recall", step: (_view, act) => act.read(w.view.inventory()[0]!.handle) });
+    expect(plan.step(w.view, w.act)).toBeNull();
+    expect(plan.refusal?.()).toContain("countdown");
+  });
   it("keeps recovery escalation on the Phase exit instead of reopening exploration", () => {
     let time = 0;
     const w = suppliedWorld({ map: ["#########", "#<@....,#", "#########"], player: { depth: 1, level: 3, maxLevel: 3, hp: 20, maxHp: 40 } });

@@ -199,8 +199,10 @@ export function createJourney(terrain: Terrain, unseenDanger?: (view: AgentView)
   }
 
   function recallSafe(view: AgentView): boolean {
-    return safeDelay(view) && forecastRecall(tacticalFrame(view, { terrain, facts: { observedDamage, quantile: riskQuantile(lastPersona),
-      monsters: [...remembered.values()].map((entry) => entry.monster) } }), lastPersona).viable;
+    if (!safeDelay(view)) return false;
+    const monsters = new Map([...remembered].map(([id, entry]) => [id, entry.monster]));
+    for (const monster of monsterSnapshot(view)) if (monster.visible) monsters.set(monster.id, monster);
+    return forecastRecall(tacticalFrame(view, { terrain, facts: { observedDamage, quantile: riskQuantile(lastPersona), monsters: [...monsters.values()] } }), lastPersona).viable;
   }
 
   function stairAllowed(view: AgentView, down: boolean): boolean {

@@ -8612,11 +8612,10 @@ function createJourney(terrain, unseenDanger, levelsPersist = () => false, now =
     escapeStep = { goal, turn: view.turn(), hp: player.hp, depth: player.depth };
   }
   function recallSafe(view) {
-    return safeDelay(view) && forecastRecall(tacticalFrame(view, { terrain, facts: {
-      observedDamage,
-      quantile: riskQuantile(lastPersona),
-      monsters: [...remembered3.values()].map((entry) => entry.monster)
-    } }), lastPersona).viable;
+    if (!safeDelay(view)) return false;
+    const monsters = new Map([...remembered3].map(([id, entry]) => [id, entry.monster]));
+    for (const monster of monsterSnapshot(view)) if (monster.visible) monsters.set(monster.id, monster);
+    return forecastRecall(tacticalFrame(view, { terrain, facts: { observedDamage, quantile: riskQuantile(lastPersona), monsters: [...monsters.values()] } }), lastPersona).viable;
   }
   function stairAllowed(view, down) {
     const player = playerSnapshot(view);
