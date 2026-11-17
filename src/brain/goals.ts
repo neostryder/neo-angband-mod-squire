@@ -1286,7 +1286,8 @@ export function offersFor(s: Situation, cfg: SquireCfg, terrain: Terrain, person
   /* Progress and cost go on the offer once it exists, for pruning and the purpose clause. */
   const tag = (goal: Goal, progress: number | undefined, spend: Spend) => {
     const i = out.findIndex((o) => o.goal === goal);
-    if (i >= 0) out[i] = { ...out[i]!, ...(progress === undefined ? {} : { progress: clamp01(progress) }), ...spend };
+    const preference = classOf(goal) === "escape" ? 1.5 - (persona?.sliders.escapes ?? 50) / 100 : 1;
+    if (i >= 0) out[i] = { ...out[i]!, ...(progress === undefined ? {} : { progress: clamp01(progress) }), ...spend, ...(spend.cost === undefined ? {} : { cost: spend.cost * preference }) };
   };
   /* A level is left once, however many reasons there are to leave it. */
   const exit = leaveStep(s, terrain);

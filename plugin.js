@@ -11257,7 +11257,8 @@ function offersFor(s, cfg, terrain, persona = null, visited = /* @__PURE__ */ ne
   const add3 = (goal, criteria, risk, routine = false, survival = player.hp - incoming.damage, uncertain = false) => out.push({ goal, criteria, risk: clamp013(risk), survival, ...routine ? { routine: true } : {}, ...uncertain ? { uncertain: true } : {} });
   const tag = (goal, progress, spend) => {
     const i = out.findIndex((o) => o.goal === goal);
-    if (i >= 0) out[i] = { ...out[i], ...progress === void 0 ? {} : { progress: clamp013(progress) }, ...spend };
+    const preference = classOf2(goal) === "escape" ? 1.5 - (persona?.sliders.escapes ?? 50) / 100 : 1;
+    if (i >= 0) out[i] = { ...out[i], ...progress === void 0 ? {} : { progress: clamp013(progress) }, ...spend, ...spend.cost === void 0 ? {} : { cost: spend.cost * preference } };
   };
   const exit = leaveStep(s, terrain);
   const addLeave = (criteria, _risk) => {

@@ -22,6 +22,23 @@ import { createDecisionMemory, stuckThresholds } from "./decision-memory.js";
 
 const CORRIDOR = ["########", "#.@....#", "#.#### #", "########"];
 
+it("scales escape spending with Escapes without inventing an executable scroll", () => {
+  const costs = [0, 50, 100].map((escapes) => {
+    const w = world({ map: CORRIDOR, player: { depth: 2, hp: 5, maxHp: 40 }, pack: ["2 Scrolls of Phase Door"], monsters: [{ grid: { x: 3, y: 1 }, level: 5, hp: 100, maxHp: 100 }] });
+    const persona = defaultPersona();
+    persona.sliders.escapes = escapes;
+    const p = createGoalPlanner({ cfg: defaultCfg(), terrain: w.terrain, persona, reflex: false, log: () => {} });
+    const q = asked(p.ask(w.view));
+    const cost = q.context.offers.find((offer) => offer.goal === "phase")?.cost;
+    w.setPack([]);
+    const choice = p.choose(pick("phase"), q.context, w.view);
+    if (!("plan" in choice)) throw new Error("expected a guarded Phase plan");
+    expect(choice.plan.step(w.view, w.act)?.code).not.toBe("read");
+    return cost;
+  });
+  expect(costs).toEqual([1.5, 1, 0.5]);
+});
+
 it("closes one engagement on a public kill event with its oil expenditure", () => {
   const w = world({ map: ["########", "#<@....#", "########"], player: { depth: 1, level: 1, maxLevel: 1 }, worn: ["a Dagger (1d4) (+0,+0)"], pack: ["6 Flasks of Oil"],
     monsters: [{ id: 1, grid: { x: 5, y: 1 }, hp: 3, maxHp: 3, raceFlags: ["NEVER_BLOW"] }] });
