@@ -405,7 +405,11 @@ describe("viewWorld under API 2", () => {
     const first = await bridge.readWorld();
     expect(await bridge.readWorld()).toBe(first);
     listeners.get("combat-outcome")!({ attacker: "unseen", target: "player", kind: "melee", hit: true, died: false, grid: { x: 1, y: 1 }, playerDamage: 1 });
-    expect(await bridge.readWorld()).not.toBe(first);
+    const changed = await bridge.readWorld();
+    expect(changed).not.toBe(first);
+    expect(changed?.characterKey?.()).toBe("hero");
+    expect(changed?.combatEvents?.()).toMatchObject([{ playerDamage: 1 }]);
+    expect(first?.combatEvents?.()).toEqual([]);
     const reads = mod.view as { world: () => Promise<{ ok: true; value: KnownWorldData }> };
     let finish: ((result: { ok: true; value: KnownWorldData }) => void) | undefined;
     reads.world = () => new Promise((resolve) => { finish = resolve; });

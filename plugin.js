@@ -3631,6 +3631,34 @@ function supplies(view) {
     flasks: inventory.reduce((sum, item) => sum + (item.tval === TV_FLASK ? item.number : 0), 0)
   };
 }
+function inventoryFacts(view, kills = null) {
+  const player = view.player();
+  const pack = readPack(view);
+  const items = [...view.inventory(), ...view.quiver?.() ?? []];
+  const count2 = (sources) => {
+    const handles = new Set(sources.map((source) => source.handle));
+    return items.reduce((sum, item) => sum + (handles.has(item.handle) ? item.number : 0), 0);
+  };
+  const spells = (sources) => sources.map((spell) => ({ name: spell.name, casts: spell.mana > 0 ? Math.floor(player.sp / spell.mana) : "unlimited", fail: spell.fail }));
+  const devices = pack.teleport.filter((item) => !/Scroll/i.test(item.name));
+  const charges = devices.map((item) => /\((\d+) charges?\)/i.exec(item.name)?.[1]);
+  return {
+    class: player.cls,
+    clev: player.level,
+    hp: player.hp,
+    maxHp: player.maxHp,
+    xp: player.exp,
+    maxXp: player.maxExp,
+    kills,
+    offense: { oil: count2(pack.oil), missiles: count2(pack.ammo), devices: pack.attackWand.length, spells: spells(pack.attackSpell) },
+    actualEscapes: {
+      scrolls: count2([...pack.phase, ...pack.teleport.filter((item) => /Scroll/i.test(item.name))]),
+      devices: devices.length,
+      charges: charges.some((value) => value === void 0) ? null : charges.reduce((sum, value) => sum + Number(value), 0),
+      spells: spells(pack.escapeSpell)
+    }
+  };
+}
 function tripLight(view, persona = null) {
   const stock = supplies(view);
   return stock.lastingLight || stock.workingLight && (stock.fuel >= descentPolicy(persona).reserve || view.player().depth < 5 && stock.lightTurns >= lightBudget(persona));
@@ -8480,7 +8508,7 @@ function fastPackOverwhelms(view, persona) {
   return [...groups.values()].some((count2) => count2 >= Math.ceil(1 + 2 * policy.appetite));
 }
 function createJourney(terrain, unseenDanger, levelsPersist = () => false, now = Date.now, log = () => {
-}, observedDamage = /* @__PURE__ */ new Map(), immediateDive = true, character = 0, records = createDiagnosticLog(log, now)) {
+}, observedDamage = /* @__PURE__ */ new Map(), immediateDive = true, character = 0, records = createDiagnosticLog(log, now), facts = inventoryFacts) {
   const pacing2 = createLevelPacing();
   const exploration = createExplorationPressure();
   let pressure = null;
@@ -8571,6 +8599,13 @@ function createJourney(terrain, unseenDanger, levelsPersist = () => false, now =
   let encounterExit = null;
   let escapeStep = null;
   function noteCommand2(goal, command, view) {
+    if (goal === null) {
+      const source = command.args;
+      const pack = readPack(view);
+      if (command.code === "read" && pack.phase.some((item) => item.handle === source?.handle)) goal = "phase";
+      else if (command.code === "read" && pack.teleport.some((item) => item.handle === source?.handle)) goal = "teleport";
+      else if (command.code === "cast" && pack.escapeSpell.some((spell) => spell.sidx === source?.spell)) goal = "cast_escape";
+    }
     if (goal === null || !["phase", "teleport", "teleport_level", "cast_escape", "retreat", "break_sight", "leave_level"].includes(goal)) return;
     const player = playerSnapshot(view);
     encounterExit ??= { depth: player.depth, turn: view.turn(), safeSince: null, failedRetreat: false };
@@ -8701,6 +8736,12 @@ function createJourney(terrain, unseenDanger, levelsPersist = () => false, now =
       commands += 1;
       if (hungry(current2)) return emergency(current2, act);
       if (!recoverySafe(current2, stage >= 4)) return emergency(current2, act);
+      if (encounterExit !== null) {
+        if (safeDelay(current2) && current2.player().hp < current2.player().maxHp) return act.rest(10);
+        const command = recoveryStair(current2, act, knownStairs(current2, terrain));
+        if (command !== null) return command;
+        if (encounterExit.safeSince === null || current2.turn() - encounterExit.safeSince < turnsPerAction(current2.player().speed) * (2 + Math.ceil(4 * riskQuantile(lastPersona)))) return act.hold();
+      }
       if (stage >= 2 && recoveryHealthy(current2, true) && recoverySafe(current2, stage >= 4) && !recallActive) {
         const command = recoveryStair(current2, act, knownDownStairs(current2, terrain));
         if (command !== null) return command;
@@ -8768,7 +8809,7 @@ function createJourney(terrain, unseenDanger, levelsPersist = () => false, now =
     }
     const here = view.cell(at.x, at.y);
     if (player.status.poisoned === 0 && player.status.cut === 0) {
-      if (terrain.isDownStair(here?.feat ?? -1) && recoveryHealthy(view, true) && canStair(view, true)) return act.descend();
+      if (terrain.isDownStair(here?.feat ?? -1) && (recoveryHealthy(view, true) || !safeDelay(view)) && canStair(view, true) && recoveryDown(view)) return act.descend();
       if (terrain.isUpStair(here?.feat ?? -1) && canStair(view, false)) return act.ascend();
     }
     const pack = readPack(view);
@@ -8810,6 +8851,12 @@ function createJourney(terrain, unseenDanger, levelsPersist = () => false, now =
       if (phase !== void 0) return act.read(phase.handle);
       log("recovery cannot break contact; no usable attack or escape exists.");
       return act.hold();
+    }
+    if (encounterExit !== null && safeDelay(view)) {
+      if (player.hp < player.maxHp || player.cls !== "Blackguard" && player.sp < player.maxSp) return act.rest(10);
+      const command2 = recoveryStair(view, act, knownStairs(view, terrain));
+      if (command2 !== null) return command2;
+      if (encounterExit.safeSince === null || view.turn() - encounterExit.safeSince < turnsPerAction(player.speed) * (2 + Math.ceil(4 * riskQuantile(lastPersona)))) return act.hold();
     }
     const enter2 = (grid) => {
       if (key(grid) === key(at)) return true;
@@ -8888,7 +8935,14 @@ function createJourney(terrain, unseenDanger, levelsPersist = () => false, now =
   function turnsPerRecovery(view) {
     return turnsPerAction(playerSnapshot(view).speed) * stuckThresholds(lastPersona).repeat;
   }
+  function recoveryDown(view) {
+    const player = playerSnapshot(view);
+    if (player.depth === 0 || player.depth >= 10 || encounterExit !== null || breederLevel || refreshReturn(view)) return true;
+    const danger2 = incomingDamage(view, player.grid, 2, terrain, { observedDamage, creaturesOnly: true });
+    return danger2.damage > 0 || danger2.status > 0 || dive(view).selected;
+  }
   function recoveryStair(view, act, goals) {
+    goals = goals.filter((grid) => !terrain.isDownStair(view.cell(grid.x, grid.y)?.feat ?? -1) || recoveryDown(view));
     const available = goals.filter((grid) => {
       const refusal = refusedStairs.get(`${String(playerSnapshot(view).depth)}:${key(grid)}`);
       return refusal === void 0 || now() - refusal.time >= 2e4 * descentPolicy(lastPersona).scale || view.turn() - refusal.turn >= 20 * descentPolicy(lastPersona).scale;
@@ -9317,11 +9371,11 @@ function createJourney(terrain, unseenDanger, levelsPersist = () => false, now =
     resolveTown(view);
     if (state.fresh) {
       const readiness = assessment(view);
-      diagnostic("level-arrival", view, { persona: lastPersona?.sliders ?? null, quirks: lastPersona?.quirks ?? null, requirements: readiness.requirements, restlessness: Number(readiness.restlessness.toFixed(1)), decision: readiness.hard.length + readiness.soft.length === 0 ? "ready" : "prepare or explore" });
+      diagnostic("level-arrival", view, { ...facts(view), persona: lastPersona?.sliders ?? null, quirks: lastPersona?.quirks ?? null, requirements: readiness.requirements, restlessness: Number(readiness.restlessness.toFixed(1)), decision: readiness.hard.length + readiness.soft.length === 0 ? "ready" : "prepare or explore" });
     }
     if (turn < inventoryAt || turn - inventoryAt >= 600 || now() - inventoryTime >= 6e4) {
       const stock2 = supplies(view);
-      diagnostic("inventory-minute", view, { food: stock2.food, cures: stock2.cures, escapes: stock2.phase + stock2.escapes, lightTurns: stock2.lightTurns, flasks: stock2.flasks, gold: player.gold, decisionEvents: records.takeCounters() });
+      diagnostic("inventory-minute", view, { ...facts(view), food: stock2.food, cures: stock2.cures, escapes: stock2.phase + stock2.escapes, lightTurns: stock2.lightTurns, flasks: stock2.flasks, gold: player.gold, decisionEvents: records.takeCounters() });
       inventoryAt = turn;
       inventoryTime = now();
     }
@@ -11690,18 +11744,31 @@ function createGoalPlanner(options) {
   const records = createDiagnosticLog(options.log, options.now);
   let planner = createCharacterPlanner(options, 0, records);
   let previous = null;
+  let previousView = null;
+  let previousKey = null;
   let generation = 0;
   const contexts = /* @__PURE__ */ new WeakMap();
   function observe(view) {
     const player = view.player();
-    const born = previous !== null && !player.dead && player.depth === 0 && player.level === 1 && (previous.dead || player.race !== previous.race || player.cls !== previous.cls || player.maxLevel < previous.maxLevel || player.maxExp < previous.maxExp);
-    previous = { ...player };
+    const identity2 = view.characterKey?.() ?? null;
+    const born = previous !== null && !player.dead && (identity2 !== null && previousKey !== null && identity2 !== previousKey || player.depth === 0 && player.level === 1 && (previous.dead || player.race !== previous.race || player.cls !== previous.cls || player.maxLevel < previous.maxLevel || player.maxExp < previous.maxExp));
     if (born) {
+      planner.death?.(previousView ?? void 0);
       options.decisionMemory?.reset();
       generation += 1;
       planner = createCharacterPlanner(options, generation, records);
       options.log("A new character starts with fresh shopping, training and recovery decisions.");
     }
+    const snapshot2 = { ...player, grid: { ...player.grid }, status: { ...player.status } };
+    const turn = view.turn();
+    const inventory = view.inventory();
+    const equipment = view.equipment();
+    const monsters = view.monsters();
+    const books = view.spellbooks();
+    const quiver = view.quiver?.() ?? [];
+    previousView = { ...view, characterKey: () => identity2, player: () => snapshot2, turn: () => turn, inventory: () => inventory, equipment: () => equipment, monsters: () => monsters, spellbooks: () => books, quiver: () => quiver };
+    previous = snapshot2;
+    previousKey = identity2;
     planner.observe?.(view);
     return born;
   }
@@ -11723,6 +11790,7 @@ function createGoalPlanner(options) {
       observe(view);
     },
     death(view) {
+      if (view?.characterKey?.() != null && previousKey !== null && view.characterKey() !== previousKey) return;
       planner.death?.(view);
     },
     recover(view, reason) {
@@ -11768,6 +11836,55 @@ function createCharacterPlanner(options, character, records) {
   const meaningful = [];
   let lastExit = null;
   let deathLogged = false;
+  let birthLogged = false;
+  let latestView = null;
+  let witnessedKills = 0;
+  const seenCombat = /* @__PURE__ */ new WeakSet();
+  let episodeId = 0;
+  let episode = null;
+  const measurements = (view) => inventoryFacts(view, character === 0 ? options.kills?.() ?? (view.combatEvents === void 0 ? null : witnessedKills) : view.combatEvents === void 0 ? null : witnessedKills);
+  function finishEpisode(view, result) {
+    if (episode === null) return;
+    const before = episode;
+    episode = null;
+    const facts = measurements(view);
+    const stock = supplies(view);
+    writeRecord(log, {
+      event: "combat-episode",
+      id: before.id,
+      character,
+      turn: view.turn(),
+      depth: before.depth,
+      target: before.target,
+      accepted: before.accepted,
+      reason: before.reason,
+      result,
+      elapsedTurns: Math.max(0, view.turn() - before.turn),
+      elapsedMs: Math.max(0, (options.now ?? Date.now)() - before.at),
+      hpDelta: view.player().hp - before.hp,
+      expenditure: { oil: Math.max(0, before.oil - facts.offense.oil), missiles: Math.max(0, before.missiles - facts.offense.missiles), cures: Math.max(0, before.cures - stock.cures), escapes: Math.max(0, before.escapes - facts.actualEscapes.scrolls - (facts.actualEscapes.charges ?? 0)), mana: Math.max(0, before.mana - view.player().sp) }
+    });
+  }
+  function beginEpisode(view, target, offer) {
+    if (episode !== null || target === null || !target.visible || view.player().depth === 0) return;
+    const facts = measurements(view);
+    const stock = supplies(view);
+    episode = {
+      id: `e${String(character)}:${String(++episodeId)}`,
+      target: { id: target.id, race: target.race },
+      depth: view.player().depth,
+      turn: view.turn(),
+      at: (options.now ?? Date.now)(),
+      hp: view.player().hp,
+      oil: facts.offense.oil,
+      missiles: facts.offense.missiles,
+      cures: stock.cures,
+      escapes: facts.actualEscapes.scrolls + (facts.actualEscapes.charges ?? 0),
+      mana: view.player().sp,
+      accepted: false,
+      reason: offer?.forecast?.viable === false ? "encounter-forecast-nonviable" : "exit-or-recovery-preferred"
+    };
+  }
   const resources = (view) => {
     const stock = supplies(view);
     return [stock.cures, stock.poison, stock.phase + stock.escapes, stock.food, stock.fuel];
@@ -11794,6 +11911,11 @@ function createCharacterPlanner(options, character, records) {
   };
   function observeActions(view) {
     const player = view.player();
+    latestView = view;
+    if (!birthLogged) {
+      birthLogged = true;
+      writeRecord(log, { event: "character-birth", id: `birth${String(character)}`, character, key: view.characterKey?.() ?? null, turn: view.turn(), depth: player.depth, ...measurements(view) });
+    }
     if (pendingAction !== null) {
       const before = pendingAction;
       pendingAction = null;
@@ -11827,24 +11949,40 @@ function createCharacterPlanner(options, character, records) {
         if (meaningful.length > 20) meaningful.shift();
       }
     }
+    for (const event of view.combatEvents?.() ?? []) {
+      if (seenCombat.has(event)) continue;
+      seenCombat.add(event);
+      if (event.attacker === "player" && event.died && typeof event.target === "object") {
+        witnessedKills++;
+        if (episode?.target.id === event.target.monster) finishEpisode(view, "kill");
+      }
+    }
+    if (episode !== null) {
+      if (player.depth !== episode.depth) finishEpisode(view, "exit");
+      else if (!player.dead && !view.monsters().some((monster) => monster.visible && monster.id === episode?.target.id) && journey.safeDelay(view) && player.hp >= player.maxHp * descentPolicy(personaOf()).recoveryShare) finishEpisode(view, "recovery");
+    }
     if (player.dead) recordDeath2(view);
   }
   function recordDeath2(view) {
     if (deathLogged) return;
     deathLogged = true;
+    view ??= latestView ?? void 0;
+    if (view !== void 0) finishEpisode(view, view.player().dead ? "death" : "terminal-delivery");
     writeRecord(log, {
       event: "death-actions",
       id: `death${String(character)}`,
       character,
       turn: view?.turn() ?? pendingAction?.turn ?? null,
       depth: view?.player().depth ?? pendingAction?.depth ?? null,
+      ...view === void 0 ? {} : measurements(view),
+      terminal: view?.player().dead === true ? "observed-death" : "no-terminal-view",
       actions: meaningful,
       lastExit,
       unobservedCommand: pendingAction === null ? null : { id: pendingAction.id, goal: pendingAction.goal, command: pendingAction.command, hpDelta: null }
     });
   }
   const observedDamage = /* @__PURE__ */ new Map();
-  const journey = createJourney(terrain, (view) => situationNow(view).unseenDamage > 0, levelsPersist, options.now, log, observedDamage, options.reflex !== false, character, records);
+  const journey = createJourney(terrain, (view) => situationNow(view).unseenDamage > 0, levelsPersist, options.now, log, observedDamage, options.reflex !== false, character, records, measurements);
   const preparationNow = (view, depth2, persona = personaOf()) => journey.preparation(view, depth2, persona);
   const personaOption = options.persona;
   const personaOf = typeof personaOption === "function" ? personaOption : () => personaOption ?? null;
@@ -12027,6 +12165,7 @@ function createCharacterPlanner(options, character, records) {
   let strandedRefresh = false;
   let lastAnswer = null;
   let latestModel = null;
+  const participants = /* @__PURE__ */ new Set();
   let pendingFallback = null;
   const fallbackLosses = /* @__PURE__ */ new Map();
   let lastFailedEscape = null;
@@ -12073,6 +12212,7 @@ function createCharacterPlanner(options, character, records) {
     const decision2 = `a${String(character)}:${String(++actionId)}`;
     const frame = offer?.action?.frame ?? tacticalKey(view);
     const target = situationNow(view).target;
+    beginEpisode(view, target, offer);
     let commandId = 0;
     writeRecord(log, {
       event: "action-offer",
@@ -12170,6 +12310,10 @@ function createCharacterPlanner(options, character, records) {
       }
       if (command === null && unsafe === null && (issued === 0 || offeredCommand !== null || plan.refusal?.() != null)) refusal(v, offeredCommand, plan.refusal?.() ?? (refusedItem ? "item-refused-on-this-floor" : distrustedCommand ? "inherited-item-distrust" : offeredCommand !== null ? "stair-reversal-guard" : "no-executable-command"));
       if (command !== null) {
+        if (episode !== null && goal !== null && classOf2(goal) === "attack") {
+          episode.accepted = true;
+          episode.reason = offer?.forecast?.viable === false ? "least-loss-attack" : "executable-attack";
+        }
         journey.noteCommand(goal, command, v);
         const player = v.player();
         const id = `${decision2}.${String(++commandId)}`;
@@ -13684,6 +13828,10 @@ function createCharacterPlanner(options, character, records) {
     },
     choose(answers, digest, view, answeredBy) {
       view = flourishView(view);
+      if (answeredBy != null && !participants.has(answeredBy)) {
+        participants.add(answeredBy);
+        writeRecord(log, { event: "judgment-participation", id: `answer${String(character)}:${String(participants.size)}`, character, turn: view.turn(), depth: view.player().depth, answerer: answeredBy });
+      }
       if (answeredBy !== void 0) latestModel = answeredBy;
       if (answeredBy !== void 0 && digest.stateHash !== void 0) digest.answerKey = answerKeyOf(answeredBy, digest.stateHash);
       let answer2 = answers["goal"];
@@ -19893,6 +20041,7 @@ function createRuntime(host, options = {}) {
       backend: backendFor(config) ?? JEV,
       rulesOnly: !modelReady,
       planner: createGoalPlanner({
+        kills: () => Object.values(character.kills).reduce((sum, count2) => sum + count2, 0),
         now,
         decisionMemory,
         cfg,
@@ -19941,6 +20090,7 @@ function createRuntime(host, options = {}) {
       backend,
       rulesOnly,
       planner: createGoalPlanner({
+        kills: () => Object.values(character.kills).reduce((sum, count2) => sum + count2, 0),
         now,
         decisionMemory,
         cfg,
@@ -20050,10 +20200,26 @@ function createRuntime(host, options = {}) {
     const day = `${String(d.getFullYear())}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
     self.saveConfig({ ...config, spend: { day, usd: tally.todayUsd(t) } });
   }
+  const finishedRuns = /* @__PURE__ */ new Set();
+  const ignoredRuns = /* @__PURE__ */ new Set();
   host.character?.onRunEnd?.((report) => {
     void finishRun(report);
   });
   async function finishRun(report) {
+    const identity2 = host.character?.key() ?? null;
+    const signature = JSON.stringify([report.key ?? character.runId, report.turn, report.endedAt, report.outcome]);
+    const mismatch = report.key != null && identity2 !== null && report.key !== identity2 || report.key == null && lastView !== null && !lastView.player().dead && (report.turn < lastView.turn() || report.race !== lastView.player().race || report.cls !== lastView.player().cls);
+    const reason = mismatch ? "character-key-mismatch" : finishedRuns.has(signature) ? "duplicate" : null;
+    if (reason !== null) {
+      const ignored = `${signature}:${reason}`;
+      if (!ignoredRuns.has(ignored)) {
+        ignoredRuns.add(ignored);
+        writeRecord(host.log, { event: "run-end-ignored", id: signature, key: report.key ?? null, turn: report.turn, reason });
+      }
+      return;
+    }
+    finishedRuns.add(signature);
+    writeRecord(host.log, { event: "character-end", id: signature, key: report.key ?? identity2, turn: report.turn, depth: report.depth, outcome: report.outcome });
     if (report.outcome === "death") brain?.death?.(lastView ?? void 0);
     const passable = passableAims(strategy.ranked());
     strategy.reset();
@@ -20063,6 +20229,7 @@ function createRuntime(host, options = {}) {
     persistSpend();
     const blamed = report.outcome === "death" ? await journal.died(log.records(), report.cause, lastView) : null;
     await log.flush();
+    if (identity2 !== null && host.character?.key() !== identity2) return;
     const persona = character.persona ?? activePersona(config) ?? defaultPersona();
     const lineageName = character.lineage?.trim() || (report.name.trim() === "" ? "Squire" : report.name);
     const lineage = config.lineages[lineageName];
@@ -22355,6 +22522,7 @@ function createBridge(mod) {
   let worldVersion = 0;
   let feed = null;
   const capture = createEncounterCapture();
+  let combatEvents = [];
   const stops = [];
   const kept = (call, onValue) => call.then((result) => {
     if (result.ok) onValue(result.value);
@@ -22393,11 +22561,14 @@ function createBridge(mod) {
     const version = worldVersion;
     const read = await viewWorld(mod, { ...feed === null ? {} : { messages: feed }, capture: (frame, prepared) => capture.frame(frame, key2, prepared) });
     if (read !== null) {
-      world = read;
+      const identity2 = key2;
+      const events = combatEvents;
+      combatEvents = [];
+      world = { ...read, characterKey: () => identity2, combatEvents: () => events };
       worldToken = token;
       worldDirty = version !== worldVersion;
     }
-    return read;
+    return read === null ? null : world;
   };
   const host = {
     log,
@@ -22483,6 +22654,7 @@ function createBridge(mod) {
       subscribe("combat-outcome", (value) => {
         worldDirty = true;
         worldVersion++;
+        combatEvents.push(value);
         capture.event({ kind: "combat", value });
       });
       subscribe("heal", (value) => {

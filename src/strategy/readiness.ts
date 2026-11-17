@@ -99,6 +99,24 @@ export function supplies(view: AgentView): Supplies {
   };
 }
 
+/** Measurements distinguish usable commands from strategic reserve allowances. */
+export function inventoryFacts(view: AgentView, kills: number | null = null) {
+  const player = view.player();
+  const pack = readPack(view);
+  const items = [...view.inventory(), ...(view.quiver?.() ?? [])];
+  const count = (sources: readonly { readonly handle: number }[]) => {
+    const handles = new Set(sources.map((source) => source.handle));
+    return items.reduce((sum, item) => sum + (handles.has(item.handle) ? item.number : 0), 0);
+  };
+  const spells = (sources: typeof pack.escapeSpell) => sources.map((spell) => ({ name: spell.name, casts: spell.mana > 0 ? Math.floor(player.sp / spell.mana) : "unlimited", fail: spell.fail }));
+  const devices = pack.teleport.filter((item) => !/Scroll/i.test(item.name));
+  const charges = devices.map((item) => /\((\d+) charges?\)/i.exec(item.name)?.[1]);
+  return { class: player.cls, clev: player.level, hp: player.hp, maxHp: player.maxHp, xp: player.exp, maxXp: player.maxExp, kills,
+    offense: { oil: count(pack.oil), missiles: count(pack.ammo), devices: pack.attackWand.length, spells: spells(pack.attackSpell) },
+    actualEscapes: { scrolls: count([...pack.phase, ...pack.teleport.filter((item) => /Scroll/i.test(item.name))]), devices: devices.length,
+      charges: charges.some((value) => value === undefined) ? null : charges.reduce((sum, value) => sum + Number(value), 0), spells: spells(pack.escapeSpell) } };
+}
+
 /**
  * Current fuel can cover a shallow trip without a spare torch or oil flask.
  * Escapes are not trips: a staircase taken to survive is never held back by it.

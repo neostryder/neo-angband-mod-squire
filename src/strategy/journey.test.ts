@@ -353,6 +353,27 @@ describe("stair reversal guards", () => {
 });
 
 describe("encounter completion", () => {
+  it("keeps recovery escalation on the Phase exit instead of reopening exploration", () => {
+    let time = 0;
+    const w = suppliedWorld({ map: ["#########", "#<@....,#", "#########"], player: { depth: 1, level: 3, maxLevel: 3, hp: 20, maxHp: 40 } });
+    const journey = createJourney(w.terrain, undefined, undefined, () => time);
+    journey.apply([], w.view, defaultPersona(), new Set(), false);
+    expect(journey.watchdog(w.view, true)).toBeNull();
+    journey.noteCommand("phase", w.act.read(1), w.view);
+    w.advance(10);
+    time = 90000;
+    const command = journey.watchdog(w.view, true)?.step(w.view, w.act);
+    expect(command?.code).toBe("rest");
+  });
+
+  it("keeps quiet recovery stairs behind the shallow owner's training minimum", () => {
+    const w = suppliedWorld({ map: ["#####", "#<@>#", "#####"], player: { depth: 1, level: 2, maxLevel: 2 }, pack: ["6 Flasks of Oil"] });
+    const journey = createJourney(w.terrain);
+    w.moveTo({ x: 3, y: 1 });
+    expect(journey.emergency(w.view, w.act).code).not.toBe("descend");
+    w.setMonsters([{ grid: { x: 2, y: 1 }, level: 3 }]);
+    expect(journey.emergency(w.view, w.act).code).toBe("descend");
+  });
   it.each([2, 20])("refuses an exposed Recall countdown at %i HP", (hp) => {
     const w = suppliedWorld({ map: ROOM, player: { depth: 1, hp, maxHp: 40 }, pack: ["a Scroll of Word of Recall"],
       monsters: [{ grid: { x: 3, y: 1 }, race: "soldier", level: 6 }] });

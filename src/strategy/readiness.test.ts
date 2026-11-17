@@ -2,12 +2,19 @@ import type { AgentView } from "@rpgm-tools/neo-angband-core";
 import { describe, expect, it } from "vitest";
 import { suppliedWorld, world } from "../harness.js";
 import { candidateAims } from "./aims.js";
-import { deepDescentDepth, deepDescentReady, unknownScrollReady, assessDescent, assessShallowTravel, basketWants, descentPolicy, descentGaps, descentWait, gapFacts, identifyPreparation, missingEssentials, missingPreparation, readinessThreshold, supplies, supplyMargin, shallowDiveReady, tripLight } from "./readiness.js";
+import { deepDescentDepth, deepDescentReady, unknownScrollReady, assessDescent, assessShallowTravel, basketWants, descentPolicy, descentGaps, descentWait, gapFacts, identifyPreparation, inventoryFacts, missingEssentials, missingPreparation, readinessThreshold, supplies, supplyMargin, shallowDiveReady, tripLight } from "./readiness.js";
 import { archetype, defaultPersona } from "../persona/persona.js";
 import { supplyNeeds } from "../town/needs.js";
 import { readPack } from "../brain/pack.js";
 
 const ROOM = ["#####", "#<@>#", "#####"];
+
+it("records character progress and executable stock without counting unusable escape allowances", () => {
+  const w = world({ map: ROOM, player: { cls: "Druid", level: 2, hp: 14, maxHp: 18, exp: 12, maxExp: 15, sp: 1, status: { blind: 5 } }, pack: ["6 Flasks of Oil", "3 Scrolls of Phase Door"], spells: [{ name: "Phase Door", sidx: 0, mana: 2 }] });
+  expect(inventoryFacts(w.view, 4)).toMatchObject({ class: "Druid", clev: 2, hp: 14, maxHp: 18, xp: 12, maxXp: 15, kills: 4, offense: { oil: 6 }, actualEscapes: { scrolls: 0, spells: [] } });
+  w.setPlayer({ sp: 4, status: { blind: 0 } });
+  expect(inventoryFacts(w.view, 4).actualEscapes).toMatchObject({ scrolls: 3, spells: [{ casts: 2, fail: 20 }] });
+});
 
 describe("one shallow travel assessment", () => {
   const context = { route: 1, recover: false, fight: null, explore: true, resupply: null, committed: false, stairPermission: true, recalling: false, minutes: 5 };

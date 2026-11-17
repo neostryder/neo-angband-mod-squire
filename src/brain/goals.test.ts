@@ -22,7 +22,43 @@ import { createDecisionMemory, stuckThresholds } from "./decision-memory.js";
 
 const CORRIDOR = ["########", "#.@....#", "#.#### #", "########"];
 
-it("samples exploration records without losing the last twenty actions at death", () => {
+it("closes one engagement on a public kill event with its oil expenditure", () => {
+  const w = world({ map: ["########", "#<@....#", "########"], player: { depth: 1, level: 1, maxLevel: 1 }, worn: ["a Dagger (1d4) (+0,+0)"], pack: ["6 Flasks of Oil"],
+    monsters: [{ id: 1, grid: { x: 5, y: 1 }, hp: 3, maxHp: 3, raceFlags: ["NEVER_BLOW"] }] });
+  const { p, logged } = planner(w);
+  const q = asked(p.ask(w.view));
+  const choice = p.choose(pick("throw_oil"), q.context, w.view);
+  if (!("plan" in choice)) throw new Error("expected an oil throw");
+  expect(choice.plan.step(w.view, w.act)?.code).toBe("throw");
+  w.advance(10);
+  w.setPack(["5 Flasks of Oil"]);
+  w.setMonsters([]);
+  Object.assign(w.view, { combatEvents: () => [{ attacker: "player", target: { monster: 1 }, kind: "ranged", hit: true, died: true, grid: { x: 5, y: 1 } }] });
+  p.observe?.(w.view);
+  p.observe?.(w.view);
+  const episodes = logged.filter((line) => line.includes('"event":"combat-episode"')).map((line) => JSON.parse(line));
+  expect(episodes).toHaveLength(1);
+  expect(episodes[0]).toMatchObject({ target: { id: 1 }, accepted: true, result: "kill", expenditure: { oil: 1 }, elapsedTurns: 10 });
+});
+
+it("ends the old character history before an identical external replacement and logs actual participation", () => {
+  const w = world({ map: ["#######", "#<@..,#", "#######"], player: { depth: 1, level: 1, maxLevel: 1, exp: 0, maxExp: 0 } });
+  let identity = "first";
+  Object.assign(w.view, { characterKey: () => identity });
+  const { p, logged } = planner(w);
+  const q = asked(p.ask(w.view));
+  p.choose(pick("explore"), q.context, w.view, "jev-1.13");
+  p.choose(pick("explore"), q.context, w.view, "jev-1.13");
+  identity = "second";
+  w.setPlayer({ depth: 0 });
+  p.observe?.(w.view);
+  const events = logged.filter((line) => line.startsWith("{")).map((line) => JSON.parse(line));
+  expect(events.filter((event) => event.event === "character-birth").map((event) => event.character)).toEqual([0, 1]);
+  expect(events.filter((event) => event.event === "death-actions").map((event) => event.character)).toEqual([0]);
+  expect(events.filter((event) => event.event === "judgment-participation")).toHaveLength(1);
+});
+
+it("samples exploration records without losing the last twenty actions at external replacement", () => {
   let time = 0;
   const row = `#.@${".".repeat(80)},#`;
   const w = world({ map: ["#".repeat(row.length), row, "#".repeat(row.length)], player: { depth: 1, level: 4, maxLevel: 4, hp: 31, maxHp: 31, gold: 0, status: { food: 500 } }, worn: ["a Wooden Torch (5000 turns)"] });
@@ -38,7 +74,8 @@ it("samples exploration records without losing the last twenty actions at death"
     w.advance(10);
     q.plan.end?.(w.view);
   }
-  p.death?.(w.view);
+  w.setPlayer({ depth: 0, level: 1, maxLevel: 1, exp: 0, maxExp: 0 });
+  p.observe?.(w.view);
   const events = lines.filter((line) => line.startsWith("{")).map((line) => JSON.parse(line));
   expect(events.filter((event) => event.event === "action-command")).toHaveLength(3);
   expect(events.filter((event) => event.event === "action-result")).toHaveLength(3);

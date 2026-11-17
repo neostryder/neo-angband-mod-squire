@@ -56,7 +56,7 @@ import { descentEscapes, holdDescent } from "../strategy/hold.js";
 import { drive, nudgePursuits, pursuitFacts } from "../strategy/pursuits.js";
 import type { PurchaseKind, RestockPlan } from "../strategy/judgment.js";
 import { breedersOverwhelm, createJourney, fastPackOverwhelms, SEARCH_HP_FRACTION } from "../strategy/journey.js";
-import { deepDescentDepth, deepDescentReady, unknownScrollReady, gapFacts, essentialNeeds, identifyPreparation, missingPreparation, poisonRecovery, readinessThreshold, descentPolicy, restRestoresMana, supplyMargin, supplies, shallowDiveReady, shallowDiveChecks } from "../strategy/readiness.js";
+import { deepDescentDepth, deepDescentReady, unknownScrollReady, gapFacts, essentialNeeds, identifyPreparation, inventoryFacts, missingPreparation, poisonRecovery, readinessThreshold, descentPolicy, restRestoresMana, supplyMargin, supplies, shallowDiveReady, shallowDiveChecks } from "../strategy/readiness.js";
 import { birthConstraints, createManual, type BirthOption, type BirthRule } from "./manual.js";
 import type { Aim } from "../strategy/aims.js";
 import type { StoreMemory } from "../town/memory.js";
@@ -400,6 +400,7 @@ const READY_CRITERIA: NoulQuestion["criteria"] = {
 };
 
 export interface GoalPlannerOptions {
+  readonly kills?: () => number;
   readonly cfg: SquireCfg;
   readonly now?: () => number;
   /** Shared with goal reviews so every decision reads the same progress record. */
@@ -1950,21 +1951,34 @@ export function createGoalPlanner(options: GoalPlannerOptions): Planner<GoalDige
   const records = createDiagnosticLog(options.log, options.now);
   let planner = createCharacterPlanner(options, 0, records);
   let previous: PlayerView | null = null;
+  let previousView: AgentView | null = null;
+  let previousKey: string | null = null;
   let generation = 0;
   const contexts = new WeakMap<GoalDigest, number>();
 
   function observe(view: AgentView): boolean {
     const player = view.player();
     /* External respawns can keep the game clock running while replacing the character. */
-    const born = previous !== null && !player.dead && player.depth === 0 && player.level === 1 &&
-      (previous.dead || player.race !== previous.race || player.cls !== previous.cls || player.maxLevel < previous.maxLevel || player.maxExp < previous.maxExp);
-    previous = { ...player };
+    const identity = view.characterKey?.() ?? null;
+    const born = previous !== null && !player.dead && (identity !== null && previousKey !== null && identity !== previousKey || player.depth === 0 && player.level === 1 &&
+      (previous.dead || player.race !== previous.race || player.cls !== previous.cls || player.maxLevel < previous.maxLevel || player.maxExp < previous.maxExp));
     if (born) {
+      planner.death?.(previousView ?? undefined);
       options.decisionMemory?.reset();
       generation += 1;
       planner = createCharacterPlanner(options, generation, records);
       options.log("A new character starts with fresh shopping, training and recovery decisions.");
     }
+    const snapshot = { ...player, grid: { ...player.grid }, status: { ...player.status } };
+    const turn = view.turn();
+    const inventory = view.inventory();
+    const equipment = view.equipment();
+    const monsters = view.monsters();
+    const books = view.spellbooks();
+    const quiver = view.quiver?.() ?? [];
+    previousView = { ...view, characterKey: () => identity, player: () => snapshot, turn: () => turn, inventory: () => inventory, equipment: () => equipment, monsters: () => monsters, spellbooks: () => books, quiver: () => quiver };
+    previous = snapshot;
+    previousKey = identity;
     planner.observe?.(view);
     return born;
   }
@@ -1985,7 +1999,7 @@ export function createGoalPlanner(options: GoalPlannerOptions): Planner<GoalDige
 
   return {
     observe(view) { observe(view); },
-    death(view) { planner.death?.(view); },
+    death(view) { if (view?.characterKey?.() != null && previousKey !== null && view.characterKey() !== previousKey) return; planner.death?.(view); },
     recover(view, reason) { observe(view); return bind(planner.recover!(view, reason)); },
     ask(view) { observe(view); return bind(planner.ask(view)); },
     choose(answers, context, view, answeredBy) {
@@ -2018,6 +2032,31 @@ function createCharacterPlanner(options: GoalPlannerOptions, character: number, 
   const meaningful: unknown[][] = [];
   let lastExit: { goal: Goal; endpoint: string; turn: number; frame: string } | null = null;
   let deathLogged = false;
+  let birthLogged = false;
+  let latestView: AgentView | null = null;
+  let witnessedKills = 0;
+  const seenCombat = new WeakSet<object>();
+  let episodeId = 0;
+  let episode: { id: string; target: { id: number; race: string }; depth: number; turn: number; at: number; hp: number; oil: number; missiles: number; cures: number; escapes: number; mana: number; accepted: boolean; reason: string } | null = null;
+  const measurements = (view: AgentView) => inventoryFacts(view, character === 0 ? options.kills?.() ?? (view.combatEvents === undefined ? null : witnessedKills) : view.combatEvents === undefined ? null : witnessedKills);
+  function finishEpisode(view: AgentView, result: string): void {
+    if (episode === null) return;
+    const before = episode;
+    episode = null;
+    const facts = measurements(view);
+    const stock = supplies(view);
+    writeRecord(log, { event: "combat-episode", id: before.id, character, turn: view.turn(), depth: before.depth, target: before.target, accepted: before.accepted, reason: before.reason, result,
+      elapsedTurns: Math.max(0, view.turn() - before.turn), elapsedMs: Math.max(0, (options.now ?? Date.now)() - before.at), hpDelta: view.player().hp - before.hp,
+      expenditure: { oil: Math.max(0, before.oil - facts.offense.oil), missiles: Math.max(0, before.missiles - facts.offense.missiles), cures: Math.max(0, before.cures - stock.cures), escapes: Math.max(0, before.escapes - facts.actualEscapes.scrolls - (facts.actualEscapes.charges ?? 0)), mana: Math.max(0, before.mana - view.player().sp) } });
+  }
+  function beginEpisode(view: AgentView, target: MonsterView | null, offer?: Offer): void {
+    if (episode !== null || target === null || !target.visible || view.player().depth === 0) return;
+    const facts = measurements(view);
+    const stock = supplies(view);
+    episode = { id: `e${String(character)}:${String(++episodeId)}`, target: { id: target.id, race: target.race }, depth: view.player().depth, turn: view.turn(), at: (options.now ?? Date.now)(), hp: view.player().hp,
+      oil: facts.offense.oil, missiles: facts.offense.missiles, cures: stock.cures, escapes: facts.actualEscapes.scrolls + (facts.actualEscapes.charges ?? 0), mana: view.player().sp, accepted: false,
+      reason: offer?.forecast?.viable === false ? "encounter-forecast-nonviable" : "exit-or-recovery-preferred" };
+  }
   const resources = (view: AgentView): readonly number[] => { const stock = supplies(view); return [stock.cures, stock.poison, stock.phase + stock.escapes, stock.food, stock.fuel]; };
   const actionSituation = (view: AgentView): string => {
     const player = view.player();
@@ -2029,6 +2068,11 @@ function createCharacterPlanner(options: GoalPlannerOptions, character: number, 
   };
   function observeActions(view: AgentView): void {
     const player = view.player();
+    latestView = view;
+    if (!birthLogged) {
+      birthLogged = true;
+      writeRecord(log, { event: "character-birth", id: `birth${String(character)}`, character, key: view.characterKey?.() ?? null, turn: view.turn(), depth: player.depth, ...measurements(view) });
+    }
     if (pendingAction !== null) {
       const before = pendingAction;
       pendingAction = null;
@@ -2046,16 +2090,30 @@ function createCharacterPlanner(options: GoalPlannerOptions, character: number, 
         if (meaningful.length > 20) meaningful.shift();
       }
     }
+    for (const event of view.combatEvents?.() ?? []) {
+      if (seenCombat.has(event)) continue;
+      seenCombat.add(event);
+      if (event.attacker === "player" && event.died && typeof event.target === "object") {
+        witnessedKills++;
+        if (episode?.target.id === event.target.monster) finishEpisode(view, "kill");
+      }
+    }
+    if (episode !== null) {
+      if (player.depth !== episode.depth) finishEpisode(view, "exit");
+      else if (!player.dead && !view.monsters().some((monster) => monster.visible && monster.id === episode?.target.id) && journey.safeDelay(view) && player.hp >= player.maxHp * descentPolicy(personaOf()).recoveryShare) finishEpisode(view, "recovery");
+    }
     if (player.dead) recordDeath(view);
   }
   function recordDeath(view?: AgentView): void {
     if (deathLogged) return;
     deathLogged = true;
+    view ??= latestView ?? undefined;
+    if (view !== undefined) finishEpisode(view, view.player().dead ? "death" : "terminal-delivery");
     writeRecord(log, { event: "death-actions", id: `death${String(character)}`, character, turn: view?.turn() ?? pendingAction?.turn ?? null, depth: view?.player().depth ?? pendingAction?.depth ?? null,
-      actions: meaningful, lastExit, unobservedCommand: pendingAction === null ? null : { id: pendingAction.id, goal: pendingAction.goal, command: pendingAction.command, hpDelta: null } });
+      ...(view === undefined ? {} : measurements(view)), terminal: view?.player().dead === true ? "observed-death" : "no-terminal-view", actions: meaningful, lastExit, unobservedCommand: pendingAction === null ? null : { id: pendingAction.id, goal: pendingAction.goal, command: pendingAction.command, hpDelta: null } });
   }
   const observedDamage = new Map<string, number>();
-  const journey = createJourney(terrain, (view) => situationNow(view).unseenDamage > 0, levelsPersist, options.now, log, observedDamage, options.reflex !== false, character, records);
+  const journey = createJourney(terrain, (view) => situationNow(view).unseenDamage > 0, levelsPersist, options.now, log, observedDamage, options.reflex !== false, character, records, measurements);
   const preparationNow = (view: AgentView, depth: number, persona: Persona | null = personaOf()) => journey.preparation(view, depth, persona);
   const personaOption = options.persona;
   const personaOf = typeof personaOption === "function" ? personaOption : () => personaOption ?? null;
@@ -2281,6 +2339,7 @@ function createCharacterPlanner(options: GoalPlannerOptions, character: number, 
    * recently, under the same question pack and goal policy. */
   let lastAnswer: { readonly situation: string; readonly turn: number; readonly pick: Goal; readonly model: string | null; readonly packVersion: number; readonly policyVersion: number } | null = null;
   let latestModel: string | null = null;
+  const participants = new Set<string>();
   /* The fallback goal now running, with the hit points it started at, and for
    * each fallback goal whether its last two runs lost hit points. After two
    * losses in a row, another survival goal is taken if one is offered. */
@@ -2349,6 +2408,7 @@ function createCharacterPlanner(options: GoalPlannerOptions, character: number, 
     const decision = `a${String(character)}:${String(++actionId)}`;
     const frame = offer?.action?.frame ?? tacticalKey(view);
     const target = situationNow(view).target;
+    beginEpisode(view, target, offer);
     let commandId = 0;
     writeRecord(log, { event: "action-offer", id: decision, character, frame, token: view.inputToken?.() ?? null, turn, depth: view.player().depth, levelId: view.knownLevel?.()?.levelId ?? null,
       goal, target: target?.id ?? null, targetHp: target === null ? null : targetHp(target), quantile: riskQuantile(personaOf()),
@@ -2436,6 +2496,7 @@ function createCharacterPlanner(options: GoalPlannerOptions, character: number, 
       }
       if (command === null && unsafe === null && (issued === 0 || offeredCommand !== null || plan.refusal?.() != null)) refusal(v, offeredCommand, plan.refusal?.() ?? (refusedItem ? "item-refused-on-this-floor" : distrustedCommand ? "inherited-item-distrust" : offeredCommand !== null ? "stair-reversal-guard" : "no-executable-command"));
       if (command !== null) {
+        if (episode !== null && goal !== null && classOf(goal) === "attack") { episode.accepted = true; episode.reason = offer?.forecast?.viable === false ? "least-loss-attack" : "executable-attack"; }
         journey.noteCommand(goal, command, v);
         const player = v.player();
         const id = `${decision}.${String(++commandId)}`;
@@ -4128,6 +4189,10 @@ function createCharacterPlanner(options: GoalPlannerOptions, character: number, 
 
     choose(answers: Readonly<Record<string, Answer>>, digest: GoalDigest, view: AgentView, answeredBy?: string | null): Choice {
       view = flourishView(view);
+      if (answeredBy != null && !participants.has(answeredBy)) {
+        participants.add(answeredBy);
+        writeRecord(log, { event: "judgment-participation", id: `answer${String(character)}:${String(participants.size)}`, character, turn: view.turn(), depth: view.player().depth, answerer: answeredBy });
+      }
       if (answeredBy !== undefined) latestModel = answeredBy;
       if (answeredBy !== undefined && digest.stateHash !== undefined) digest.answerKey = answerKeyOf(answeredBy, digest.stateHash);
       let answer = answers["goal"];

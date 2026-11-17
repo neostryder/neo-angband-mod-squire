@@ -38,7 +38,7 @@ import type { Instruction } from "./orders/types.js";
 import type { Answer, SystemOneRequest } from "./brain/systemone.js";
 import { activePersona, backendFor, backstoryBudget, confidenceFloor, readConfig, stateBudget, writeConfig, type SquireConfig } from "./config.js";
 import { indexedDbStore, type KvStore } from "./memory/kv.js";
-import { createDecisionLog, type LoggedDecision } from "./memory/log.js";
+import { createDecisionLog, writeRecord, type LoggedDecision } from "./memory/log.js";
 import { markRollOn, sessionMarks, takeRollOn } from "./birth.js";
 import { dreadedRaces } from "./learning/lessons.js";
 import { feelingLine, feelingLog, remembered, settle, settledLine, type Feeling } from "./learning/grudges.js";
@@ -954,6 +954,7 @@ export function createRuntime(host: SquireHost, options: { readonly store?: KvSt
       backend: backendFor(config) ?? JEV,
       rulesOnly: !modelReady,
       planner: createGoalPlanner({
+        kills: () => Object.values(character.kills).reduce((sum, count) => sum + count, 0),
         now,
         decisionMemory,
         cfg,
@@ -1003,6 +1004,7 @@ export function createRuntime(host: SquireHost, options: { readonly store?: KvSt
       backend,
       rulesOnly,
       planner: createGoalPlanner({
+        kills: () => Object.values(character.kills).reduce((sum, count) => sum + count, 0),
         now,
         decisionMemory,
         cfg,
@@ -1120,11 +1122,28 @@ export function createRuntime(host: SquireHost, options: { readonly store?: KvSt
     self.saveConfig({ ...config, spend: { day, usd: tally.todayUsd(t) } });
   }
 
+  const finishedRuns = new Set<string>();
+  const ignoredRuns = new Set<string>();
   host.character?.onRunEnd?.((report) => {
     void finishRun(report);
   });
 
   async function finishRun(report: RunReportLike): Promise<void> {
+    const identity = host.character?.key() ?? null;
+    const signature = JSON.stringify([report.key ?? character.runId, report.turn, report.endedAt, report.outcome]);
+    const mismatch = report.key != null && identity !== null && report.key !== identity || report.key == null && lastView !== null && !lastView.player().dead &&
+      (report.turn < lastView.turn() || report.race !== lastView.player().race || report.cls !== lastView.player().cls);
+    const reason = mismatch ? "character-key-mismatch" : finishedRuns.has(signature) ? "duplicate" : null;
+    if (reason !== null) {
+      const ignored = `${signature}:${reason}`;
+      if (!ignoredRuns.has(ignored)) {
+        ignoredRuns.add(ignored);
+        writeRecord(host.log, { event: "run-end-ignored", id: signature, key: report.key ?? null, turn: report.turn, reason });
+      }
+      return;
+    }
+    finishedRuns.add(signature);
+    writeRecord(host.log, { event: "character-end", id: signature, key: report.key ?? identity, turn: report.turn, depth: report.depth, outcome: report.outcome });
     if (report.outcome === "death") brain?.death?.(lastView ?? undefined);
     const passable = passableAims(strategy.ranked());
     strategy.reset();
@@ -1134,6 +1153,7 @@ export function createRuntime(host: SquireHost, options: { readonly store?: KvSt
     persistSpend();
     const blamed = report.outcome === "death" ? await journal.died(log.records(), report.cause, lastView) : null;
     await log.flush();
+    if (identity !== null && host.character?.key() !== identity) return;
     const persona = character.persona ?? activePersona(config) ?? defaultPersona();
     /* A character can die nameless; its line still needs a name to be found by. */
     /* A blank lineage, saved by an earlier version, falls back like a missing one. */

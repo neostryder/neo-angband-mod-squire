@@ -1,6 +1,8 @@
 import { expect, it } from "vitest";
 import { memoryStore } from "./kv.js";
 import { createDecisionLog, deleteRun, listRuns, writeRecord, createDiagnosticLog } from "./log.js";
+import { inventoryFacts } from "../strategy/readiness.js";
+import { suppliedWorld } from "../harness.js";
 
 const input = {
   at: 1, turn: 1, trigger: "start", backend: "Jev", question: "move", choice: "north",
@@ -117,6 +119,8 @@ it.each([0.5, 1, 1.5])("keeps 30 minutes at observed event rates below 6 MiB wit
   const requirements = ["level", "healing", "escapes", "food"].map((name) => ({ name, value: 0, threshold: 1, accepted: false, satisfiable: false, why: "no checked source on this level" }));
   const weights = { progress: 3, uncertainty: 1.55, engagement: 1.15, training: 0.75, travel: 1.15, exploration: 1.25 };
   const forecast = { hp: { lower: 2, mean: 20, upper: 80, exact: false }, scenario: 30, horizon: 10, actions: 2, complete: false, recontact: 8, endpoint: "position:3,4", loss: { lower: 0, mean: 4, upper: 12 }, assumptions: ["unknown-hp", "poison-duration"] };
+  const facts = inventoryFacts(suppliedWorld({ map: ["#####", "#<@>#", "#####"], pack: ["8 Flasks of Oil"] }).view, 0);
+  records.write({ event: "character-birth", character: 0, turn: 0, depth: 1, ...facts });
   for (let tick = 0; tick < 30 * 60 * 28; tick++) {
     time = tick * 1000 / 28;
     const turn = Math.floor(tick * 40 / 28);
@@ -142,9 +146,11 @@ it.each([0.5, 1, 1.5])("keeps 30 minutes at observed event rates below 6 MiB wit
     if ((tick + 1) % (60 * 28) === 0) {
       const decisionEvents = records.takeCounters();
       for (const [event, count] of Object.entries(decisionEvents)) { const total = totals[event] ??= { emitted: 0, suppressed: 0 }; total.emitted += count.emitted; total.suppressed += count.suppressed; }
-      records.write({ ...base, event: "inventory-minute", food: 0, cures: 0, escapes: 0, lightTurns: 5000, flasks: 0, gold: 0, decisionEvents });
+      records.write({ ...base, event: "inventory-minute", ...facts, food: 0, cures: 0, escapes: 0, lightTurns: 5000, flasks: 0, gold: 0, decisionEvents });
       records.write({ ...base, event: "town-return", purchases: [{ kind: "healing", quantity: 1, spent: 20 }], goldSpent: 20 });
     }
+    if (tick % (180 * 28) === 0) records.write({ ...base, event: "level-arrival", ...facts });
+    if (tick % (6 * 28) === 0) records.write({ ...base, event: "combat-episode", target: { id: tick, race: "cave spider" }, accepted: true, reason: "executable-attack", result: "kill", elapsedTurns: 60, elapsedMs: 6000, hpDelta: -1, expenditure: { oil: 1, missiles: 0, cures: 0, escapes: 0, mana: 0 } });
   }
   records.write({ event: "death-actions", id: "death0", character: 0, turn: 72000, depth: 10, actions: Array.from({ length: 20 }, (_, index) => [`a${String(index)}`, 71800 + index * 10, 10, "fight", "melee", -1]) });
   expect(minutes).toBe(30);

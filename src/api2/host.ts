@@ -13,7 +13,8 @@
  */
 
 import type { Api2CombatEvent, Api2CreateCharacter, Api2CommandEvent, Api2Driver, Api2InputState, Api2HealEvent, Api2RunEndEvent, JsonValue, ModApi2 } from "@rpgm-tools/neo-angband-mod-sdk";
-import type { AgentView, ModNet, RunReport } from "@rpgm-tools/neo-angband-core";
+import type { ModNet, RunReport } from "@rpgm-tools/neo-angband-core";
+import type { AgentView } from "../host-adapter.js";
 import { viewWorld, watchMessages, type MessageFeed } from "../host-adapter-api2.js";
 import { createEncounterCapture, type EncounterFrame } from "../journal.js";
 import { netFromApi2 } from "./net.js";
@@ -93,6 +94,7 @@ export function createBridge(mod: ModApi2): Bridge {
   let worldVersion = 0;
   let feed: MessageFeed | null = null;
   const capture = createEncounterCapture();
+  let combatEvents: Api2CombatEvent[] = [];
   const stops: (() => Promise<void>)[] = [];
 
   const kept = <T,>(call: Promise<{ readonly ok: boolean } & ({ readonly ok: true; readonly value: T } | object)>, onValue: (value: T) => void): Promise<void> =>
@@ -125,11 +127,14 @@ export function createBridge(mod: ModApi2): Bridge {
     const version = worldVersion;
     const read = await viewWorld(mod, { ...(feed === null ? {} : { messages: feed }), capture: (frame, prepared) => capture.frame(frame, key, prepared) });
     if (read !== null) {
-      world = read;
+      const identity = key;
+      const events = combatEvents;
+      combatEvents = [];
+      world = { ...read, characterKey: () => identity, combatEvents: () => events };
       worldToken = token;
       worldDirty = version !== worldVersion;
     }
-    return read;
+    return read === null ? null : world;
   };
 
   const host: Api2Host = {
@@ -189,7 +194,7 @@ export function createBridge(mod: ModApi2): Bridge {
       stops.push(() => feed?.stop() ?? Promise.resolve());
       subscribe("driver-changed", (event) => { driver = event; });
       subscribe("player-command", (value) => { worldDirty = true; worldVersion++; capture.event({ kind: "command", value }); });
-      subscribe("combat-outcome", (value) => { worldDirty = true; worldVersion++; capture.event({ kind: "combat", value }); });
+      subscribe("combat-outcome", (value) => { worldDirty = true; worldVersion++; combatEvents.push(value); capture.event({ kind: "combat", value }); });
       subscribe("heal", (value) => { worldDirty = true; worldVersion++; capture.event({ kind: "heal", value }); });
       subscribe("run-end", (value) => { worldDirty = true; worldVersion++; capture.event({ kind: "boundary", value: { report: value.report !== null } }); });
       await readWorld();

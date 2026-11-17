@@ -27,7 +27,7 @@ import type { Terrain } from "../terrain.js";
 import { recallItem, RECALL_FROM_DEPTH, shownName, PRICE_FLOOR } from "../town/needs.js";
 import { createDeparture, EARNING_LEASH, EARNING_TURNS } from "../town/departure.js";
 import { createExplorationPressure, createLevelPacing, diveSchedule, stairLeash, type ExplorationPressure } from "./pacing.js";
-import { deepDescentReady, unknownScrollReady, assessDescent, assessShallowTravel, HEALING_POTION, type PreparationSource, type Requirement, escapeReserve, missingPreparation as preparationAt, poisonRecovery, descentPolicy, supplies, supplyMargin, tripLight, shallowDiveChecks, shallowDiveReady } from "./readiness.js";
+import { deepDescentReady, unknownScrollReady, assessDescent, assessShallowTravel, HEALING_POTION, type PreparationSource, type Requirement, escapeReserve, inventoryFacts, missingPreparation as preparationAt, poisonRecovery, descentPolicy, supplies, supplyMargin, tripLight, shallowDiveChecks, shallowDiveReady } from "./readiness.js";
 import { restockPlan, type RestockPlan } from "./judgment.js";
 import { stepsBand, turnsBand } from "../brain/bands.js";
 
@@ -92,7 +92,7 @@ export function fastPackOverwhelms(view: AgentView, persona: Persona | null): bo
   return [...groups.values()].some((count) => count >= Math.ceil(1 + 2 * policy.appetite));
 }
 
-export function createJourney(terrain: Terrain, unseenDanger?: (view: AgentView) => boolean, levelsPersist: () => boolean = () => false, now: () => number = Date.now, log: (message: string) => void = () => {}, observedDamage: ReadonlyMap<string, number> = new Map(), immediateDive = true, character = 0, records = createDiagnosticLog(log, now)) {
+export function createJourney(terrain: Terrain, unseenDanger?: (view: AgentView) => boolean, levelsPersist: () => boolean = () => false, now: () => number = Date.now, log: (message: string) => void = () => {}, observedDamage: ReadonlyMap<string, number> = new Map(), immediateDive = true, character = 0, records = createDiagnosticLog(log, now), facts = inventoryFacts) {
   const pacing = createLevelPacing();
   const exploration = createExplorationPressure();
   let pressure: ExplorationPressure | null = null;
@@ -185,6 +185,13 @@ export function createJourney(terrain: Terrain, unseenDanger?: (view: AgentView)
   let escapeStep: { goal: Goal; turn: number; hp: number; depth: number } | null = null;
 
   function noteCommand(goal: Goal | null, command: AgentCommand, view: AgentView): void {
+    if (goal === null) {
+      const source = command.args as { readonly handle?: number; readonly spell?: number } | undefined;
+      const pack = readPack(view);
+      if (command.code === "read" && pack.phase.some((item) => item.handle === source?.handle)) goal = "phase";
+      else if (command.code === "read" && pack.teleport.some((item) => item.handle === source?.handle)) goal = "teleport";
+      else if (command.code === "cast" && pack.escapeSpell.some((spell) => spell.sidx === source?.spell)) goal = "cast_escape";
+    }
     if (goal === null || !["phase", "teleport", "teleport_level", "cast_escape", "retreat", "break_sight", "leave_level"].includes(goal)) return;
     const player = playerSnapshot(view);
     encounterExit ??= { depth: player.depth, turn: view.turn(), safeSince: null, failedRetreat: false };
@@ -327,6 +334,12 @@ export function createJourney(terrain: Terrain, unseenDanger?: (view: AgentView)
       commands += 1;
       if (hungry(current)) return emergency(current, act);
       if (!recoverySafe(current, stage >= 4)) return emergency(current, act);
+      if (encounterExit !== null) {
+        if (safeDelay(current) && current.player().hp < current.player().maxHp) return act.rest(10);
+        const command = recoveryStair(current, act, knownStairs(current, terrain));
+        if (command !== null) return command;
+        if (encounterExit.safeSince === null || current.turn() - encounterExit.safeSince < turnsPerAction(current.player().speed) * (2 + Math.ceil(4 * riskQuantile(lastPersona)))) return act.hold();
+      }
       if (stage >= 2 && recoveryHealthy(current, true) && recoverySafe(current, stage >= 4) && !recallActive) {
         const command = recoveryStair(current, act, knownDownStairs(current, terrain));
         if (command !== null) return command;
@@ -392,7 +405,7 @@ export function createJourney(terrain: Terrain, unseenDanger?: (view: AgentView)
     }
     const here = view.cell(at.x, at.y);
     if (player.status.poisoned === 0 && player.status.cut === 0) {
-      if (terrain.isDownStair(here?.feat ?? -1) && recoveryHealthy(view, true) && canStair(view, true)) return act.descend();
+      if (terrain.isDownStair(here?.feat ?? -1) && (recoveryHealthy(view, true) || !safeDelay(view)) && canStair(view, true) && recoveryDown(view)) return act.descend();
       if (terrain.isUpStair(here?.feat ?? -1) && canStair(view, false)) return act.ascend();
     }
     const pack = readPack(view);
@@ -440,6 +453,12 @@ export function createJourney(terrain: Terrain, unseenDanger?: (view: AgentView)
       if (phase !== undefined) return act.read(phase.handle);
       log("recovery cannot break contact; no usable attack or escape exists.");
       return act.hold();
+    }
+    if (encounterExit !== null && safeDelay(view)) {
+      if (player.hp < player.maxHp || player.cls !== "Blackguard" && player.sp < player.maxSp) return act.rest(10);
+      const command = recoveryStair(view, act, knownStairs(view, terrain));
+      if (command !== null) return command;
+      if (encounterExit.safeSince === null || view.turn() - encounterExit.safeSince < turnsPerAction(player.speed) * (2 + Math.ceil(4 * riskQuantile(lastPersona)))) return act.hold();
     }
     const enter = (grid: Loc): boolean => {
       if (key(grid) === key(at)) return true;
@@ -521,7 +540,15 @@ export function createJourney(terrain: Terrain, unseenDanger?: (view: AgentView)
     return turnsPerAction(playerSnapshot(view).speed) * stuckThresholds(lastPersona).repeat;
   }
 
+  function recoveryDown(view: AgentView): boolean {
+    const player = playerSnapshot(view);
+    if (player.depth === 0 || player.depth >= 10 || encounterExit !== null || breederLevel || refreshReturn(view)) return true;
+    const danger = incomingDamage(view, player.grid, 2, terrain, { observedDamage, creaturesOnly: true });
+    return danger.damage > 0 || danger.status > 0 || dive(view).selected;
+  }
+
   function recoveryStair(view: AgentView, act: AgentActions, goals: readonly Loc[]): AgentCommand | null {
+    goals = goals.filter((grid) => !terrain.isDownStair(view.cell(grid.x, grid.y)?.feat ?? -1) || recoveryDown(view));
     const available = goals.filter((grid) => {
       const refusal = refusedStairs.get(`${String(playerSnapshot(view).depth)}:${key(grid)}`);
       return refusal === undefined || now() - refusal.time >= 20000 * descentPolicy(lastPersona).scale || view.turn() - refusal.turn >= 20 * descentPolicy(lastPersona).scale;
@@ -937,11 +964,11 @@ export function createJourney(terrain: Terrain, unseenDanger?: (view: AgentView)
     resolveTown(view);
     if (state.fresh) {
       const readiness = assessment(view);
-      diagnostic("level-arrival", view, { persona: lastPersona?.sliders ?? null, quirks: lastPersona?.quirks ?? null, requirements: readiness.requirements, restlessness: Number(readiness.restlessness.toFixed(1)), decision: readiness.hard.length + readiness.soft.length === 0 ? "ready" : "prepare or explore" });
+      diagnostic("level-arrival", view, { ...facts(view), persona: lastPersona?.sliders ?? null, quirks: lastPersona?.quirks ?? null, requirements: readiness.requirements, restlessness: Number(readiness.restlessness.toFixed(1)), decision: readiness.hard.length + readiness.soft.length === 0 ? "ready" : "prepare or explore" });
     }
     if (turn < inventoryAt || turn - inventoryAt >= 600 || now() - inventoryTime >= 60000) {
       const stock = supplies(view);
-      diagnostic("inventory-minute", view, { food: stock.food, cures: stock.cures, escapes: stock.phase + stock.escapes, lightTurns: stock.lightTurns, flasks: stock.flasks, gold: player.gold, decisionEvents: records.takeCounters() });
+      diagnostic("inventory-minute", view, { ...facts(view), food: stock.food, cures: stock.cures, escapes: stock.phase + stock.escapes, lightTurns: stock.lightTurns, flasks: stock.flasks, gold: player.gold, decisionEvents: records.takeCounters() });
       inventoryAt = turn;
       inventoryTime = now();
     }
