@@ -3696,6 +3696,9 @@ function executableOffense(view) {
   const pack = readPack(view);
   return view.player().status.paralyzed === 0 && (pack.oil.length > 0 || pack.launcher && pack.ammo.length > 0 || pack.attackSpell.length > 0 || pack.attackWand.length > 0);
 }
+function minimumClev(depth2, persona) {
+  return Math.ceil(1 + (depth2 - 1) * (1.25 + 0.5 * (persona?.sliders.selfpreservation ?? 55) / 100 - 0.75 * descentPolicy(persona).appetite));
+}
 function assessShallowTravel(view, persona, context) {
   const player = view.player();
   const policy = descentPolicy(persona);
@@ -3711,10 +3714,11 @@ function assessShallowTravel(view, persona, context) {
   };
   const martial = ["Warrior", "Blackguard", "Paladin", "Ranger"].includes(player.cls);
   const hp = (10 + (player.depth - 1) * (martial ? 6 : 5) + 24 * Math.max(0, 0.5 - policy.appetite)) * policy.scale;
-  const level = Math.max(1, (player.depth + 1 - policy.appetite) * (["Mage", "Necromancer"].includes(player.cls) ? 1 : 0.8) * policy.scale);
+  const level = minimumClev(player.depth + 1, persona);
+  const training = { name: "training-minimum", level: player.level, minimum: level, met: player.level >= level };
   const offense = executableOffense(view);
   const debt = {
-    level: Math.max(0, level - player.maxLevel) / Math.max(1, level),
+    level: Math.max(0, level - player.level) / Math.max(1, level),
     hp: Math.max(0, hp - player.maxHp) / Math.max(1, hp),
     offense: offense ? 0 : 1,
     healing: Math.max(0, policy.reserve - stock.cures) / policy.reserve,
@@ -3724,7 +3728,7 @@ function assessShallowTravel(view, persona, context) {
     light: tripLight(view, persona) ? 0 : 1
   };
   const hard = player.dead ? "dead" : !stock.workingLight && !stock.lastingLight ? "no-light" : hungry(view) && stock.food === 0 ? "starving" : player.status.paralyzed > 0 ? "cannot-act:paralyzed" : null;
-  const pressure = context.minutes / (1 + 4 * weights.training);
+  const pressure = Math.min(1, context.minutes / (1 + 4 * weights.training));
   const health = Math.max(0, 1 - player.hp / Math.max(1, player.maxHp)) * weights.uncertainty;
   const preparation = Object.values(debt).reduce((sum, value) => sum + value, 0) * weights.uncertainty / (0.5 + policy.appetite);
   const candidate2 = (action, cost, removed) => ({ action, cost, removed });
@@ -3734,7 +3738,7 @@ function assessShallowTravel(view, persona, context) {
     candidate2("explore", -weights.exploration / (1 + pressure), context.explore ? null : "no-executable-frontier"),
     candidate2(
       "descend",
-      preparation + (health + (context.route ?? 0) * 0.02 * weights.travel - weights.progress) * (1 + pressure),
+      training.met ? preparation + (health + (context.route ?? 0) * 0.02 * weights.travel - weights.progress) * (1 + pressure) : Infinity,
       hard ?? (context.recalling ? "recall-pending" : !context.stairPermission ? "stair-reversal" : context.route === null ? "no-checked-down-route" : context.committed ? "committed-purchase-route" : null)
     ),
     candidate2(
@@ -3743,8 +3747,8 @@ function assessShallowTravel(view, persona, context) {
       context.resupply === null ? "no-valuable-purchase-route" : null
     )
   ];
-  const chosen = candidates.filter((row2) => row2.removed === null).sort((a, b) => a.cost - b.cost)[0]?.action ?? "explore";
-  return { chosen, candidates, weights, debt, hard };
+  const chosen = candidates.filter((row2) => row2.removed === null && Number.isFinite(row2.cost)).sort((a, b) => a.cost - b.cost)[0]?.action ?? "reassess";
+  return { chosen, candidates, weights, debt, hard, training };
 }
 function assessDescent(view, depth2, persona, context) {
   const policy = descentPolicy(persona);
@@ -4690,6 +4694,26 @@ function assessEncounter(frame, target, persona) {
   const best = candidates.find((candidate2) => candidate2.forecast.viable && candidate2.loss <= player.hp * policy.risk && candidate2.score > 0);
   const useful = target.visible && player.depth > 0 && distance <= reach2 && best !== void 0;
   return { useful, best: best ?? null, reach: reach2, reason: !target.visible ? "target-not-visible" : distance > reach2 ? "outside-persona-range" : best === void 0 ? "encounter-cost-exceeds-value-or-survival" : "useful-encounter" };
+}
+function trainingEncounter(frame, persona) {
+  const { view, context } = frame;
+  const player = view.player();
+  if (player.depth !== 1 || context.terrain === void 0) return null;
+  const terrain = context.terrain;
+  const visible = view.monsters().filter((monster) => monster.visible);
+  if (visible.some((monster) => !monster.asleep && steps(player.grid, monster.grid) <= 1)) return null;
+  const stairs = flowFrom({ goals: knownStairs(view, terrain), canEnter: (at) => isRoutable(view, terrain, at) });
+  const walls = neighbours(player.grid).filter((at) => (at.x === player.grid.x || at.y === player.grid.y) && !isWalkable(view, terrain, at)).length;
+  const caution = ((persona?.sliders.selfpreservation ?? 55) + (persona?.sliders.paranoia ?? 50)) / 200;
+  return visible.filter((target) => !(target.level === 0 && target.glyph === "p") && !target.raceFlags.some((flag) => flag === "UNIQUE" || flag === "MULTIPLY")).flatMap((target) => {
+    const distance = stairs.distance(target.grid);
+    if (!Number.isFinite(distance) && walls < 2) return [];
+    const encounter = assessEncounter(frame, target, persona);
+    if (!encounter.useful || encounter.best === null) return [];
+    const neighbours2 = visible.filter((other) => other.id !== target.id && !other.asleep && steps(other.grid, target.grid) <= 2).length;
+    const score = encounter.best.score + 1 / (1 + distance) - caution * neighbours2;
+    return [{ target, encounter, score }];
+  }).sort((a, b) => b.score - a.score)[0] ?? null;
 }
 function forecastWalk(frame, route, stair = false) {
   const view = frame.view;
@@ -9383,10 +9407,11 @@ function createJourney(terrain, unseenDanger, levelsPersist = () => false, now =
         candidates: result.candidates.map((row2) => [row2.action, row2.cost, row2.removed]),
         weights: result.weights,
         debt: result.debt,
-        blockers: descent.removed === null ? [] : [descent.removed],
+        training: result.training,
+        blockers: [...descent.removed === null ? [] : [descent.removed], ...result.training.met ? [] : [result.training.name]],
         requirements: assessment(view, persona).requirements
       });
-      const value = { allowed: allowed2, take: take2, route: route2, due: due2 };
+      const value = { allowed: allowed2, selected: ready2, take: take2, route: route2, due: due2 };
       shallowCache.set(view, { stamp, value });
       return value;
     }
@@ -9439,7 +9464,7 @@ function createJourney(terrain, unseenDanger, levelsPersist = () => false, now =
       persona: persona?.sliders ?? null,
       quirks: persona?.quirks ?? null
     });
-    return { allowed: finalAllowed, take, route, due };
+    return { allowed: finalAllowed, selected: ready, take, route, due };
   }
   function gazeReach(view, grid) {
     return besideStationaryThreat(view, grid) || besideParalysingGazer(view, grid) || !playerSnapshot(view).objectFlags.includes("FREE_ACT") && [...gazers.values()].some((monster) => steps(grid, monster.grid) <= 1);
@@ -9630,7 +9655,7 @@ function createJourney(terrain, unseenDanger, levelsPersist = () => false, now =
       if (offer.goal === "recall_town" && !recallSafe(view)) return false;
       if (offer.goal === "recall_dungeon") return !recalling && town.ready && tripLight(view, lastPersona) && missingPreparation2(view, player.maxDepth, lastPersona).length === 0;
       if (offer.goal === "descend" && player.depth === 0 && player.status.poisoned > 0) return false;
-      if (offer.goal === "descend") return !recalling && (player.depth === 0 ? (tripLight(view, lastPersona) || town.earning) && (town.ready || town.earning || widen) : diving.allowed);
+      if (offer.goal === "descend") return !recalling && (player.depth === 0 ? (tripLight(view, lastPersona) || town.earning) && (town.ready || town.earning || widen) : player.depth < 10 ? diving.selected : diving.allowed);
       if (offer.goal === "leave_level" && !unseenDanger?.(view) && !monsterSnapshot(view).some((monster) => monster.visible && !monster.asleep)) return checkedRoute(view, exitTargets(view)) !== null && searchFor() !== "stay";
       if (offer.goal === "explore" && search()) return true;
       if (offer.goal === "explore" && player.depth > 0 && (home || expired) && explorationStep(view, true) !== null) return true;
@@ -9747,7 +9772,7 @@ function createJourney(terrain, unseenDanger, levelsPersist = () => false, now =
         if (startingDepth !== void 0 && player.depth !== startingDepth) return refuse("the staircase already changed the dungeon level");
         if (player.depth > 0) {
           const diving = dive(view, lastPersona, recalling);
-          if (!diving.allowed || player.depth >= 10 && player.hp < player.maxHp * descentPolicy(lastPersona).hpShare) return refuse("the persona's descent forecast or current HP reserve no longer permits this staircase");
+          if (!(player.depth < 10 ? diving.selected : diving.allowed) || player.depth >= 10 && player.hp < player.maxHp * descentPolicy(lastPersona).hpShare) return refuse("the persona's descent forecast or current HP reserve no longer permits this staircase");
         } else if (returnReason !== null || player.status.poisoned > 0 || !(tripLight(view, lastPersona) || town.earning) || !town.ready && !town.earning && !wide) return refuse("the town departure lacks preparation, light or a safe earning trip");
         if (player.depth === 0 && (town.earning || wide && !town.ready) && !departure.active()) departure.begin(view, town.target, lastPersona);
       }
@@ -11906,6 +11931,7 @@ function createCharacterPlanner(options, character, records) {
   let observed = null;
   let unseenHit = null;
   let hunting = null;
+  let trainingTarget = null;
   const hurtBy = /* @__PURE__ */ new Set();
   const contacts = /* @__PURE__ */ new Map();
   const disablers = /* @__PURE__ */ new Set();
@@ -11966,7 +11992,9 @@ function createCharacterPlanner(options, character, records) {
     const unseenDamage = unseenDamageAt(unseenHit ?? void 0, player.grid, turn);
     if (player.depth !== 0) townWalked.clear();
     else if (observe) townWalked.add(key(player.grid));
-    const situation = situationOf(view, dreadedNow(), stationaryNow(view, update2), [...rememberedThreats.values()].map((m) => m.monster), unseenDamage, terrain, options.speedEnergy, (monster) => harmlessNow(view, monster), disablers);
+    let situation = situationOf(view, dreadedNow(), stationaryNow(view, update2), [...rememberedThreats.values()].map((m) => m.monster), unseenDamage, terrain, options.speedEnergy, (monster) => harmlessNow(view, monster), disablers);
+    const nominated = trainingTarget?.depth === player.depth ? view.monsters().find((monster) => monster.visible && monster.id === trainingTarget?.id && monster.race === trainingTarget.race) : void 0;
+    if (nominated !== void 0 && !situation.awake.some((monster) => steps(player.grid, monster.grid) <= 1)) situation = { ...situation, target: nominated };
     if (hunting !== null && (hunting.depth !== player.depth || situation.target?.id !== hunting.id || situation.target.race !== hunting.race)) hunting = null;
     const threats = situation.threats.filter((monster) => !monster.visible || steps(player.grid, monster.grid) <= 1 || turn - (pursuit.get(monster.id)?.since ?? turn) <= patience);
     return { ...situation, threats, awake: situation.awake.filter((monster) => threats.some((threat) => threat.id === monster.id)), swarming: breedersOverwhelm(view, terrain, personaOf(), observedDamage), persona: personaOf(), observedDamage, depthMinutes: journey.depthMinutes(view), earlyStair: journey.firstStair(view), ...hunting === null ? {} : { hunting: hunting.id }, ...unseenHit === null ? {} : { unseenHit }, ...player.depth === 0 ? { townWalked } : {}, breederExit: journey.breederExit(view, personaOf()), lastSeen: new Map([...rememberedThreats].map(([id, memory]) => [id, memory.turn])) };
@@ -13243,7 +13271,13 @@ function createCharacterPlanner(options, character, records) {
       decisionMemory.finish(view);
       noteSeen(view);
       noteFeeling(view);
-      const s = situationNow(view, true);
+      trainingTarget = null;
+      let s = situationNow(view, true);
+      const training = s.unseenDamage === 0 ? trainingEncounter(tacticalFrame(view, combatContext(s)), persona) : null;
+      if (training !== null) {
+        trainingTarget = { id: training.target.id, race: training.target.race, depth: player.depth };
+        s = { ...s, target: training.target };
+      }
       if (!safeHunt(s, persona, terrain)) hunting = null;
       const turn = view.turn();
       for (const [goal2, at] of stalled) if (at !== turn) stalled.delete(goal2);

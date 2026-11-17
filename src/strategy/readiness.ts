@@ -217,6 +217,10 @@ export function executableOffense(view: AgentView): boolean {
   return view.player().status.paralyzed === 0 && (pack.oil.length > 0 || pack.launcher && pack.ammo.length > 0 || pack.attackSpell.length > 0 || pack.attackWand.length > 0);
 }
 
+export function minimumClev(depth: number, persona: Persona | null): number {
+  return Math.ceil(1 + (depth - 1) * (1.25 + 0.5 * (persona?.sliders.selfpreservation ?? 55) / 100 - 0.75 * descentPolicy(persona).appetite));
+}
+
 /** Preparation debt competes with executable activities under one persona's costs. */
 export function assessShallowTravel(view: AgentView, persona: Persona | null, context: ShallowTravelContext) {
   const player = view.player();
@@ -227,16 +231,17 @@ export function assessShallowTravel(view: AgentView, persona: Persona | null, co
     engagement: 0.5 + slider("boldness"), training: 0.25 + slider("patience"), travel: 1.5 - slider("towntrips"), exploration: 0.5 + slider("patience") + slider("levelfeel") / 2 };
   const martial = ["Warrior", "Blackguard", "Paladin", "Ranger"].includes(player.cls);
   const hp = (10 + (player.depth - 1) * (martial ? 6 : 5) + 24 * Math.max(0, 0.5 - policy.appetite)) * policy.scale;
-  const level = Math.max(1, (player.depth + 1 - policy.appetite) * (["Mage", "Necromancer"].includes(player.cls) ? 1 : 0.8) * policy.scale);
+  const level = minimumClev(player.depth + 1, persona);
+  const training = { name: "training-minimum", level: player.level, minimum: level, met: player.level >= level };
   const offense = executableOffense(view);
-  const debt = { level: Math.max(0, level - player.maxLevel) / Math.max(1, level), hp: Math.max(0, hp - player.maxHp) / Math.max(1, hp),
+  const debt = { level: Math.max(0, level - player.level) / Math.max(1, level), hp: Math.max(0, hp - player.maxHp) / Math.max(1, hp),
     offense: offense ? 0 : 1, healing: Math.max(0, policy.reserve - stock.cures) / policy.reserve,
     escapes: Math.max(0, escapeReserve(view, player.depth + 1, persona) - stock.phase - stock.escapes) / policy.reserve,
     poison: 0.5 * ((player.depth + 1) / 10) ** 2 * Math.max(0, policy.reserve - stock.poison) / policy.reserve,
     food: Math.max(0, policy.food - stock.food) / Math.max(1, policy.food), light: tripLight(view, persona) ? 0 : 1 };
   const hard = player.dead ? "dead" : !stock.workingLight && !stock.lastingLight ? "no-light" : hungry(view) && stock.food === 0 ? "starving" :
     player.status.paralyzed > 0 ? "cannot-act:paralyzed" : null;
-  const pressure = context.minutes / (1 + 4 * weights.training);
+  const pressure = Math.min(1, context.minutes / (1 + 4 * weights.training));
   const health = Math.max(0, 1 - player.hp / Math.max(1, player.maxHp)) * weights.uncertainty;
   const preparation = Object.values(debt).reduce((sum, value) => sum + value, 0) * weights.uncertainty / (0.5 + policy.appetite);
   const candidate = (action: string, cost: number, removed: string | null) => ({ action, cost, removed });
@@ -244,13 +249,13 @@ export function assessShallowTravel(view: AgentView, persona: Persona | null, co
     candidate("recover", -(health ** 2 * 18 + weights.training) * (1 + pressure), context.recover ? null : "no-safe-recovery"),
     candidate("fight", (context.fight?.loss ?? 0) / Math.max(1, player.hp) * weights.uncertainty / weights.engagement - weights.training * 2, context.fight === null ? "no-useful-encounter" : null),
     candidate("explore", -weights.exploration / (1 + pressure), context.explore ? null : "no-executable-frontier"),
-    candidate("descend", preparation + (health + (context.route ?? 0) * 0.02 * weights.travel - weights.progress) * (1 + pressure),
+    candidate("descend", training.met ? preparation + (health + (context.route ?? 0) * 0.02 * weights.travel - weights.progress) * (1 + pressure) : Infinity,
       hard ?? (context.recalling ? "recall-pending" : !context.stairPermission ? "stair-reversal" : context.route === null ? "no-checked-down-route" : context.committed ? "committed-purchase-route" : null)),
     candidate("resupply", context.resupply === null ? 0 : (context.resupply.cost - context.resupply.value) / 1000 * weights.travel - (context.committed ? weights.progress : 0),
       context.resupply === null ? "no-valuable-purchase-route" : null),
   ];
-  const chosen = candidates.filter((row) => row.removed === null).sort((a, b) => a.cost - b.cost)[0]?.action ?? "explore";
-  return { chosen, candidates, weights, debt, hard };
+  const chosen = candidates.filter((row) => row.removed === null && Number.isFinite(row.cost)).sort((a, b) => a.cost - b.cost)[0]?.action ?? "reassess";
+  return { chosen, candidates, weights, debt, hard, training };
 }
 
 /** Waiting for unavailable preparation spends the persona's patience, even while XP or loot grows. */

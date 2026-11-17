@@ -182,7 +182,7 @@ describe("brain", () => {
     controller(w.view, w.act);
     expect(release).not.toHaveBeenCalled();
     if (dead) expect(logs.some((line) => line.includes('"event":"death-actions"'))).toBe(true);
-    expect(rt.brain()?.state()).toBe(dead ? "stopped" : "running");
+    expect(dead ? ["stopped"] : ["asking", "running"]).toContain(rt.brain()?.state());
     expect(rt.brain()?.stoppedBecause()).toBe(dead ? "The character has died." : null);
   });
 

@@ -12,6 +12,16 @@ const ROOM = ["#####", "#<@>#", "#####"];
 describe("one shallow travel assessment", () => {
   const context = { route: 1, recover: false, fight: null, explore: true, resupply: null, committed: false, stairPermission: true, recalling: false, minutes: 5 };
 
+  it.each([0, 30, 3000])("keeps the persona training minimum above impatience at minute %i", (minutes) => {
+    const w = suppliedWorld({ map: ROOM, player: { depth: 1, level: 1, maxLevel: 1 }, pack: ["6 Flasks of Oil"] });
+    const result = assessShallowTravel(w.view, defaultPersona(), { ...context, minutes });
+    expect(result.chosen).toBe("explore");
+    expect(result.candidates.find((row) => row.action === "descend")?.cost).toBe(Infinity);
+    expect(result.training).toEqual({ name: "training-minimum", level: 1, minimum: 3, met: false });
+    w.setPlayer({ depth: 2, level: 3, maxLevel: 3 });
+    expect(assessShallowTravel(w.view, defaultPersona(), context).training.minimum).toBe(4);
+  });
+
   it.each(["Warrior", "Priest", "Druid", "Ranger"])("counts only carried executable ranged stock for %s offense", (cls) => {
     const w = suppliedWorld({ map: ROOM, player: { cls, depth: 1, sp: 0 }, pack: [], worn: ["a Short Bow", "a Wooden Torch (5000 turns)"], spells: [{ name: "Magic Missile", sidx: 0, mana: 1 }] });
     const debt = () => assessShallowTravel(w.view, defaultPersona(), context).debt.offense;
@@ -24,17 +34,17 @@ describe("one shallow travel assessment", () => {
     expect(debt()).toBe(0);
   });
 
-  it("compares novice preparation debt without removing descent", () => {
+  it("keeps novice preparation debt below the training cost wall", () => {
     const w = world({ map: ROOM, player: { cls: "Mage", depth: 4, level: 1, maxLevel: 1, hp: 12, maxHp: 12 }, worn: ["a Wooden Torch (5000 turns)"], pack: ["2 Rations of Food"] });
     const result = assessShallowTravel(w.view, defaultPersona(), { ...context, minutes: 20 });
     expect(result.debt.offense).toBe(1);
     expect(result.debt.healing).toBeGreaterThan(0);
     expect(result.candidates.find((row) => row.action === "descend")?.removed).toBeNull();
-    expect(result.chosen).toBe("descend");
+    expect(result.chosen).toBe("explore");
   });
 
   it("scales costs continuously across the former integer training boundary", () => {
-    const w = suppliedWorld({ map: ROOM, player: { depth: 4, level: 1, maxLevel: 1, hp: 12, maxHp: 12 } });
+    const w = suppliedWorld({ map: ROOM, player: { depth: 4, level: 10, maxLevel: 10, hp: 12, maxHp: 12 } });
     const persona = defaultPersona();
     const cost = () => assessShallowTravel(w.view, persona, context).candidates.find((row) => row.action === "descend")!.cost;
     const first = cost();

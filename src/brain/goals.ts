@@ -28,7 +28,7 @@ import { newProgress, type Progress } from "../progress.js";
 import { awakeInSight, inSight, pickTarget } from "../threat.js";
 import { travelTo } from "../travel.js";
 import { engineTravel } from "../travel-engine.js";
-import { forecastContext, assessEncounter, bindAttack, escapeAlternative, fightAlternative, forecastFight, forecastHeal, forecastPhase, forecastRecall, forecastRetreat, forecastWalk, tacticalFrame, tacticalKey, type ActionBinding, type TacticalAlternative, type TacticalFrame } from "./forecast.js";
+import { forecastContext, assessEncounter, bindAttack, escapeAlternative, fightAlternative, forecastFight, forecastHeal, forecastPhase, forecastRecall, forecastRetreat, forecastWalk, tacticalFrame, tacticalKey, trainingEncounter, type ActionBinding, type TacticalAlternative, type TacticalFrame } from "./forecast.js";
 import { volleyAvailable, volleySteps, type RangedGoal } from "./volley.js";
 import { AUTOFIGHT_REACH, autofight } from "../missions/autofight.js";
 import { autoexplore } from "../missions/autoexplore.js";
@@ -2149,6 +2149,7 @@ function createCharacterPlanner(options: GoalPlannerOptions, character: number, 
   let observed: { depth: number; levelId: number | undefined; hp: number; grid: Loc; turn: number } | null = null;
   let unseenHit: UnseenHit | null = null;
   let hunting: { id: number; race: string; depth: number } | null = null;
+  let trainingTarget: { id: number; race: string; depth: number } | null = null;
   /* Kinds that have taken hit points from the character, which are never
    * harmless again, and how many observations each creature on this level has
    * spent next to the character without a loss. */
@@ -2218,7 +2219,9 @@ function createCharacterPlanner(options: GoalPlannerOptions, character: number, 
     const unseenDamage = unseenDamageAt(unseenHit ?? undefined, player.grid, turn);
     if (player.depth !== 0) townWalked.clear();
     else if (observe) townWalked.add(key(player.grid));
-    const situation = situationOf(view, dreadedNow(), stationaryNow(view, update), [...rememberedThreats.values()].map((m) => m.monster), unseenDamage, terrain, options.speedEnergy, (monster) => harmlessNow(view, monster), disablers);
+    let situation = situationOf(view, dreadedNow(), stationaryNow(view, update), [...rememberedThreats.values()].map((m) => m.monster), unseenDamage, terrain, options.speedEnergy, (monster) => harmlessNow(view, monster), disablers);
+    const nominated = trainingTarget?.depth === player.depth ? view.monsters().find((monster) => monster.visible && monster.id === trainingTarget?.id && monster.race === trainingTarget.race) : undefined;
+    if (nominated !== undefined && !situation.awake.some((monster) => steps(player.grid, monster.grid) <= 1)) situation = { ...situation, target: nominated };
     if (hunting !== null && (hunting.depth !== player.depth || situation.target?.id !== hunting.id || situation.target.race !== hunting.race)) hunting = null;
     const threats = situation.threats.filter((monster) => !monster.visible || steps(player.grid, monster.grid) <= 1 || turn - (pursuit.get(monster.id)?.since ?? turn) <= patience);
     return { ...situation, threats, awake: situation.awake.filter((monster) => threats.some((threat) => threat.id === monster.id)), swarming: breedersOverwhelm(view, terrain, personaOf(), observedDamage), persona: personaOf(), observedDamage, depthMinutes: journey.depthMinutes(view), earlyStair: journey.firstStair(view), ...(hunting === null ? {} : { hunting: hunting.id }), ...(unseenHit === null ? {} : { unseenHit }), ...(player.depth === 0 ? { townWalked } : {}), breederExit: journey.breederExit(view, personaOf()), lastSeen: new Map([...rememberedThreats].map(([id, memory]) => [id, memory.turn])) };
@@ -3709,7 +3712,13 @@ function createCharacterPlanner(options: GoalPlannerOptions, character: number, 
       decisionMemory.finish(view);
       noteSeen(view);
       noteFeeling(view);
-      const s = situationNow(view, true);
+      trainingTarget = null;
+      let s = situationNow(view, true);
+      const training = s.unseenDamage === 0 ? trainingEncounter(tacticalFrame(view, combatContext(s)), persona) : null;
+      if (training !== null) {
+        trainingTarget = { id: training.target.id, race: training.target.race, depth: player.depth };
+        s = { ...s, target: training.target };
+      }
       if (!safeHunt(s, persona, terrain)) hunting = null;
       const turn = view.turn();
       for (const [goal, at] of stalled) if (at !== turn) stalled.delete(goal);

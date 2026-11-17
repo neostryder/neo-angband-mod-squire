@@ -1,6 +1,6 @@
 import type { AgentView, MonsterView } from "../host-adapter.js";
 import { key, neighbours, steps, type Loc } from "../grid.js";
-import { isWalkable, standingOnHarm } from "../map.js";
+import { isWalkable, standingOnHarm, knownStairs } from "../map.js";
 import type { Terrain } from "../terrain.js";
 import { deviceFail, readPack } from "./pack.js";
 import { poisonCures, shownName } from "../town/needs.js";
@@ -328,6 +328,29 @@ export function assessEncounter(frame: TacticalFrame, target: MonsterView, perso
   const best = candidates.find((candidate) => candidate.forecast.viable && candidate.loss <= player.hp * policy.risk && candidate.score > 0);
   const useful = target.visible && player.depth > 0 && distance <= reach && best !== undefined;
   return { useful, best: best ?? null, reach, reason: !target.visible ? "target-not-visible" : distance > reach ? "outside-persona-range" : best === undefined ? "encounter-cost-exceeds-value-or-survival" : "useful-encounter" };
+}
+
+/** DL1 training needs a useful target and a known retreat geometry. */
+export function trainingEncounter(frame: TacticalFrame, persona: Persona | null) {
+  const { view, context } = frame;
+  const player = view.player();
+  if (player.depth !== 1 || context.terrain === undefined) return null;
+  const terrain = context.terrain;
+  const visible = view.monsters().filter((monster) => monster.visible);
+  if (visible.some((monster) => !monster.asleep && steps(player.grid, monster.grid) <= 1)) return null;
+  const stairs = flowFrom({ goals: knownStairs(view, terrain), canEnter: (at) => isRoutable(view, terrain, at) });
+  const walls = neighbours(player.grid).filter((at) => (at.x === player.grid.x || at.y === player.grid.y) && !isWalkable(view, terrain, at)).length;
+  const caution = ((persona?.sliders.selfpreservation ?? 55) + (persona?.sliders.paranoia ?? 50)) / 200;
+  return visible.filter((target) => !(target.level === 0 && target.glyph === "p") && !target.raceFlags.some((flag) => flag === "UNIQUE" || flag === "MULTIPLY"))
+    .flatMap((target) => {
+      const distance = stairs.distance(target.grid);
+      if (!Number.isFinite(distance) && walls < 2) return [];
+      const encounter = assessEncounter(frame, target, persona);
+      if (!encounter.useful || encounter.best === null) return [];
+      const neighbours = visible.filter((other) => other.id !== target.id && !other.asleep && steps(other.grid, target.grid) <= 2).length;
+      const score = encounter.best.score + 1 / (1 + distance) - caution * neighbours;
+      return [{ target, encounter, score }];
+    }).sort((a, b) => b.score - a.score)[0] ?? null;
 }
 
 /** Pursuit advances along a walked escape; a sight break alone does not establish recovery. */

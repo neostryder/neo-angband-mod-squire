@@ -466,7 +466,7 @@ describe("favoured grounds", () => {
     expect(nudgeGrounds(dist, offers, memories, strong.view, p, 0.5)).toEqual(dist);
   });
 
-  it("changes a close planner choice while shallow preparation remains a cost", () => {
+  it("keeps family preferences within the shallow owner's selected activities", () => {
     const w = ready();
     const p = parent();
     p.sliders.strength = 0;
@@ -475,11 +475,11 @@ describe("favoured grounds", () => {
     p.sliders.lawchaos = 0;
     const planner = createGoalPlanner({ cfg: defaultCfg(), terrain: w.terrain, log: () => {}, persona: p, reflex: false, flourishes: () => memories });
     const q = asked(planner.ask(w.view));
-    expect(q.context.offers.map((o) => o.goal)).toEqual(expect.arrayContaining(["explore", "descend"]));
-    expect(planner.choose({ goal: { type: "choice", choice: "explore", confidence: 0.51, probabilities: { descend: 0.49, explore: 0.51 } } }, q.context, w.view)).toMatchObject({ plan: { label: "take the stairs down" } });
+    expect(q.context.offers.map((o) => o.goal)).toEqual(["explore"]);
+    expect(planner.choose({ goal: { type: "choice", choice: "explore", confidence: 0.51, probabilities: { descend: 0.49, explore: 0.51 } } }, q.context, w.view)).toMatchObject({ plan: { label: "explore" } });
     expect(q.request.state["persona"]).toHaveProperty("family");
-    w.setPlayer({ maxLevel: 1, maxHp: 15 });
-    expect(asked(planner.ask(w.view)).context.offers.map((o) => o.goal)).toContain("descend");
+    w.setPlayer({ level: 1, maxLevel: 1, hp: 15, maxHp: 15 });
+    expect(asked(planner.ask(w.view)).context.offers.map((o) => o.goal)).not.toContain("descend");
   });
 });
 

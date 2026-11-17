@@ -51,7 +51,6 @@ exports[`decision context > compiles a breeder level into layers and the same st
     "turnsSinceProgress": 0,
     "turnsWithoutExperience": 0,
     "untried": [
-      "descend",
       "take_position",
       "leave_level",
     ],
@@ -341,7 +340,6 @@ exports[`decision context > compiles a pack of faster creatures into layers and 
     "turnsSinceProgress": 0,
     "turnsWithoutExperience": 0,
     "untried": [
-      "descend",
       "take_position",
       "leave_level",
     ],
@@ -422,7 +420,6 @@ exports[`decision context > compiles a persona with a grudge into layers and the
     "turnsWithoutExperience": 0,
     "untried": [
       "fight",
-      "descend",
     ],
   },
   "tactical": {

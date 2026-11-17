@@ -5,10 +5,19 @@ import { attackOptions, attackOutcome, healingAmount, healingPotion, healingStat
 import { readPack } from "./pack.js";
 import { forecastExposure } from "./threat-model.js";
 import { poisonRecovery } from "../strategy/readiness.js";
-import { assessEncounter, attackLaw, escapeAlternative, forecastFight, forecastHeal, forecastPhase, forecastRecall, forecastRetreat, forecastWalk, stationaryTtk, tacticalFrame, tacticalKey } from "./forecast.js";
+import { assessEncounter, attackLaw, escapeAlternative, forecastFight, forecastHeal, forecastPhase, forecastRecall, forecastRetreat, forecastWalk, stationaryTtk, tacticalFrame, tacticalKey, trainingEncounter } from "./forecast.js";
 import { defaultPersona } from "../persona/persona.js";
 
 const ROOM = ["############", "#..........#", "#.@........#", "#..........#", "############"];
+
+it("nominates a useful isolated DL1 target on a checked stair route instead of an expensive target", () => {
+  const w = world({ map: ["#########", "#.......#", "#<@.....#", "#.......#", "#.......#", "#########"], player: { depth: 1, level: 1, maxLevel: 1, blows: 100 }, worn: ["a Dagger (1d4) (+0,+0)"], pack: ["6 Flasks of Oil"],
+    monsters: [{ id: 1, grid: { x: 4, y: 2 }, hp: 500, maxHp: 500, raceFlags: ["NEVER_BLOW"] }, { id: 2, grid: { x: 2, y: 4 }, hp: 3, maxHp: 3, raceFlags: ["NEVER_BLOW"] }] });
+  const chosen = trainingEncounter(tacticalFrame(w.view, { terrain: w.terrain }), defaultPersona());
+  expect(chosen?.target.id).toBe(2);
+  expect(chosen?.encounter.best?.attack.kind).toBe("throw_oil");
+  expect(chosen?.encounter.best?.forecast.viable).toBe(true);
+});
 
 it("prices Recall through its full countdown and requires a defensible wait", () => {
   const w = world({ map: ROOM, player: { depth: 1, hp: 20, maxHp: 40 }, monsters: [{ grid: { x: 7, y: 2 }, level: 2 }], monsterRecall: () => "It can bite to hurt (1d4)." });
