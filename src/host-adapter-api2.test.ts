@@ -214,6 +214,7 @@ function knownFrom(w: World, traps: readonly LiveTrap[] = SCENE_TRAPS): KnownWor
         lit: cell.inView ? true : null,
         seen: cell.inView,
         glow: false,
+        vault: false,
         remembered: {
           feat: cell.feat,
           passable: true,

@@ -33,7 +33,7 @@ function forbiddenReads(file: string, text: string): string[] {
       const key = ts.isPropertyAccessExpression(node) ? node.name.text : node.argumentExpression !== undefined && ts.isStringLiteralLike(node.argumentExpression) ? node.argumentExpression.text : undefined;
       const receiver = node.expression;
       if (key === "engine" || ts.isIdentifier(receiver) && receiver.text === "engine") {
-        if (file !== "plugin.ts" || !insideFunction(node, source, "characterAlreadyAutoplayed")) report(node, ".engine / engine?. access");
+        report(node, ".engine / engine?. access");
       }
       if (key === "state" && ts.isIdentifier(receiver) && ["ctx", "context", "host"].includes(receiver.text)) {
         /* These two API 1 leftovers are not on the API 2 path. */
@@ -53,29 +53,22 @@ function forbiddenReads(file: string, text: string): string[] {
 }
 
 describe("Squire reads only what the player knows", () => {
-  it("arms using only engine.state.actor.player.noscore", () => {
-    for (const [noscore, armed] of [[0, false], [0x0001, false], [0x0020, true], [0x0021, true]] as const) {
+  it("reads only armed from the controller context", () => {
+    for (const armed of [false, true]) {
       const reads: string[] = [];
-      const only = (path: string, key: string, value: unknown): object => new Proxy({}, {
-        get(_target, property) {
-          if (property !== key) throw new Error(`Forbidden read: ${path}.${String(property)}`);
-          reads.push(`${path}.${key}`);
-          return value;
+      const context = new Proxy<Api2ControllerContext>({ id: "squire", flags: {}, settings: {}, armed }, {
+        get(target, property) {
+          if (property !== "armed") throw new Error(`Forbidden read: context.${String(property)}`);
+          reads.push(property);
+          return target.armed;
         },
       });
-      const player = only("engine.state.actor.player", "noscore", noscore);
-      const actor = only("engine.state.actor", "player", player);
-      const state = only("engine.state", "actor", actor);
-      const engine = only("engine", "state", state);
-      const context = { id: "squire", flags: {}, armed: false, engine } as unknown as Api2ControllerContext;
-      expect(() => {
-        expect(plugin.armed?.(context)).toBe(armed);
-      }).not.toThrow();
-      expect(reads).toEqual(["engine.state", "engine.state.actor", "engine.state.actor.player", "engine.state.actor.player.noscore"]);
+      expect(plugin.armed?.(context)).toBe(armed);
+      expect(reads).toEqual(["armed"]);
     }
   });
 
-  it("forbids raw state access outside the arming check and legacy API 1 readers", () => {
+  it("forbids raw state access outside legacy API 1 readers", () => {
     const files = [join(root, "plugin.ts"), ...sources(join(root, "src"))];
     const found = files.flatMap((file) => forbiddenReads(relative(root, file).replace(/\\/g, "/"), readFileSync(file, "utf8")));
     expect(found).toEqual([]);

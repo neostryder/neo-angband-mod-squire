@@ -20462,7 +20462,7 @@ function attachSquire(ctx, rt, terrain) {
 // src/ui/order-command.ts
 var ORDER_COMMAND = "squire:order";
 var ORDER_VERB = "give an order";
-var ORDER_KEYS = ["O", "N"];
+var ORDER_KEYS = ["O", "N", "F8", "F9", "%"];
 var ORDER_PANEL_LABEL = "Give Squire an order";
 async function registerOrderCommand(ctx, rt) {
   const { commands, panels } = ctx;
@@ -21399,11 +21399,6 @@ function createTick(bridge2, decide) {
 }
 
 // plugin.ts
-var NOSCORE_BORG = 32;
-function characterAlreadyAutoplayed(context) {
-  const state = context.engine?.state;
-  return ((state?.actor?.player?.noscore ?? 0) & NOSCORE_BORG) !== 0;
-}
 var KEYBOARD_GRANTS = ["input:controller", "input:intent", "input:prompt.reply", "state:interaction.read"];
 function cannotPlayLine(missing) {
   return `Squire cannot play this character because the game has not granted ${missing.join(", ")}. Squire still watches and keeps its panel.`;
@@ -21438,7 +21433,7 @@ async function begin(mod) {
   return { bridge: made, rt, tick, detach: attached.detach };
 }
 var definition = {
-  api: ">=2.0.0 <3.0.0",
+  api: ">=2.7.0 <3.0.0",
   /* Stored preferences keep the shape they had before the move to API 2. */
   prefs: { version: 1, migrate: (value) => value },
   /* The panel, Knight's Lessons and run bookkeeping, for every character with
@@ -21462,7 +21457,7 @@ var definition = {
   },
   /* Offer to play only when this character was handed to an autoplayer before, was armed from Squire's title row, or is the roll-on heir the birth presenter marked. */
   armed(context) {
-    return context.armed || characterAlreadyAutoplayed(context) || takeRollOn(sessionMarks(), Date.now(), HEIR_KEY);
+    return context.armed || takeRollOn(sessionMarks(), Date.now(), HEIR_KEY);
   },
   /* Roll-on: accepts the one creation Squire asked for after a death, and
    * declines every other, so the game shows its own birth screens. */
