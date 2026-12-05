@@ -1367,7 +1367,8 @@ export function offersFor(s: Situation, cfg: SquireCfg, terrain: Terrain, person
      * patch, only trades blows with something that would never have followed. */
     const adjacent = steps(at, s.target.grid) <= 1;
     const errand = townErrand(persona, player.depth, player.level) && !harmlessKind(s.target, view);
-    const walkUp = !adjacent && !(player.level <= 5 && player.maxHp < 40 && clearShot(view, s.target) && within(s, MISSILE_RANGE) && ["shoot", "throw_oil", "aim_wand", "cast_attack"].some((kind) => combatOptions(s, kind as AttackOutcome["kind"]).length > 0)) && !weakCaster && !errand && fastUnique?.id !== s.target.id && (!s.stationary.has(s.target.id) || hunt && !neverMoves(view, s.target)) && canReach(view, terrain, s.target.grid);
+    const walkUp = !adjacent && !(player.level <= 5 && player.maxHp < 40 && clearShot(view, s.target) && within(s, MISSILE_RANGE) && ["shoot", "throw_oil", "aim_wand", "cast_attack"].some((kind) => combatOptions(s, kind as AttackOutcome["kind"]).length > 0)) && !weakCaster && !errand && fastUnique?.id !== s.target.id && (!s.stationary.has(s.target.id) || hunt && !neverMoves(view, s.target)) &&
+      (player.depth === 0 ? canReach(view, terrain, s.target.grid) : Number.isFinite(meleeFight?.approach));
     /* The game refuses every blow from an afraid character without spending a turn.
      * A creature that can paralyse is left to ranged attacks or left alone. */
     if ((adjacent || walkUp) && player.status.afraid === 0 && melee !== undefined && !meleeBarred(s, s.target)) {
@@ -1756,7 +1757,7 @@ export function offersFor(s: Situation, cfg: SquireCfg, terrain: Terrain, person
       : meleeBarred(s, target) ? "stationary or disabling melee is barred"
       : target.asleep && s.hpShare < escapeShare(persona, player.level) ? "recover before waking the target"
       : melee === undefined ? "no executable melee attack"
-      : !canReach(view, terrain, target.grid) ? "the target has no reachable route"
+      : !(player.depth === 0 ? canReach(view, terrain, target.grid) : Number.isFinite(meleeFight?.approach)) ? "the target has no reachable route"
       : weakCaster ? "the fragile caster cannot approach for melee"
       : fastUnique?.id === target.id ? "the fast unique requires escape instead of pursuit"
       : s.stationary.has(target.id) ? "the target has not approached"
@@ -2982,7 +2983,7 @@ function createCharacterPlanner(options: GoalPlannerOptions, character: number, 
       case "shop":
         return watched(shopping ??= townTripPlan(terrain, personaOf(), visitedShops, log, options.strategy?.().aims ?? [], flourishesNow, options.strategy, options.purchaseOrder, options.strategy?.().homeStock, options.strategy?.().saveHomeStock, { character, trip: journey.townTripId, purchased: journey.purchased }), view);
       case "fight":
-        return missionPlan("fight", autofight(action?.target ?? situationNow(view).target?.id), view, fightCfg);
+        return missionPlan("fight", autofight(action?.target ?? situationNow(view).target?.id, view.player().depth > 0), view, fightCfg);
       case "shoot": {
         if (volleyAvailable(view)) return volleyPlan("shoot", "shoot", view);
         const target = situationNow(view).target;

@@ -9,12 +9,13 @@
  * way, and stepping into a creature, which is how Angband spells a melee blow.
  */
 
-import type { AgentCommand } from "./host-adapter.js";
+import type { AgentCommand, AgentView } from "./host-adapter.js";
 import type { SquireContext } from "./context.js";
 import type { Loc } from "./grid.js";
-import { DIRECTIONS, directionToward, key } from "./grid.js";
+import { DIRECTIONS, directionToward, key, neighbours, steps } from "./grid.js";
 import { flowFrom, stepAway, stepDown } from "./flow.js";
-import { besideParalysingGazer, cellAt, isClosedDoor, isRoutable, isWalkable } from "./map.js";
+import { besideParalysingGazer, cellAt, isClosedDoor, isRoutable, isWalkable, standingOnHarm } from "./map.js";
+import type { Terrain } from "./terrain.js";
 
 /** What one attempt to travel produced. */
 export type Travel =
@@ -40,6 +41,26 @@ function enter(ctx: SquireContext, from: Loc, to: Loc): AgentCommand | null {
   if (dir === null) return null;
   if (isClosedDoor(ctx.view, ctx.terrain, to)) return ctx.act.open(dir);
   return ctx.act.move(dir);
+}
+
+/** The forecast and the attack plan need the same reachable square beside the target. */
+export function meleeApproach(view: AgentView, terrain: Terrain, target: Loc, reach: number): Loc[] | null {
+  const at = view.player().grid;
+  if (steps(at, target) <= 1) return [];
+  if (steps(at, target) > reach) return null;
+  const canEnter = (grid: Loc) => steps(at, grid) <= reach && key(grid) !== key(target) &&
+    isWalkable(view, terrain, grid) && !standingOnHarm(view, terrain, grid) && !cellAt(view, grid)?.trap;
+  const field = flowFrom({ goals: neighbours(target), canEnter });
+  if (field.distance(at) > reach) return null;
+  const route: Loc[] = [];
+  let here = at;
+  while (field.distance(here) > 0) {
+    const direction = stepDown(field, here, canEnter);
+    if (direction === null) return null;
+    here = { x: here.x + direction.dx, y: here.y + direction.dy };
+    route.push(here);
+  }
+  return route;
 }
 
 /**

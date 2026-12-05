@@ -661,6 +661,23 @@ function enter(ctx, from, to) {
   if (isClosedDoor(ctx.view, ctx.terrain, to)) return ctx.act.open(dir);
   return ctx.act.move(dir);
 }
+function meleeApproach(view, terrain, target, reach2) {
+  const at = view.player().grid;
+  if (steps(at, target) <= 1) return [];
+  if (steps(at, target) > reach2) return null;
+  const canEnter = (grid) => steps(at, grid) <= reach2 && key(grid) !== key(target) && isWalkable(view, terrain, grid) && !standingOnHarm(view, terrain, grid) && !cellAt(view, grid)?.trap;
+  const field = flowFrom({ goals: neighbours(target), canEnter });
+  if (field.distance(at) > reach2) return null;
+  const route = [];
+  let here = at;
+  while (field.distance(here) > 0) {
+    const direction = stepDown(field, here, canEnter);
+    if (direction === null) return null;
+    here = { x: here.x + direction.dx, y: here.y + direction.dy };
+    route.push(here);
+  }
+  return route;
+}
 function travelTo(ctx, goals, avoid) {
   if (goals.length === 0) return { kind: "unreachable" };
   const at = ctx.view.player().grid;
@@ -716,7 +733,7 @@ var REACH = AUTOFIGHT_REACH;
 function liveTarget(ctx, id) {
   return ctx.view.monsters().find((monster) => monster.id === id);
 }
-function autofight(fixedTarget) {
+function autofight(fixedTarget, checkedApproach = false) {
   let watcher = null;
   let targetId = null;
   let struck2 = false;
@@ -784,7 +801,8 @@ function autofight(fixedTarget) {
       if (ctx.progress.idle >= ctx.cfg.idleSteps) {
         return stop("blocked", "The way to the target is blocked.");
       }
-      const travel = travelTo(ctx, [target.grid]);
+      const next = checkedApproach ? meleeApproach(ctx.view, ctx.terrain, target.grid, REACH)?.[0] : target.grid;
+      const travel = travelTo(ctx, next === void 0 ? [] : [next]);
       if (travel.kind === "step") return issue(travel.command);
       return stop("blocked", `The ${target.race} cannot be reached from here.`);
     }
@@ -4627,7 +4645,10 @@ function forecastFight(frame, target, attack) {
   const view = frame.view;
   const hp = targetHp(target);
   const distribution = attackLaw(view, attack);
-  const approach = attack.kind === "fight" ? Math.max(0, steps(view.player().grid, target.grid) - 1) : 0;
+  const at = view.player().grid;
+  const terrain = frame.context.terrain;
+  const route = attack.kind !== "fight" || steps(at, target.grid) <= 1 ? [] : terrain === void 0 ? null : meleeApproach(view, terrain, target.grid, AUTOFIGHT_REACH);
+  const approach = route === null ? Infinity : route.length + route.filter((grid) => terrain !== void 0 && isClosedDoor(view, terrain, grid)).length;
   const low = stationaryTtk(hp.low, distribution.law);
   const mean2 = stationaryTtk(hp.mean, distribution.law);
   const quantile = frame.context.facts?.quantile ?? 0.85;
@@ -4639,11 +4660,11 @@ function forecastFight(frame, target, attack) {
   const facts = { ...frame.context.facts, monsters: [...(frame.context.facts?.monsters ?? view.monsters().filter((m) => m.visible)).filter((m) => m.id !== target.id), { ...target, asleep: false }] };
   const one = target.asleep ? forecastExposure(view, view.player().grid, 1, frame.context.terrain, facts) : frame.one;
   const two = target.asleep || !frame.context.facts?.monsters?.some((m) => m.id === target.id) ? forecastExposure(view, view.player().grid, 2, frame.context.terrain, facts) : frame.two;
-  const contact = approach === 0 ? view.player().grid : neighbours(target.grid).filter((grid) => frame.context.terrain === void 0 || isWalkable(view, frame.context.terrain, grid)).sort((a, b) => steps(view.player().grid, a) - steps(view.player().grid, b))[0] ?? view.player().grid;
-  let loss = forecastExposure(view, contact, horizon, frame.context.terrain, facts);
+  const contact = route?.at(-1) ?? at;
+  let loss = forecastExposure(view, contact, horizon, terrain, facts);
   const meanHorizon = Math.min(4, Math.max(energy, approach + mean2 * energy));
-  if (meanHorizon !== horizon) loss = { ...loss, mean: forecastExposure(view, contact, meanHorizon, frame.context.terrain, facts).mean };
-  if (attack.minimum !== null && attack.minimum >= hp.high && attack.failure < 1) {
+  if (meanHorizon !== horizon) loss = { ...loss, mean: forecastExposure(view, contact, meanHorizon, terrain, facts).mean };
+  if (approach === 0 && attack.minimum !== null && attack.minimum >= hp.high && attack.failure < 1) {
     const rest = forecastExposure(
       view,
       view.player().grid,
@@ -4659,10 +4680,10 @@ function forecastFight(frame, target, attack) {
   const meanTerminal = meanTail === 0 || two.mean === 0 ? 0 : two.mean / 2 * meanTail;
   const upper = loss.upper + terminal * 1.5;
   const limit = resourceLimit(view, attack);
-  const unknown = [.../* @__PURE__ */ new Set([...loss.unknown, ...hp.exact ? [] : [hp.prior ? "hp-prior" : "hp-spread"], ...attack.accuracyKnown ? [] : ["accuracy"], ...distribution.approximate ? ["damage-law"] : [], ...attack.kind !== "fight" && view.projectionPath === void 0 ? ["projection"] : [], ...attack.kind === "cast_attack" ? ["spell-hit-save"] : [], ...attack.kind === "aim_wand" && attack.source !== null && !/\(\d+ charges?\)/i.test(attack.source.name) ? ["device-charges"] : [], ...tail > 0 ? ["terminal-tail"] : []])];
+  const unknown = [.../* @__PURE__ */ new Set([...loss.unknown, ...route === null ? ["approach-route"] : [], ...hp.exact ? [] : [hp.prior ? "hp-prior" : "hp-spread"], ...attack.accuracyKnown ? [] : ["accuracy"], ...distribution.approximate ? ["damage-law"] : [], ...attack.kind !== "fight" && view.projectionPath === void 0 ? ["projection"] : [], ...attack.kind === "cast_attack" ? ["spell-hit-save"] : [], ...attack.kind === "aim_wand" && attack.source !== null && !/\(\d+ charges?\)/i.test(attack.source.name) ? ["device-charges"] : [], ...tail > 0 ? ["terminal-tail"] : []])];
   const reserve = Math.max(2, view.player().maxHp * 0.1);
   const remaining = (frame.context.facts?.monsters ?? view.monsters().filter((m) => m.visible)).filter((m) => m.id !== target.id);
-  const escape = forecastExposure(view, view.player().grid, 2, frame.context.terrain, pursuitFacts2(frame, remaining, Math.min(4, Number.isFinite(actions) ? actions : 4)));
+  const escape = forecastExposure(view, contact, 2, terrain, pursuitFacts2(frame, remaining, Math.min(4, Number.isFinite(actions) ? actions : 4)));
   const untreated = view.player().status.poisoned > 0 && poisonCures(view) === 0;
   const poisonTail = untreated ? Math.max(0, view.player().status.poisoned - horizon) : 0;
   const player = view.player();
@@ -4680,6 +4701,7 @@ function forecastFight(frame, target, attack) {
     hp,
     hpScenario: scenarioHp,
     healing,
+    approach,
     horizon,
     recontact: escape.upper,
     commands: { low, mean: mean2, high },
@@ -4705,19 +4727,17 @@ function assessEncounter(frame, target, persona) {
   const boldness = (persona?.sliders.boldness ?? 65) / 100;
   const distance = steps(player.grid, target.grid);
   const reach2 = 2 + 16 * (0.25 + range / 2 + boldness / 4);
-  const route = frame.context.terrain === void 0 ? null : flowFrom({ goals: [target.grid], canEnter: (at) => key(at) === key(target.grid) || isRoutable(view, frame.context.terrain, at) });
-  const reachable = route !== null && Number.isFinite(route.distance(player.grid));
   const walls = frame.context.terrain === void 0 ? 0 : neighbours(player.grid).filter((at) => (at.x === player.grid.x || at.y === player.grid.y) && !isWalkable(view, frame.context.terrain, at)).length;
   const position = walls / 4 * (persona?.sliders.corridors ?? 50) / 100;
   const cureShare = Math.min(1, policy.appetite / Math.max(0.01, 1 - policy.appetite));
-  const candidates = ["fight", "shoot", "throw_oil", "aim_wand", "cast_attack"].flatMap((kind) => kind === "fight" && (!reachable || player.status.afraid > 0) ? [] : attackOptions(view, target, kind, frame.context).map((attack) => {
+  const candidates = ["fight", "shoot", "throw_oil", "aim_wand", "cast_attack"].flatMap((kind) => kind === "fight" && (frame.context.terrain === void 0 || player.status.afraid > 0) ? [] : attackOptions(view, target, kind, frame.context).map((attack) => {
     const forecast = forecastFight(frame, target, attack);
     const loss = Math.max(0, forecast.loss.upper - forecast.healing * cureShare);
     const value = (1 + patience) * (target.level + 1) / Math.max(1, player.level + 1) + position;
     const cost = loss / Math.max(1, player.hp * policy.risk) + forecast.actions / (10 + 20 * patience) + distance * (1 - range) / 50;
     return { attack, forecast, loss, value, cost, score: value - cost };
   })).sort((a, b) => Number(b.forecast.viable) - Number(a.forecast.viable) || b.score - a.score);
-  const best = candidates.find((candidate2) => candidate2.forecast.viable && candidate2.loss <= player.hp * policy.risk && candidate2.score > 0);
+  const best = candidates.find((candidate2) => candidate2.forecast.viable && candidate2.forecast.approach <= reach2 && candidate2.loss <= player.hp * policy.risk && candidate2.score > 0);
   const useful = target.visible && player.depth > 0 && distance <= reach2 && best !== void 0;
   return { useful, best: best ?? null, reach: reach2, reason: !target.visible ? "target-not-visible" : distance > reach2 ? "outside-persona-range" : best === void 0 ? "encounter-cost-exceeds-value-or-survival" : "useful-encounter" };
 }
@@ -11360,7 +11380,7 @@ function offersFor(s, cfg, terrain, persona = null, visited = /* @__PURE__ */ ne
   if (s.target !== null && (!s.target.asleep || s.hpShare >= escapeShare(persona, player.level))) {
     const adjacent2 = steps(at, s.target.grid) <= 1;
     const errand = townErrand(persona, player.depth, player.level) && !harmlessKind(s.target, view);
-    const walkUp = !adjacent2 && !(player.level <= 5 && player.maxHp < 40 && clearShot(view, s.target) && within(s, MISSILE_RANGE) && ["shoot", "throw_oil", "aim_wand", "cast_attack"].some((kind) => combatOptions(s, kind).length > 0)) && !weakCaster && !errand && fastUnique?.id !== s.target.id && (!s.stationary.has(s.target.id) || hunt && !neverMoves(view, s.target)) && canReach(view, terrain, s.target.grid);
+    const walkUp = !adjacent2 && !(player.level <= 5 && player.maxHp < 40 && clearShot(view, s.target) && within(s, MISSILE_RANGE) && ["shoot", "throw_oil", "aim_wand", "cast_attack"].some((kind) => combatOptions(s, kind).length > 0)) && !weakCaster && !errand && fastUnique?.id !== s.target.id && (!s.stationary.has(s.target.id) || hunt && !neverMoves(view, s.target)) && (player.depth === 0 ? canReach(view, terrain, s.target.grid) : Number.isFinite(meleeFight?.approach));
     if ((adjacent2 || walkUp) && player.status.afraid === 0 && melee !== void 0 && !meleeBarred(s, s.target)) {
       const away = steps(at, s.target.grid);
       const touch = hurtsOnTouch(view, s.target);
@@ -11673,7 +11693,7 @@ function offersFor(s, cfg, terrain, persona = null, visited = /* @__PURE__ */ ne
   const forecastSafe = out.some((offer) => offer.forecast?.viable === true);
   if (!out.some((offer) => offer.goal === "fight")) {
     const target = s.target;
-    const reason = target === null ? "no visible target within pursuit reach" : player.status.afraid > 0 ? "the character is afraid" : meleeBarred(s, target) ? "stationary or disabling melee is barred" : target.asleep && s.hpShare < escapeShare(persona, player.level) ? "recover before waking the target" : melee === void 0 ? "no executable melee attack" : !canReach(view, terrain, target.grid) ? "the target has no reachable route" : weakCaster ? "the fragile caster cannot approach for melee" : fastUnique?.id === target.id ? "the fast unique requires escape instead of pursuit" : s.stationary.has(target.id) ? "the target has not approached" : townErrand(persona, player.depth, player.level) ? "the town errand takes priority over pursuit" : "a ranged attack takes priority over approaching melee";
+    const reason = target === null ? "no visible target within pursuit reach" : player.status.afraid > 0 ? "the character is afraid" : meleeBarred(s, target) ? "stationary or disabling melee is barred" : target.asleep && s.hpShare < escapeShare(persona, player.level) ? "recover before waking the target" : melee === void 0 ? "no executable melee attack" : !(player.depth === 0 ? canReach(view, terrain, target.grid) : Number.isFinite(meleeFight?.approach)) ? "the target has no reachable route" : weakCaster ? "the fragile caster cannot approach for melee" : fastUnique?.id === target.id ? "the fast unique requires escape instead of pursuit" : s.stationary.has(target.id) ? "the target has not approached" : townErrand(persona, player.depth, player.level) ? "the town errand takes priority over pursuit" : "a ranged attack takes priority over approaching melee";
     audit?.set("fight", `not offered: ${reason}`);
   }
   const kept = out.filter((offer) => {
@@ -12751,7 +12771,7 @@ function createCharacterPlanner(options, character, records) {
       case "shop":
         return watched(shopping ??= townTripPlan(terrain, personaOf(), visitedShops, log, options.strategy?.().aims ?? [], flourishesNow, options.strategy, options.purchaseOrder, options.strategy?.().homeStock, options.strategy?.().saveHomeStock, { character, trip: journey.townTripId, purchased: journey.purchased }), view);
       case "fight":
-        return missionPlan("fight", autofight(action?.target ?? situationNow(view).target?.id), view, fightCfg);
+        return missionPlan("fight", autofight(action?.target ?? situationNow(view).target?.id, view.player().depth > 0), view, fightCfg);
       case "shoot": {
         if (volleyAvailable(view)) return volleyPlan("shoot", "shoot", view);
         const target = situationNow(view).target;

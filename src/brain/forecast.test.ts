@@ -37,6 +37,23 @@ it("keeps known melee damage during approach without claiming an immediate kill"
   expect(forecastFight(tacticalFrame(w.view, { terrain: w.terrain }), target, attack).actions).toBeGreaterThan(3);
 });
 
+it("charges the walk around a wall before a training attack", () => {
+  const w = world({ map: ["#########", "#...#...#", "#.@.#...#", "#...#...#", "#...#...#", "#.......#", "#########"],
+    player: { depth: 2, level: 2, blows: 100 }, worn: ["a Dagger (1d4) (+0,+0)"],
+    monsters: [{ grid: { x: 6, y: 2 }, hp: 2, maxHp: 2, asleep: true, raceFlags: ["NEVER_BLOW"] }] });
+  const target = w.view.monsters()[0]!;
+  const fight = forecastFight(tacticalFrame(w.view, { terrain: w.terrain }), target, attackOptions(w.view, target, "fight")[0]!);
+  expect(fight.actions - fight.commands.mean).toBe(5);
+});
+
+it("does not train in melee through an occupied corridor", () => {
+  const w = world({ map: ["#########", "#<@.....#", "#########"], player: { depth: 2, level: 2, blows: 100 },
+    worn: ["a Dagger (1d4) (+0,+0)"], monsters: [{ id: 1, grid: { x: 6, y: 1 }, hp: 2, maxHp: 2, raceFlags: ["NEVER_BLOW"] },
+      { id: 2, grid: { x: 4, y: 1 }, asleep: true, raceFlags: ["NEVER_BLOW"] }] });
+  const frame = tacticalFrame(w.view, { terrain: w.terrain });
+  expect(assessEncounter(frame, w.view.monsters()[0]!, defaultPersona()).useful).toBe(false);
+});
+
 it("values an injured character's encounter without a descent deficit and charges reinforcements", () => {
   const w = world({ map: ROOM, player: { depth: 1, level: 5, maxLevel: 5, hp: 35, maxHp: 40, blows: 100 }, worn: ["a Dagger (1d4) (+0,+0)"],
     monsters: [{ id: 1, grid: { x: 3, y: 2 }, level: 1, hp: 2, maxHp: 2 }], monsterRecall: (race) => race === 2 ? "It can hit to hurt (4d12)." : "It can bite to hurt (1d1)." });

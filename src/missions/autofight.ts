@@ -27,7 +27,7 @@ import { issue, stop } from "../mission.js";
 import { createWatcher, type Watcher } from "../disturb.js";
 import { advance } from "../progress.js";
 import { engageable, pickTarget } from "../threat.js";
-import { strike, travelTo } from "../travel.js";
+import { meleeApproach, strike, travelTo } from "../travel.js";
 import { adjacent } from "../grid.js";
 
 /**
@@ -46,7 +46,7 @@ function liveTarget(ctx: SquireContext, id: number): MonsterView | undefined {
 
 /** Build the fighting errand. One per handover: it holds its own target. */
 /** Melee the given creature when one is named, or the nearest fit target. */
-export function autofight(fixedTarget?: number): Mission {
+export function autofight(fixedTarget?: number, checkedApproach = false): Mission {
   let watcher: Watcher | null = null;
   let targetId: number | null = null;
   /**
@@ -146,7 +146,8 @@ export function autofight(fixedTarget?: number): Mission {
         return stop("blocked", "The way to the target is blocked.");
       }
 
-      const travel = travelTo(ctx, [target.grid]);
+      const next = checkedApproach ? meleeApproach(ctx.view, ctx.terrain, target.grid, REACH)?.[0] : target.grid;
+      const travel = travelTo(ctx, next === undefined ? [] : [next]);
       if (travel.kind === "step") return issue(travel.command);
       return stop("blocked", `The ${target.race} cannot be reached from here.`);
     },
