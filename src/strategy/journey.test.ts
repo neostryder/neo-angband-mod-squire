@@ -2248,6 +2248,34 @@ describe("fresh character reserve returns", () => {
     expect(exits).toEqual([true, false]);
   });
 
+  it.each([archetype("coward"), defaultPersona(), archetype("diver"), archetype("berserker")])("searches for the missing up stairs after a funded ascent ($name)", (persona) => {
+    const w = world({ map: ["#########", "#<.@..>,#", "#########"],
+      player: { cls: "Mage", depth: 2, level: 7, maxLevel: 7, hp: 58, maxHp: 58, gold: 589 },
+      pack: ["5 Rations of Food"], worn: ["a Wooden Torch (5000 turns)"] });
+    const journey = createJourney(w.terrain);
+    const cell = w.view.cell;
+    let upKnown = false;
+    Object.assign(w.view, { cell: (x: number, y: number) => {
+      const square = cell(x, y);
+      return w.view.player().depth === 1 && !upKnown && square?.feat === FEAT.UP_STAIR ? { ...square, feat: FEAT.FLOOR } : square;
+    } });
+    const planGoals = () => journey.apply(offers("explore", "leave_level", "descend"), w.view, persona, new Set(), false).map((offer) => offer.goal);
+    expect(planGoals()).toContain("leave_level");
+    w.moveTo({ x: 1, y: 1 });
+    expect(journey.stairCommand(w.view, w.act.ascend())?.code).toBe("ascend");
+    w.setPlayer({ depth: 1 });
+    w.moveTo({ x: 6, y: 1 });
+    w.advance(10);
+    expect(planGoals()).toEqual(["explore"]);
+    expect(journey.returning()).toBe(true);
+    expect(journey.guarded("explore", { label: "search", step: (view, act) => journey.explore({ view, act } as Parameters<typeof journey.explore>[0]) }).step(w.view, w.act)).toEqual({ code: "walk", dir: 6 });
+    upKnown = true;
+    w.advance(10);
+    expect(planGoals()).toContain("leave_level");
+    w.moveTo({ x: 1, y: 1 });
+    expect(journey.guarded("leave_level", { label: "return", step: () => null }).step(w.view, w.act)?.code).toBe("ascend");
+  });
+
   it("cancels a DL2 restock commitment when DL1 loses its usable return route", () => {
     const w = world({ map: ["#########", "#<.@..>,#", "#########"],
       player: { cls: "Mage", depth: 2, level: 7, maxLevel: 7, hp: 58, maxHp: 58, gold: 589 },
