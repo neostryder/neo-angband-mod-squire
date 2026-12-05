@@ -22477,14 +22477,21 @@ function storeItemView(item) {
 async function viewWorld(api, reads = {}) {
   const known = await valueOf(api.view.world());
   if (known === null || known.player === null) return null;
-  const [terrain, constants, floors, effects, methods] = await Promise.all([terrainRecords2(api), gameConstants(api), gradeFloors(api), valueOf(api.content.records("blow_effects")), valueOf(api.content.records("blow_methods"))]);
+  const [terrain, constants, floors, effects, methods, traps, knowledge] = await Promise.all([
+    terrainRecords2(api),
+    gameConstants(api),
+    gradeFloors(api),
+    valueOf(api.content.records("blow_effects")),
+    valueOf(api.content.records("blow_methods")),
+    valueOf(api.content.records("trap")),
+    api.view.knowledge === void 0 ? null : valueOf(api.view.knowledge("objects"))
+  ]);
   const blowRules = {
     effects: new Map((effects ?? []).flatMap((r) => typeof r["name"] === "string" && typeof r["power"] === "number" ? [[r["name"], r["power"]]] : [])),
     methods: new Map((methods ?? []).flatMap((r) => typeof r["name"] === "string" && typeof r["phys"] === "number" ? [[r["name"], r["phys"] !== 0]] : []))
   };
-  const trapKinds = await valueOf(api.content.records("trap")) ?? [];
+  const trapKinds = traps ?? [];
   const player = playerView(known.player, floors);
-  const knowledge = api.view.knowledge === void 0 ? null : await valueOf(api.view.knowledge("objects"));
   const knownKinds2 = knowledge?.lists.objects?.groups.flatMap((group) => group.entries.filter((entry) => entry.known).map((entry) => ({ key: `knowledge:${entry.id}`, name: entry.name, group: group.name }))) ?? [];
   const monsters = (known.monsters ?? []).map((monster) => monsterView(monster, monster.averageHp ?? void 0));
   const recalls = /* @__PURE__ */ new Map();
@@ -22695,6 +22702,21 @@ function createBridge(mod) {
   const capture = createEncounterCapture();
   let combatEvents = [];
   const stops = [];
+  let contentRecords = /* @__PURE__ */ new Map();
+  const content = { ...mod.content, records(file) {
+    const cache = contentRecords;
+    const existing = cache.get(file);
+    if (existing !== void 0) return existing;
+    const pending = mod.content.records(file).then((result) => {
+      if (!result.ok) cache.delete(file);
+      return result;
+    }, (error) => {
+      cache.delete(file);
+      throw error;
+    });
+    cache.set(file, pending);
+    return pending;
+  } };
   const kept = (call, onValue) => call.then((result) => {
     if (result.ok) onValue(result.value);
   }, unit6);
@@ -22716,21 +22738,23 @@ function createBridge(mod) {
     }, unit6);
   };
   const refreshCharacter = async () => {
-    await kept(mod.view.character(), (value) => {
-      key2 = value.key;
-    });
-    await kept(mod.view.options(), (value) => {
-      birth = Object.entries(value.birth).map(([name, on]) => ({ name, value: on }));
-    });
-    await kept(mod.view.player(), (value) => {
-      autoplayed = value.autoplayed;
-    });
+    await Promise.all([
+      kept(mod.view.character(), (value) => {
+        key2 = value.key;
+      }),
+      kept(mod.view.options(), (value) => {
+        birth = Object.entries(value.birth).map(([name, on]) => ({ name, value: on }));
+      }),
+      kept(mod.view.player(), (value) => {
+        autoplayed = value.autoplayed;
+      })
+    ]);
   };
   const readWorld = async () => {
     const token = input === null ? null : JSON.stringify(input.token);
     if (!worldDirty && world !== null && token !== null && token === worldToken) return world;
     const version = worldVersion;
-    const read = await viewWorld(mod, { ...feed === null ? {} : { messages: feed }, capture: (frame, prepared) => capture.frame(frame, key2, prepared) });
+    const read = await viewWorld({ view: mod.view, events: mod.events, content }, { ...feed === null ? {} : { messages: feed }, capture: (frame, prepared) => capture.frame(frame, key2, prepared) });
     if (read !== null) {
       const identity2 = key2;
       const events = combatEvents;
@@ -22842,6 +22866,7 @@ function createBridge(mod) {
     },
     readWorld: host.readWorld,
     setInput(next) {
+      if (input !== null && input.token.epoch !== next.token.epoch) contentRecords = /* @__PURE__ */ new Map();
       input = next;
       driver = next.driver;
     },

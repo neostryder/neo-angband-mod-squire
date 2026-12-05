@@ -300,15 +300,18 @@ export interface PreparedReads {
 export async function viewWorld(api: Api2Reads, reads: WorldReads = {}): Promise<AgentView | null> {
   const known: KnownWorldData | null = await valueOf(api.view.world());
   if (known === null || known.player === null) return null;
-  const [terrain, constants, floors, effects, methods] = await Promise.all([terrainRecords(api), gameConstants(api), gradeFloors(api), valueOf(api.content.records("blow_effects")), valueOf(api.content.records("blow_methods"))]);
+  const [terrain, constants, floors, effects, methods, traps, knowledge] = await Promise.all([
+    terrainRecords(api), gameConstants(api), gradeFloors(api),
+    valueOf(api.content.records("blow_effects")), valueOf(api.content.records("blow_methods")),
+    valueOf(api.content.records("trap")), api.view.knowledge === undefined ? null : valueOf(api.view.knowledge("objects")),
+  ]);
   const blowRules: BlowRules = {
     effects: new Map((effects ?? []).flatMap((r) => typeof r["name"] === "string" && typeof r["power"] === "number" ? [[r["name"], r["power"]]] : [])),
     methods: new Map((methods ?? []).flatMap((r) => typeof r["name"] === "string" && typeof r["phys"] === "number" ? [[r["name"], r["phys"] !== 0]] : [])),
   };
-  const trapKinds = (await valueOf(api.content.records("trap"))) ?? [];
+  const trapKinds = traps ?? [];
 
   const player = playerView(known.player, floors);
-  const knowledge = api.view.knowledge === undefined ? null : await valueOf(api.view.knowledge("objects"));
   const knownKinds = knowledge?.lists.objects?.groups.flatMap((group) => group.entries.filter((entry) => entry.known).map((entry) => ({ key: `knowledge:${entry.id}`, name: entry.name, group: group.name }))) ?? [];
   const monsters = (known.monsters ?? []).map((monster) => monsterView(monster, monster.averageHp ?? undefined));
   const recalls = new Map<number, Awaited<ReturnType<NonNullable<AgentView["monsterRecall"]>>>>();

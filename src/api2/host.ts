@@ -96,6 +96,22 @@ export function createBridge(mod: ModApi2): Bridge {
   const capture = createEncounterCapture();
   let combatEvents: Api2CombatEvent[] = [];
   const stops: (() => Promise<void>)[] = [];
+  let contentRecords = new Map<string, ReturnType<ModApi2["content"]["records"]>>();
+  const content = { ...mod.content, records(file: string) {
+    /* A composed table has no input revision. Failed reads can recover at the next wait. */
+    const cache = contentRecords;
+    const existing = cache.get(file);
+    if (existing !== undefined) return existing;
+    const pending = mod.content.records(file).then((result) => {
+      if (!result.ok) cache.delete(file);
+      return result;
+    }, (error: unknown) => {
+      cache.delete(file);
+      throw error;
+    });
+    cache.set(file, pending);
+    return pending;
+  } };
 
   const kept = <T,>(call: Promise<{ readonly ok: boolean } & ({ readonly ok: true; readonly value: T } | object)>, onValue: (value: T) => void): Promise<void> =>
     call.then((result) => { if (result.ok) onValue((result as { value: T }).value); }, unit);
@@ -116,16 +132,18 @@ export function createBridge(mod: ModApi2): Bridge {
   };
 
   const refreshCharacter = async (): Promise<void> => {
-    await kept(mod.view.character(), (value) => { key = value.key; });
-    await kept(mod.view.options(), (value) => { birth = Object.entries(value.birth).map(([name, on]) => ({ name, value: on })); });
-    await kept(mod.view.player(), (value) => { autoplayed = value.autoplayed; });
+    await Promise.all([
+      kept(mod.view.character(), (value) => { key = value.key; }),
+      kept(mod.view.options(), (value) => { birth = Object.entries(value.birth).map(([name, on]) => ({ name, value: on })); }),
+      kept(mod.view.player(), (value) => { autoplayed = value.autoplayed; }),
+    ]);
   };
 
   const readWorld = async (): Promise<AgentView | null> => {
     const token = input === null ? null : JSON.stringify(input.token);
     if (!worldDirty && world !== null && token !== null && token === worldToken) return world;
     const version = worldVersion;
-    const read = await viewWorld(mod, { ...(feed === null ? {} : { messages: feed }), capture: (frame, prepared) => capture.frame(frame, key, prepared) });
+    const read = await viewWorld({ view: mod.view, events: mod.events, content }, { ...(feed === null ? {} : { messages: feed }), capture: (frame, prepared) => capture.frame(frame, key, prepared) });
     if (read !== null) {
       const identity = key;
       const events = combatEvents;
@@ -200,7 +218,11 @@ export function createBridge(mod: ModApi2): Bridge {
       await readWorld();
     },
     readWorld: host.readWorld,
-    setInput(next) { input = next; driver = next.driver; },
+    setInput(next) {
+      if (input !== null && input.token.epoch !== next.token.epoch) contentRecords = new Map();
+      input = next;
+      driver = next.driver;
+    },
     autoplayed: () => autoplayed,
     driver: () => driver,
     async dispose() {

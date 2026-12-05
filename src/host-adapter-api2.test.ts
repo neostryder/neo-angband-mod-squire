@@ -343,6 +343,38 @@ function records(): Record<string, readonly JsonRecord[]> {
 }
 
 describe("viewWorld under API 2", () => {
+  it("keeps composed records across input waits and retries an unavailable table", async () => {
+    const w = scene();
+    let known = knownFrom(w);
+    const api = fakeApi({ world: known }).api;
+    const tables = records();
+    let trapUnavailable = true;
+    const readRecords = vi.fn((file: string) => file === "trap" && trapUnavailable ? refused() : ok(tables[file] ?? []));
+    const readWorld = vi.fn(() => ok(known));
+    const mod = { ...api, meta: { log: () => {} }, content: { ...api.content, records: readRecords }, view: { ...api.view, world: readWorld,
+      character: () => ok({ key: "hero" }), options: () => ok({ birth: {} }), player: () => ok({ autoplayed: true }) } } as unknown as ModApi2;
+    const bridge = createBridge(mod);
+    const input = { token: known.token, phase: "play", prompt: null } as Api2InputState;
+    bridge.setInput(input);
+    const first = await bridge.readWorld();
+    expect(readRecords).toHaveBeenCalledTimes(6);
+    trapUnavailable = false;
+    w.setPlayer({ hp: 7 });
+    known = knownFrom(w);
+    bridge.setInput({ ...input, token: { ...input.token, revision: input.token.revision + 1 } });
+    const second = await bridge.readWorld();
+    expect(second?.player().hp).toBe(7);
+    expect(first?.player().hp).not.toBe(7);
+    expect(readRecords.mock.calls.slice(6)).toEqual([["trap"]]);
+    bridge.setInput({ ...input, token: { ...input.token, revision: input.token.revision + 2 } });
+    await bridge.readWorld();
+    expect(readWorld).toHaveBeenCalledTimes(3);
+    expect(readRecords).toHaveBeenCalledTimes(7);
+    bridge.setInput({ ...input, token: { epoch: input.token.epoch + 1, revision: 0 } });
+    await bridge.readWorld();
+    expect(readRecords).toHaveBeenCalledTimes(13);
+  });
+
   it("indexes occupants and retains cells only within the current snapshot", async () => {
     const w = scene();
     const known = knownFrom(w);
