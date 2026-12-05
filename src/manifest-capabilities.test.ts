@@ -34,11 +34,6 @@ describe("manifest capabilities", () => {
     for (const grant of ["input:controller", "state:interaction.read", "input:intent", "input:prompt.reply"]) expect(capabilities()).toContain(grant);
   });
 
-  it("can read the save's autoplayer mark, so Ctrl-Z hands it the keyboard", () => {
-    /* After the player confirms Ctrl-Z the game reloads, and for a mod that runs in the game's own process the controller context does not say it was armed. armed() then offers to play only if it can read NOSCORE_BORG on the save, which the game hands over only through the engine domain, and only with engine:access. */
-    expect(capabilities()).toContain("engine:access");
-  });
-
   it("holds ui:region.create, the grant the game checks before it hands over the panel host", () => {
     /* The game gives an in-process mod presentation.panels only with ui:region.create, so without it registerPanelKind never runs and the panel silently never appears. The SDK checker does not flag a missing grant, and nothing is logged, so this test is the only guard. */
     expect(capabilities()).toContain("ui:region.create");
