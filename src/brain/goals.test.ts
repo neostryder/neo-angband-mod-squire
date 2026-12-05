@@ -332,6 +332,17 @@ describe("round 7 early survival", () => {
     expect(choice.plan.step(w.view, w.act)).toBeNull();
   });
 
+  it("uses the normal shopping plan when the watchdog fires before the opening kit is funded", () => {
+    const w = world({ map: ["#########", "#G@.A..>#", "#########"], player: { cls: "Mage", depth: 0, level: 1, maxLevel: 1, gold: 331 },
+      pack: ["a Ration of Food"], worn: ["a Wooden Torch (5000 turns)"] });
+    const p = createGoalPlanner({ cfg: defaultCfg(), terrain: w.terrain, log: () => {}, now: () => 0, persona: defaultPersona() });
+    p.ask(w.view);
+    let recovery = p.watchdog!(w.view, true);
+    for (let decision = 0; decision < 4 && recovery === null; decision += 1) recovery = p.watchdog!(w.view, true);
+    if (recovery === null || !("plan" in recovery)) throw new Error("expected a watchdog plan");
+    expect(recovery.plan.step(w.view, w.act)).toEqual({ code: "walk", dir: 4 });
+  });
+
   it.each([false, true])("resets plans and shopping after a respawn with a continuing clock, same class %s", (sameClass) => {
     let time = 0;
     const w = suppliedWorld({ map: ["#########", "#@G..A>,#", "#########"], player: { depth: 1, cls: "Mage", level: 4, maxLevel: 4, maxExp: 100, hp: 30, maxHp: 30 }, pack: ["5 Flasks of Oil"] });
@@ -2050,7 +2061,7 @@ describe("town goals", () => {
     expect(goals).toContain("descend");
   });
 
-  it("recovers before a reduced town departure when a shop plan made no progress", () => {
+  it("keeps affordable supplies ahead of a reduced departure after one shop step failed", () => {
     const w = suppliedWorld({ map: ["######", "#@>A##", "######"], player: { depth: 0, cls: "Blackguard", hp: 30, maxHp: 60, sp: 0, maxSp: 3 }, pack: ["6 Flasks of Oil"] });
     const { p } = planner(w);
     w.setPack(["2 Potions of Cure Light Wounds", "2 Scrolls of Phase Door", "5 Rations of Food", "6 Flasks of Oil"]);
@@ -2064,6 +2075,8 @@ describe("town goals", () => {
     expect(goals).not.toContain("shop");
     expect(goals).not.toContain("descend");
     w.setPlayer({ hp: 60 });
+    expect(offered(p.ask(w.view))).not.toContain("descend");
+    w.setPlayer({ gold: 0 });
     expect(offered(p.ask(w.view))).toContain("descend");
   });
 

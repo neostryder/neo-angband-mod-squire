@@ -353,6 +353,19 @@ describe("stair reversal guards", () => {
 });
 
 describe("encounter completion", () => {
+  it.each([archetype("coward"), defaultPersona(), archetype("diver"), archetype("berserker")])("waits for pending Recall on an up staircase unless contact makes staying dangerous ($name)", (persona) => {
+    const w = suppliedWorld({ map: ["#####", "#<@.#", "#####"], player: { depth: 1, level: 1, maxLevel: 1, recall: 20 } as never });
+    w.moveTo({ x: 1, y: 1 });
+    const journey = createJourney(w.terrain);
+    const out = journey.apply(offers("leave_level", "wait"), w.view, persona, new Set(), true);
+    expect(out.map((offer) => offer.goal)).not.toContain("leave_level");
+    expect(out.map((offer) => offer.goal)).toContain("wait");
+    expect(journey.emergency(w.view, w.act).code).not.toBe("ascend");
+    w.setMonsters([{ grid: { x: 2, y: 1 }, race: "wild cat", level: 3 }]);
+    w.advance(10);
+    expect(journey.emergency(w.view, w.act).code).toBe("ascend");
+  });
+
   it("includes a visible sleeper in the full Recall waiting plan", () => {
     const w = suppliedWorld({ map: ["#########", "#<@.....#", "#########"], player: { depth: 1, hp: 40, maxHp: 40 }, pack: ["a Scroll of Word of Recall"],
       monsters: [{ grid: { x: 5, y: 1 }, asleep: true, level: 10 }], monsterRecall: () => "It can hit to hurt (4d8)." });
@@ -380,6 +393,9 @@ describe("encounter completion", () => {
     const journey = createJourney(w.terrain);
     journey.setPersona(persona);
     w.moveTo({ x: 3, y: 1 });
+    expect(journey.emergency(w.view, w.act).code).not.toBe("descend");
+    journey.noteCommand("phase", w.act.read(1), w.view);
+    w.advance(10);
     expect(journey.emergency(w.view, w.act).code).not.toBe("descend");
     w.setMonsters([{ grid: { x: 2, y: 1 }, race: "wild cat", level: 2 }]);
     expect(journey.emergency(w.view, w.act).code).toBe("descend");
@@ -1936,6 +1952,17 @@ function leaveTown(w: ReturnType<typeof world>, limit = 30): { readonly descend:
 }
 
 describe("leaving town ready", () => {
+  it.each([archetype("coward"), defaultPersona(), archetype("diver"), archetype("berserker")])("keeps an affordable opening kit ahead of recovery descent ($name)", (persona) => {
+    const w = world({ map: ["#########", "#A..G..>#", "#########"], player: { cls: "Mage", depth: 0, maxDepth: 0, level: 1, maxLevel: 1,
+      hp: 13, maxHp: 13, gold: 331 }, pack: ["a Ration of Food"], worn: ["a Wooden Torch (5000 turns)"] });
+    const journey = createJourney(w.terrain);
+    w.moveTo({ x: 7, y: 1 });
+    expect(journey.apply(offers("shop", "descend"), w.view, persona, new Set(), false, true).map((offer) => offer.goal)).toEqual(["shop"]);
+    expect(journey.emergency(w.view, w.act).code).not.toBe("descend");
+    w.setPlayer({ gold: 0 });
+    expect(journey.emergency(w.view, w.act).code).toBe("descend");
+  });
+
   it("walks the recorded level 1 Warrior across dark town ground to the known staircase and offers the descent", () => {
     const w = world({ map: DARK_TOWN, player: { ...WARRIOR, gold: 0 }, pack: WARRIOR_PACK, worn: WORN });
     const out = leaveTown(w);

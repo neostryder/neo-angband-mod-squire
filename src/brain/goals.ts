@@ -3676,8 +3676,15 @@ function createCharacterPlanner(options: GoalPlannerOptions, character: number, 
   /* True while Squire picks by its own rules, which keep today's reflexes. */
   let byRules = false;
 
+  function recoveryShop(view: AgentView) {
+    journey.setPersona(personaOf());
+    return journey.needsTownShopping(view, visitedShops) && journey.safeDelay(view) ? build("shop", view) : null;
+  }
+
   function recover(view: AgentView, reason: string) {
     const context: GoalDigest = { depth: view.player().depth, newCreatures: 0, offers: [], reflex: reason };
+    const shop = recoveryShop(view);
+    if (shop !== null) return { reflex: reason, plan: noteStalls("shop", shop, view), context, answers: {} };
     let issued = false;
     const plan: Plan = { label: "recover with a real command", step(current, act) {
       if (issued) return null;
@@ -3721,7 +3728,8 @@ function createCharacterPlanner(options: GoalPlannerOptions, character: number, 
       exploreFailures = 0;
       const why = `${plan.label}: the progress deadline expired.`;
       const context: GoalDigest = { depth: view.player().depth, newCreatures: 0, offers: [], reflex: why };
-      return { reflex: why, plan: noteStalls(null, plan, view, false), context, answers: {} };
+      const shop = recoveryShop(view);
+      return { reflex: why, plan: shop === null ? noteStalls(null, plan, view, false) : noteStalls("shop", shop, view), context, answers: {} };
     },
     rules(view, reason, stuck = false) {
       if (stuck) {
