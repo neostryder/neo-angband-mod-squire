@@ -357,7 +357,7 @@ describe("round 7 early survival", () => {
     expect(offered(p.ask(w.view))).not.toContain("descend");
     w.setPlayer({ level: 2, maxLevel: 2 });
     w.advance(10);
-    expect(offered(p.ask(w.view))).not.toContain("descend");
+    expect(offered(p.ask(w.view))).toContain("descend");
   });
 
   it("rejects the previous character's answer even when the watchdog detected replacement first", () => {
@@ -2457,7 +2457,7 @@ describe("soak findings", () => {
   });
 
   it("keeps exploration below the persona training minimum", () => {
-    const w = suppliedWorld({ map: ["#######################", "#<@>.................,#", "#######################"], player: { cls: "Rogue", level: 2, maxLevel: 2, depth: 1, maxDepth: 1, hp: 14, maxHp: 14 } });
+    const w = suppliedWorld({ map: ["#######################", "#<@>.................,#", "#######################"], player: { cls: "Rogue", level: 1, maxLevel: 1, depth: 1, maxDepth: 1, hp: 14, maxHp: 14 } });
     const { p } = planner(w);
     const q = asked(p.ask(w.view));
     expect(offered(q)).not.toContain("descend");

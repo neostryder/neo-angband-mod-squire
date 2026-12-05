@@ -24,9 +24,20 @@ describe("one shallow travel assessment", () => {
     const result = assessShallowTravel(w.view, defaultPersona(), { ...context, minutes });
     expect(result.chosen).toBe("explore");
     expect(result.candidates.find((row) => row.action === "descend")?.cost).toBe(Infinity);
-    expect(result.training).toEqual({ name: "training-minimum", level: 1, minimum: 3, met: false });
+    expect(result.training).toEqual({ name: "training-minimum", level: 1, minimum: 2, met: false });
     w.setPlayer({ depth: 2, level: 3, maxLevel: 3 });
-    expect(assessShallowTravel(w.view, defaultPersona(), context).training.minimum).toBe(4);
+    expect(assessShallowTravel(w.view, defaultPersona(), context).training.minimum).toBe(3);
+  });
+
+  it("permits a trained character to use the same checked DL3 route according to persona", () => {
+    const w = suppliedWorld({ map: ROOM, player: { depth: 2, level: 3, maxLevel: 3, hp: 26, maxHp: 26 }, pack: ["6 Flasks of Oil"] });
+    const careless = defaultPersona();
+    Object.assign(careless.sliders, { ambition: 100, boldness: 100, impulsiveness: 100, selfpreservation: 0 });
+    const results = [archetype("coward"), defaultPersona(), archetype("diver"), careless].map((persona) => assessShallowTravel(w.view, persona, context));
+    expect(results.map((result) => result.training.minimum)).toEqual([4, 3, 3, 2]);
+    expect(results.map((result) => result.chosen)).toEqual(["explore", "descend", "descend", "descend"]);
+    expect(results[1]!.debt.level).toBeGreaterThan(results[2]!.debt.level);
+    expect(results[2]!.debt.level).toBeGreaterThan(results[3]!.debt.level);
   });
 
   it.each(["Warrior", "Priest", "Druid", "Ranger"])("counts only carried executable ranged stock for %s offense", (cls) => {

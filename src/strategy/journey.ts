@@ -533,7 +533,7 @@ export function createJourney(terrain: Terrain, unseenDanger?: (view: AgentView)
     }
     const command = attack();
     if (command !== null) return command;
-    if (player.status.poisoned === 0 && player.status.cut === 0 && shallowDiveChecks(view, lastPersona).statusReady && terrain.isDownStair(here?.feat ?? -1) && canStair(view, true)) return act.descend();
+    if (player.status.poisoned === 0 && player.status.cut === 0 && shallowDiveChecks(view, lastPersona).statusReady && terrain.isDownStair(here?.feat ?? -1) && canStair(view, true) && recoveryDown(view)) return act.descend();
     log("recovery has no reachable frontier, stair, attack or survivable step; the character spends time waiting for an opening.");
     return terrain.isShopEntrance(here?.feat ?? -1) || recoverySafe(view) && !monsterSnapshot(view).some((monster) => monster.visible && !monster.asleep) ? act.rest(2) : act.hold();
   }

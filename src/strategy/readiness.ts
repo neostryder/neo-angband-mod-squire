@@ -235,10 +235,6 @@ export function executableOffense(view: AgentView): boolean {
   return view.player().status.paralyzed === 0 && (pack.oil.length > 0 || pack.launcher && pack.ammo.length > 0 || pack.attackSpell.length > 0 || pack.attackWand.length > 0);
 }
 
-export function minimumClev(depth: number, persona: Persona | null): number {
-  return Math.ceil(1 + (depth - 1) * (1.25 + 0.5 * (persona?.sliders.selfpreservation ?? 55) / 100 - 0.75 * descentPolicy(persona).appetite));
-}
-
 /** Preparation debt competes with executable activities under one persona's costs. */
 export function assessShallowTravel(view: AgentView, persona: Persona | null, context: ShallowTravelContext) {
   const player = view.player();
@@ -249,10 +245,12 @@ export function assessShallowTravel(view: AgentView, persona: Persona | null, co
     engagement: 0.5 + slider("boldness"), training: 0.25 + slider("patience"), travel: 1.5 - slider("towntrips"), exploration: 0.5 + slider("patience") + slider("levelfeel") / 2 };
   const martial = ["Warrior", "Blackguard", "Paladin", "Ranger"].includes(player.cls);
   const hp = (10 + (player.depth - 1) * (martial ? 6 : 5) + 24 * Math.max(0, 0.5 - policy.appetite)) * policy.scale;
-  const level = minimumClev(player.depth + 1, persona);
-  const training = { name: "training-minimum", level: player.level, minimum: level, met: player.level >= level };
+  const trainingTarget = 1 + player.depth * (1.25 + 0.5 * (persona?.sliders.selfpreservation ?? 55) / 100 - 0.75 * policy.appetite);
+  /* Small slider changes can price partial debt without demanding an entire extra level. */
+  const minimum = Math.round(trainingTarget);
+  const training = { name: "training-minimum", level: player.level, minimum, met: player.level >= minimum };
   const offense = executableOffense(view);
-  const debt = { level: Math.max(0, level - player.level) / Math.max(1, level), hp: Math.max(0, hp - player.maxHp) / Math.max(1, hp),
+  const debt = { level: Math.max(0, trainingTarget - player.level) / trainingTarget, hp: Math.max(0, hp - player.maxHp) / Math.max(1, hp),
     offense: offense ? 0 : 1, healing: Math.max(0, policy.reserve - stock.cures) / policy.reserve,
     escapes: Math.max(0, escapeReserve(view, player.depth + 1, persona) - stock.phase - stock.escapes) / policy.reserve,
     poison: 0.5 * ((player.depth + 1) / 10) ** 2 * Math.max(0, policy.reserve - stock.poison) / policy.reserve,

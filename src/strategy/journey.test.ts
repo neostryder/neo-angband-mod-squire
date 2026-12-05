@@ -375,8 +375,18 @@ describe("encounter completion", () => {
     expect(command?.code).toBe("rest");
   });
 
+  it.each([archetype("coward"), defaultPersona(), archetype("diver"), archetype("berserker")])("keeps a stranded novice on the current depth until a stair is a tactical escape ($name)", (persona) => {
+    const w = suppliedWorld({ map: ["#####", "#.#>#", "#####"], player: { depth: 2, level: 1, maxLevel: 1, hp: 20, maxHp: 20 } });
+    const journey = createJourney(w.terrain);
+    journey.setPersona(persona);
+    w.moveTo({ x: 3, y: 1 });
+    expect(journey.emergency(w.view, w.act).code).not.toBe("descend");
+    w.setMonsters([{ grid: { x: 2, y: 1 }, race: "wild cat", level: 2 }]);
+    expect(journey.emergency(w.view, w.act).code).toBe("descend");
+  });
+
   it("keeps quiet recovery stairs behind the shallow owner's training minimum", () => {
-    const w = suppliedWorld({ map: ["#####", "#<@>#", "#####"], player: { depth: 1, level: 2, maxLevel: 2 }, pack: ["6 Flasks of Oil"] });
+    const w = suppliedWorld({ map: ["#####", "#<@>#", "#####"], player: { depth: 1, level: 1, maxLevel: 1 }, pack: ["6 Flasks of Oil"] });
     const journey = createJourney(w.terrain);
     w.moveTo({ x: 3, y: 1 });
     expect(journey.emergency(w.view, w.act).code).not.toBe("descend");
@@ -1548,7 +1558,7 @@ describe("journey offer and execution guards", () => {
     const journey = createJourney(w.terrain);
     const available = goals(w, journey);
     expect(available).not.toContain("leave_level");
-    expect(available).not.toContain("descend");
+    expect(available).toContain("descend");
     expect(journey.returning()).toBe(false);
   });
 
