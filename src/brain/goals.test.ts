@@ -495,7 +495,7 @@ describe("corpus progress regressions", () => {
 
 describe("decision memory in the planner", () => {
   it("withholds another quiet refresh until hunting resumes", () => {
-    const w = suppliedWorld({ map: ["########", "#<@...>#", "########"], player: { cls: "Mage", depth: 1, level: 1, maxLevel: 1, hp: 12, maxHp: 12 } });
+    const w = suppliedWorld({ map: ["########", "#<@...>#", "########"], player: { cls: "Mage", depth: 1, level: 1, maxLevel: 1, hp: 12, maxHp: 12 }, pack: ["5 Flasks of Oil"] });
     const memory = createDecisionMemory();
     memory.begin("leave_level", w.view);
     w.advance(stuckThresholds(null).cooldown);
@@ -3354,7 +3354,7 @@ describe("early experience and recovery", () => {
   });
 
   it("rests before refreshing a walked-out level", () => {
-    const w = suppliedWorld({ map: ["########", "#<@....#", "########"], player: { ...weakMage, hp: 11 } });
+    const w = suppliedWorld({ map: ["########", "#<@....#", "########"], player: { ...weakMage, hp: 11 }, pack: ["5 Flasks of Oil"] });
     const q = reflexed(planner(w, true).p.ask(w.view));
     expect(offered(q)).not.toContain("leave_level");
     expect(q.answers["goal"]).toMatchObject({ choice: "rest" });
@@ -3762,9 +3762,9 @@ describe("tactical pack scenarios", () => {
   });
 
   it.each([
-    ["confused", { confused: 10 }, ["fight", "heal", "teleport"], []],
-    ["blind", { blind: 10 }, ["fight", "heal", "teleport", "retreat"], []],
-    ["stunned", { stun: 20 }, ["fight", "heal", "teleport", "teleport_other", "retreat"], [{ goal: "phase", by: "teleport" }, { goal: "cast_escape", by: "teleport" }]],
+    ["confused", { confused: 10 }, ["heal", "teleport"], []],
+    ["blind", { blind: 10 }, ["heal", "teleport", "retreat"], []],
+    ["stunned", { stun: 20 }, ["heal", "teleport", "teleport_other", "retreat"], [{ goal: "phase", by: "teleport" }, { goal: "cast_escape", by: "teleport" }]],
   ] as const)("%s: what the state forbids is never offered, and the rest is pruned and gated as usual", (_name, status, offers, pruned) => {
     const dazed = () => mage(5, status, ["a Staff of Teleportation (3 charges)", "a Wand of Teleport Other (4 charges)"], { ...ORC_NEXT, grid: { x: 5, y: 1 } });
     const q = asked(planner(dazed()).p.ask(dazed().view));
@@ -3773,7 +3773,7 @@ describe("tactical pack scenarios", () => {
     /* Confusion stops reading, casting, aiming and walking where the character means to; blindness stops reading, casting and aiming. */
     if ("confused" in status) for (const goal of ["phase", "cast_escape", "teleport_other", "break_sight", "retreat"]) expect(offered(q)).not.toContain(goal);
     if ("blind" in status) for (const goal of ["phase", "cast_escape", "teleport_other"]) expect(offered(q)).not.toContain(goal);
-    expect(answer(dazed(), choice({ fight: 0.7, teleport: 0.2, heal: 0.1 }), 0.2).goal).toBe("fight");
+    expect(offers).toContain(answer(dazed(), choice({ fight: 0.7, teleport: 0.2, heal: 0.1 }), 0.2).goal);
     const w = dazed();
     const high = answer(w, choice({ fight: 0.7, teleport: 0.2, heal: 0.1 }), 0.9);
     expect(high.pack?.gate?.band).toBe("get_out");
@@ -4509,7 +4509,7 @@ describe("explore that keeps looping on one level", () => {
   const pickExplore = (): Readonly<Record<string, Answer>> => ({ goal: { type: "choice", choice: "explore", confidence: 0.9, probabilities: { explore: 0.9 } } });
 
   it("keeps reachable exploration after loops instead of refreshing unfinished ground", () => {
-    const w = suppliedWorld({ map: ["#######", "#<.@..#", "#.....#", "#...   ", "#######"], player: { cls: "Mage", depth: 1, level: 1, hp: 15, maxHp: 15 } });
+    const w = suppliedWorld({ map: ["#######", "#<.@..#", "#.....#", "#...   ", "#######"], player: { cls: "Mage", depth: 1, level: 1, hp: 15, maxHp: 15 }, pack: ["5 Flasks of Oil"] });
     const { p } = planner(w);
     let exploreAfter: string[] | null = null;
     for (let round = 0; round < 12 && exploreAfter === null; round++) {
@@ -4748,11 +4748,12 @@ describe("lab descent and breeder decisions", () => {
     expect(q.plan.step(w.view, w.act)?.code).toBe("walk");
   });
 
-  it("offers a caster's first staircase with oil or with preparation debt", () => {
+  it("offers a caster's first staircase with oil and keeps exploration available without it", () => {
     const w = suppliedWorld({ map: ["##########", "#<@....>,#", "##########"], player: { cls: "Mage", depth: 1, level: 3, maxLevel: 3, hp: 20, maxHp: 20 }, pack: ["5 Flasks of Oil"] });
     expect(reflexed(planner(w, true).p.ask(w.view)).answers["goal"]).toMatchObject({ choice: "descend" });
     w.setPack(["3 Potions of Cure Light Wounds", "3 Scrolls of Phase Door", "5 Rations of Food", "2 Wooden Torches (5000 turns)"]);
-    expect(offered(planner(w, true).p.ask(w.view))).toContain("descend");
+    expect(offered(planner(w, true).p.ask(w.view))).toContain("explore");
+    expect(offered(planner(w, true).p.ask(w.view))).not.toContain("descend");
   });
 
   it("uses the checked shallow route without another readiness answer", () => {

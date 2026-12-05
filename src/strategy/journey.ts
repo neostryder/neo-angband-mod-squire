@@ -27,7 +27,7 @@ import type { Terrain } from "../terrain.js";
 import { recallItem, RECALL_FROM_DEPTH, shownName, PRICE_FLOOR } from "../town/needs.js";
 import { createDeparture, EARNING_LEASH, EARNING_TURNS } from "../town/departure.js";
 import { createExplorationPressure, createLevelPacing, diveSchedule, levelBudget, stairLeash, type ExplorationPressure } from "./pacing.js";
-import { deepDescentReady, unknownScrollReady, assessDescent, assessShallowTravel, HEALING_POTION, type PreparationSource, type Requirement, type ShallowTravelContext, escapeReserve, inventoryFacts, missingPreparation as preparationAt, poisonRecovery, descentPolicy, restRestoresMana, supplies, supplyMargin, tripLight, shallowDiveChecks, shallowDiveReady } from "./readiness.js";
+import { deepDescentReady, unknownScrollReady, assessDescent, assessShallowTravel, HEALING_POTION, type PreparationSource, type Requirement, type ShallowTravelContext, escapeReserve, inventoryFacts, missingPreparation as preparationAt, offensiveShortfall, poisonRecovery, descentPolicy, restRestoresMana, supplies, supplyMargin, tripLight, shallowDiveChecks, shallowDiveReady } from "./readiness.js";
 import { restockPlan, type RestockPlan } from "./judgment.js";
 import { stepsBand, turnsBand } from "../brain/bands.js";
 
@@ -708,25 +708,27 @@ export function createJourney(terrain: Terrain, unseenDanger?: (view: AgentView)
     const plan = { ...purchase, route };
     const searchTurns = view.turn() - levelTurn;
     /* A checked ascent can reveal a floor whose next up staircase still has to be found. */
-    const searchUp = route.steps === null && returnCommitted && player.depth < returnDepth &&
-      crossed?.to === player.depth && crossed.from === player.depth + 1 &&
-      searchTurns < levelBudget(player.level, lastPersona) && explorationStep(view, true, false) !== null;
+    const afterAscent = player.depth < returnDepth && crossed?.to === player.depth && crossed.from === player.depth + 1;
+    const searchUp = route.steps === null && returnCommitted && (player.depth === returnDepth || afterAscent) &&
+      view.turn() - (afterAscent ? levelTurn : plan.turn) < levelBudget(player.level, lastPersona) && explorationStep(view, true, false) !== null;
     const travel = (2 * (searchUp ? 0 : actions) + 20 * player.depth) * turnsPerAction(player.speed) + (searchUp ? searchTurns : 0);
     const value = plan.benefit * (0.5 + (lastPersona?.sliders.towntrips ?? 35) / 100);
     const stock = supplies(view);
     const continuation = hungry(view) && stock.food === 0 || !stock.workingLight && !stock.lastingLight ? 0 : EARNING_TURNS * policy.appetite;
     const cost = travel + plan.cost * (0.5 + (lastPersona?.sliders.savings ?? 50) / 100) + continuation;
-    return { value, cost, worthwhile: plan.purchases.length > 0 && value > cost, plan, searchUp };
+    const attack = returnReason === "offensive stock" ? offensiveShortfall(view, lastPersona) : null;
+    const funded = attack !== null ? plan.purchases.some((purchase) => purchase.kind === attack.kind) : plan.purchases.length > 0;
+    return { value, cost, funded, worthwhile: funded && (returnCommitted ? route.steps !== null || searchUp : value > cost), plan, searchUp };
   }
 
   function resolveTown(view: AgentView): void {
     townWish = returnReason;
-    if (returnReason === null) return;
+    if (returnReason === null || returnPlan?.route.kind === "recall" && recallWaiting(view)) return;
     const readiness = assessment(view);
     const route = checkedRoute(view, upStairs(view));
-    const { value, cost, worthwhile, plan, searchUp } = restockTrip(view, route?.length ?? Infinity);
+    const { value, cost, funded, worthwhile, plan, searchUp } = restockTrip(view, route?.length ?? Infinity);
     const actionable = worthwhile;
-    const refusal = plan.purchases.length === 0 ? "no-affordable-unmet-purchases" : !Number.isFinite(cost) ? "no-usable-return-route" : "trip-cost-exceeds-benefit";
+    const refusal = !funded ? "no-affordable-unmet-purchases" : !Number.isFinite(cost) ? "no-usable-return-route" : "trip-cost-exceeds-benefit";
     diagnostic("town-decision", view, { destination: 0, reason: returnReason, decision: !actionable ? "rank town lower; purchase or route lost value" : searchUp ? "search for the up stairs to continue the committed purchase route" : returnCommitted ? "continue the committed purchase route" : "return to town",
       candidates: [["resupply", Number.isFinite(cost) ? cost - value : 0, actionable ? null : refusal]],
       weights: { appetite: descentPolicy(lastPersona).appetite, towntrips: (lastPersona?.sliders.towntrips ?? 35) / 100, savings: (lastPersona?.sliders.savings ?? 50) / 100 },
@@ -936,8 +938,14 @@ export function createJourney(terrain: Terrain, unseenDanger?: (view: AgentView)
       returnReason === "healing and Phase Door" && (stock.cures > returnStock.cures || stock.phase > returnStock.phase) ||
       returnReason === "light and fuel" && (stock.fuel > returnStock.fuel || stock.workingLight && !returnStock.workingLight || stock.lastingLight && !returnStock.lastingLight));
     const originView: AgentView = returnCommitted && returnDepth > 0 ? { ...view, player: () => ({ ...player, depth: returnDepth }) } : view;
-    if (returnPlan === null && (returnCommitted || chosenReturn || replenished || returnReason === "healing and Phase Door" && player.depth === returnDepth) && returnMargin(originView) === null) {
+    const attackRestored = returnReason === "offensive stock" && offensiveShortfall(view, lastPersona) === null;
+    if (attackRestored || (replenished || returnPlan === null && (returnCommitted || chosenReturn || returnReason === "healing and Phase Door" && player.depth === returnDepth)) && returnMargin(originView) === null) {
       returnReason = null;
+      if (townTrip !== null && !townTrip.arrived) {
+        writeRecord(log, { event: "town-cancelled", id: townTrip.id, character, turn, depth: player.depth, reason: "supplies-replenished" });
+        townTrip = null;
+      }
+      returnPlan = null;
       returnCommitted = false;
       chosenReturn = false;
     }
@@ -987,6 +995,7 @@ export function createJourney(terrain: Terrain, unseenDanger?: (view: AgentView)
       returnReason = null;
     }
     if (player.depth > 0) {
+      if (offensiveShortfall(view, lastPersona) !== null) returnReason ??= "offensive stock";
       if (!departure.active() && !(reserveExpired(view) && recoveryHealthy(view, true) || scheduledRecovery(view))) returnReason ??= returnMargin(view);
       /* A widened trip can start with no rations and too little gold to buy one,
        * so an empty pack ends it only once the character is hungry. */

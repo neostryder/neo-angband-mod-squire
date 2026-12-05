@@ -1,7 +1,7 @@
 /** Supplies for the next descent, counted only from names shown in the pack. */
 
 import type { AgentView, ItemView } from "../host-adapter.js";
-import { hungry, type Pack } from "../brain/pack.js";
+import { attackSpellsOutOfMana, hungry, type Pack } from "../brain/pack.js";
 import type { Persona } from "../persona/persona.js";
 import { descentPolicy, lightBudget, supplies } from "../strategy/readiness.js";
 
@@ -104,7 +104,7 @@ export function supplyNeeds(view: AgentView, pack: Pack, persona: Persona | null
     ...(destination >= descentPolicy(persona).poisonDepth ? [make("poison", descentPolicy(persona).reserve)] : []),
     ...(destination >= 10 ? [make("escape", destination > 25 ? 6 : 2)] : []),
     make("recall", recall),
-    ...(opening || caster && pack.attackSpell.length === 0 && pack.attackWand.length === 0 && !(pack.launcher && pack.ammo.length > 0)
+    ...(opening || caster && pack.attackSpell.length === 0 && !attackSpellsOutOfMana(view) && pack.attackWand.length === 0 && pack.ammo.length === 0
       ? [make("oil", offensiveOil + (lantern ? lightTarget : 0), { essential: true })] : []),
     make("food", opening ? Math.max(1, descentPolicy(persona).food) : scale(5, consumables, 5), { hungry: hungry(view) }),
     ...(!view.player().objectFlags.includes("NO_FUEL") && !view.player().classFlags.includes("UNLIGHT") ? [make("light", lightTarget)] : []),

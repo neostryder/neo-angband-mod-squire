@@ -81,7 +81,7 @@ describe("one shallow travel assessment", () => {
     const result = assessShallowTravel(w.view, defaultPersona(), { ...context, minutes: 20 });
     expect(result.debt.offense).toBe(1);
     expect(result.debt.healing).toBeGreaterThan(0);
-    expect(result.candidates.find((row) => row.action === "descend")?.removed).toBeNull();
+    expect(result.candidates.find((row) => row.action === "descend")?.removed).toBe("offensive-stock");
     expect(result.chosen).toBe("explore");
   });
 

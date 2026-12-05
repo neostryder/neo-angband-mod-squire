@@ -46,9 +46,9 @@ describe("round 13 town and descent progress", () => {
     journey.dive(w.view);
     time = 10 * 60000;
     w.advance(10);
-    expect(journey.dive(w.view).take).toBe(!["light", "level"].includes(gap));
+    expect(journey.dive(w.view).take).toBe(!["light", "level", "ranged"].includes(gap));
     w.moveTo({ x: 3, y: 1 });
-    expect(journey.guarded("descend", { label: "down", step: (_view, act) => act.descend() }).step(w.view, w.act)?.code ?? null).toBe(["light", "level"].includes(gap) ? null : "descend");
+    expect(journey.guarded("descend", { label: "down", step: (_view, act) => act.descend() }).step(w.view, w.act)?.code ?? null).toBe(["light", "level", "ranged"].includes(gap) ? null : "descend");
   });
 
   it("does not delay a bold prepared descent longer than a cautious one", () => {
@@ -2197,6 +2197,34 @@ it("walks to a staircase outside the stalled area when no frontier remains", () 
 
 
 describe("restock trip value contracts", () => {
+  it("returns a Ranger for arrows before the last volley and keeps that return across a detour", () => {
+    const w = suppliedWorld({ map: ["#############", "#<...@.....>#", "#############"], player: { cls: "Ranger", depth: 3, level: 6, maxLevel: 6, gold: 120 },
+      pack: ["2 Arrows", "4 Flasks of Oil"], worn: ["a Short Bow"] });
+    const journey = createJourney(w.terrain);
+    const menu = () => journey.apply(offers("descend", "explore", "leave_level"), w.view, defaultPersona(), new Set(), false).map((offer) => offer.goal);
+    expect(menu()).toContain("leave_level");
+    expect(journey.returning()).toBe(true);
+    expect(menu()).not.toContain("descend");
+    w.advance(10);
+    w.moveTo({ x: 10, y: 1 });
+    expect(menu()).toContain("leave_level");
+    const plan = journey.guarded("leave_level", { label: "return", step: () => null }, w.view);
+    expect(plan.step(w.view, w.act)).toEqual({ code: "walk", dir: 4 });
+  });
+
+  it("keeps a Druid on DL1 to earn restock gold instead of descending with an empty pack", () => {
+    const w = suppliedWorld({ map: ["#########", "#<@...>,#", "#########"],
+      player: { cls: "Druid", depth: 1, level: 3, maxLevel: 3, hp: 27, maxHp: 27, gold: 0 } });
+    const journey = createJourney(w.terrain);
+    const menu = () => journey.apply(offers("descend", "explore"), w.view, defaultPersona(), new Set(), false).map((offer) => offer.goal);
+    expect(menu()).toContain("explore");
+    expect(menu()).not.toContain("descend");
+    expect(journey.returning()).toBe(false);
+    w.setPack([...w.view.inventory().map((item) => item.label), "5 Flasks of Oil"]);
+    w.advance(10);
+    expect(journey.dive(w.view).take).toBe(true);
+  });
+
   it("rejects the nine-gold proactive return with no useful affordable purchase", () => {
     const w = world({ map: ["#########", "#<.@..>,#", "#########"], player: { cls: "Warrior", depth: 4, level: 5, maxLevel: 5, hp: 31, maxHp: 31, gold: 9 },
       pack: ["4 Potions of Cure Light Wounds", "2 Scrolls of Phase Door", "4 Rations of Food"], worn: ["a Wooden Torch (5000 turns)"] });

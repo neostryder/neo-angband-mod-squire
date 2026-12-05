@@ -56,7 +56,7 @@ import { descentEscapes, holdDescent } from "../strategy/hold.js";
 import { drive, nudgePursuits, pursuitFacts } from "../strategy/pursuits.js";
 import type { PurchaseKind, RestockPlan } from "../strategy/judgment.js";
 import { breedersOverwhelm, createJourney, fastPackOverwhelms, SEARCH_HP_FRACTION } from "../strategy/journey.js";
-import { deepDescentDepth, deepDescentReady, unknownScrollReady, gapFacts, essentialNeeds, identifyPreparation, inventoryFacts, missingPreparation, poisonRecovery, readinessThreshold, descentPolicy, restRestoresMana, supplyMargin, supplies, shallowDiveReady, shallowDiveChecks } from "../strategy/readiness.js";
+import { deepDescentDepth, deepDescentReady, unknownScrollReady, gapFacts, essentialNeeds, identifyPreparation, inventoryFacts, missingPreparation, offensiveShortfall, poisonRecovery, readinessThreshold, descentPolicy, restRestoresMana, supplyMargin, supplies, shallowDiveReady, shallowDiveChecks } from "../strategy/readiness.js";
 import { birthConstraints, createManual, type BirthOption, type BirthRule } from "./manual.js";
 import type { Aim } from "../strategy/aims.js";
 import type { StoreMemory } from "../town/memory.js";
@@ -1372,7 +1372,9 @@ export function offersFor(s: Situation, cfg: SquireCfg, terrain: Terrain, person
     const errand = townErrand(persona, player.depth, player.level) && !harmlessKind(s.target, view);
     const spaceForMelee = !weakCaster && !(player.level <= 5 && player.maxHp < 40 && clearShot(view, s.target) && within(s, MISSILE_RANGE) && (["shoot", "throw_oil", "aim_wand", "cast_attack"] as const).some((kind) => attackFor(kind) !== undefined));
     const trainingMelee = s.training?.kind === "fight" && meleeFight?.viable === true && meleeFight.loss.upper + meleeFight.recontact <= player.hp * descentPolicy(persona).risk;
-    const walkUp = !adjacent && (trainingMelee || spaceForMelee) && !errand && fastUnique?.id !== s.target.id && (!s.stationary.has(s.target.id) || hunt && !neverMoves(view, s.target)) &&
+    const stockAllowsPursuit = player.depth === 0 || offensiveShortfall(view, persona) === null || damageFor(s, at, 2, terrain).damage > 0 ||
+      meleeFight?.viable === true && meleeFight.loss.upper + meleeFight.recontact <= player.hp * descentPolicy(persona).risk;
+    const walkUp = !adjacent && stockAllowsPursuit && (trainingMelee || spaceForMelee) && !errand && fastUnique?.id !== s.target.id && (!s.stationary.has(s.target.id) || hunt && !neverMoves(view, s.target)) &&
       (player.depth === 0 ? canReach(view, terrain, s.target.grid) : Number.isFinite(meleeFight?.approach));
     /* The game refuses every blow from an afraid character without spending a turn.
      * A creature that can paralyse is left to ranged attacks or left alone. */
@@ -3496,6 +3498,7 @@ function createCharacterPlanner(options: GoalPlannerOptions, character: number, 
   function refreshHeld(offer: Offer, s: Situation, view: AgentView, persona: Persona | null): boolean {
     if (offer.goal === "leave_level" && strandedRefresh) return false;
     if (offer.goal === "leave_level" && s.breederExit === true) return false;
+    if (offer.goal === "leave_level" && journey.returning() && journey.exitWay(view) === "up") return false;
     if (offer.goal === "leave_level" && safeHunt(s, persona, terrain)) return true;
     if (offer.goal !== "leave_level" || view.player().depth === 0 || s.awake.length > 0 || s.unseenDamage > 0 ||
       s.hpShare < escapeShare(persona, view.player().level) || view.player().status.afraid > 0 || supplyMargin(view, persona) !== null ||
@@ -3585,13 +3588,15 @@ function createCharacterPlanner(options: GoalPlannerOptions, character: number, 
     }
     const rest = offers.find((offer) => offer.goal === "rest");
     if (rest !== undefined && s.view.player().hp < s.view.player().maxHp) return { goal: "rest", why: "safe recovery before travel" };
-    if (journey.returning() && journey.safeDelay(s.view) && offers.some((offer) => offer.goal === "leave_level") && journey.exitWay(s.view) === "up") return { goal: "leave_level", why: "follow the checked town return" };
     if (training !== undefined && s.target !== null) {
       hunting = { id: s.target.id, race: s.target.race, depth: s.view.player().depth };
       return { goal: training.goal, why: "safe experience in sight" };
     }
     const cheap = offers.filter((offer) => classOf(offer.goal) === "attack" && offer.forecast?.viable === true && (offer.forecast.actions <= 4 || (offer.forecast.healing ?? 0) > 0) && offer.forecast.scenarioLoss - (offer.forecast.healing ?? 0) * cureShare <= s.view.player().hp * descentPolicy(persona).risk)
       .sort((a, b) => compareForecasts(a, b) || (a.cost ?? 0) - (b.cost ?? 0))[0];
+    const freeContact = cheap?.forecast?.scenarioLoss === 0 && cheap.forecast.recontact === 0 &&
+      s.target !== null && steps(s.target.grid, s.view.player().grid) <= 1;
+    if (!freeContact && journey.returning() && journey.safeDelay(s.view) && offers.some((offer) => offer.goal === "leave_level") && journey.exitWay(s.view) === "up") return { goal: "leave_level", why: "follow the checked town return" };
     if (cheap !== undefined && !s.swarming && !earlyFlight && s.unseenDamage === 0 && s.view.player().status.confused === 0 && s.view.player().status.blind === 0 && s.view.player().status.poisoned === 0 && s.view.player().status.cut === 0) {
       return { goal: cheap.goal, why: safeHunt(s, persona, terrain) ? "safe experience in sight" : "take the cheap survivable fight" };
     }

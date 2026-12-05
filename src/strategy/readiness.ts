@@ -235,6 +235,20 @@ export function executableOffense(view: AgentView): boolean {
   return view.player().status.paralyzed === 0 && (pack.oil.length > 0 || pack.launcher && pack.ammo.length > 0 || pack.attackSpell.length > 0 || pack.attackWand.length > 0);
 }
 
+/** A caster's fallback and a Ranger's launcher need enough stock to start another fight. */
+export function offensiveShortfall(view: AgentView, persona: Persona | null): SupplyNeed | null {
+  const cls = view.player().cls;
+  const kind = cls === "Ranger" ? "ammo" : ["Mage", "Necromancer", "Priest", "Druid"].includes(cls) ? "oil" : null;
+  if (kind === null) return null;
+  const needs = supplyNeeds(view, readPack(view), persona);
+  const need = needs.find((row) => row.kind === kind);
+  if (need === undefined) return null;
+  const fuel = kind === "oil" ? needs.find((row) => row.kind === "light" && row.name === need.name)?.want ?? 0 : 0;
+  const reserve = Math.ceil((need.want - fuel) * (0.1 + (persona?.sliders.selfpreservation ?? 55) / 500));
+  const want = fuel + Math.max(1, reserve);
+  return need.have < want ? { ...need, want, essential: true } : null;
+}
+
 /** Preparation debt competes with executable activities under one persona's costs. */
 export function assessShallowTravel(view: AgentView, persona: Persona | null, context: ShallowTravelContext) {
   const player = view.player();
@@ -269,7 +283,7 @@ export function assessShallowTravel(view: AgentView, persona: Persona | null, co
       (context.fight?.actions ?? 0) / (10 + 20 * slider("patience")) - weights.training * 2, context.fight === null ? "no-useful-encounter" : null),
     candidate("explore", -weights.exploration / (1 + pressure), context.explore ? null : "no-executable-frontier"),
     candidate("descend", training.met ? preparation + (health + (context.route ?? 0) * 0.02 * weights.travel - weights.progress) * (1 + pressure) : Infinity,
-      hard ?? (context.recalling ? "recall-pending" : !context.stairPermission ? "stair-reversal" : context.route === null ? "no-checked-down-route" : context.committed ? "committed-purchase-route" : null)),
+      hard ?? (context.recalling ? "recall-pending" : !context.stairPermission ? "stair-reversal" : context.route === null ? "no-checked-down-route" : context.committed ? "committed-purchase-route" : offensiveShortfall(view, persona) !== null ? "offensive-stock" : null)),
     candidate("resupply", context.resupply === null ? 0 : (context.resupply.cost - context.resupply.value) / 1000 * weights.travel - (context.committed ? weights.progress : 0),
       context.resupply === null ? "no-valuable-purchase-route" : null),
   ];
@@ -374,7 +388,7 @@ export function deepDescentDepth(view: AgentView): number {
 
 export function deepDescentReady(view: AgentView, persona: Persona | null): boolean {
   return canRead(view) && view.player().hp >= view.player().maxHp * descentPolicy(persona).hpShare &&
-    tripLight(view, persona) && missingPreparation(view, deepDescentDepth(view), persona).length === 0;
+    tripLight(view, persona) && offensiveShortfall(view, persona) === null && missingPreparation(view, deepDescentDepth(view), persona).length === 0;
 }
 
 export function unknownScrollReady(view: AgentView, persona: Persona | null): boolean {
@@ -525,10 +539,12 @@ export function essentialNeeds(view: AgentView, persona: Persona | null = null):
   const lantern = view.equipment().some((item) => item !== null && /\bLantern\b/i.test(shownName(item) ?? ""));
   const opening = view.player().depth === 0 && Math.max(view.player().maxDepth + 1, 1) <= 5 && view.player().level <= 5;
   const kit = opening ? supplyNeeds(view, readPack(view), persona) : [];
+  const attack = opening ? null : offensiveShortfall(view, persona);
   return [
     { kind: "healing", name: "Cure Light Wounds", have: stock.cures, want: kit.find((need) => need.kind === "healing")?.want ?? wants.healing, essential: true },
     { kind: "phase", name: "Phase Door", have: canRead(view) ? stock.phase + stock.escapes : 0, want: kit.find((need) => need.kind === "phase")?.want ?? escapeReserve(view, Math.max(1, view.player().depth), persona, wants.phase), essential: true },
     ...kit.filter((need) => need.kind === "oil" || need.kind === "ammo"),
+    ...(attack === null ? [] : [attack]),
     { kind: "food", name: "Ration of Food", have: stock.food, want: wants.food, essential: true },
     ...(Math.max(view.player().depth + 1, view.player().maxDepth + 1) >= descentPolicy(persona).poisonDepth
       ? [{ kind: "poison" as const, name: "Neutralize Poison", have: stock.poison, want: descentPolicy(persona).reserve, essential: true }] : []),
