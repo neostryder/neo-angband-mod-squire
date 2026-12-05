@@ -269,7 +269,7 @@ export function assessShallowTravel(view: AgentView, persona: Persona | null, co
     escapes: Math.max(0, escapeReserve(view, player.depth + 1, persona) - stock.phase - stock.escapes) / policy.reserve,
     poison: 0.5 * ((player.depth + 1) / 10) ** 2 * Math.max(0, policy.reserve - stock.poison) / policy.reserve,
     food: Math.max(0, policy.food - stock.food) / Math.max(1, policy.food), light: tripLight(view, persona) ? 0 : 1 };
-  const hard = player.dead ? "dead" : !stock.workingLight && !stock.lastingLight ? "no-light" : hungry(view) && stock.food === 0 ? "starving" :
+  const hard = player.dead ? "dead" : !stock.workingLight && !stock.lastingLight ? "no-light" : hungry(view) ? stock.food === 0 ? "starving" : "eat-first" :
     player.status.paralyzed > 0 ? "cannot-act:paralyzed" : null;
   const pressure = Math.min(1, context.minutes / (1 + 4 * weights.training));
   const health = Math.max(0, 1 - player.hp / Math.max(1, player.maxHp)) * weights.uncertainty;

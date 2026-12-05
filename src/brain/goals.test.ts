@@ -3321,6 +3321,17 @@ describe("early experience and recovery", () => {
     }
   });
 
+  it("removes recovery from the shallow comparison when hunger makes rest unusable", () => {
+    const w = suppliedWorld({ map: ["########", "#<@..>,#", "########"],
+      player: { depth: 3, level: 6, maxLevel: 6, hp: 56, maxHp: 58, gold: 0, status: { food: 1000 } } });
+    const logs: string[] = [];
+    const p = createGoalPlanner({ cfg: defaultCfg(), terrain: w.terrain, log: (line) => logs.push(line) });
+    expect(reflexed(p.ask(w.view)).answers["goal"]).toMatchObject({ choice: "eat" });
+    const travel = logs.filter((line) => line.includes('"event":"descent-decision"')).map((line) => JSON.parse(line)).at(-1);
+    expect(travel.candidates).toContainEqual(["recover", expect.any(Number), "no-safe-recovery"]);
+    expect(travel.candidates).toContainEqual(["descend", expect.any(Number), "eat-first"]);
+  });
+
   it("rests below 80 percent HP, then takes a seen down staircase", () => {
     const w = suppliedWorld({ map: ["########", "#<@..>,#", "########"], player: { ...weakMage, level: 3, maxLevel: 3, hp: 9 }, pack: ["5 Flasks of Oil"] });
     const p = planner(w, true).p;

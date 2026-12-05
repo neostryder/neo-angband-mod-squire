@@ -3783,7 +3783,7 @@ function assessShallowTravel(view, persona, context) {
     food: Math.max(0, policy.food - stock.food) / Math.max(1, policy.food),
     light: tripLight(view, persona) ? 0 : 1
   };
-  const hard = player.dead ? "dead" : !stock.workingLight && !stock.lastingLight ? "no-light" : hungry(view) && stock.food === 0 ? "starving" : player.status.paralyzed > 0 ? "cannot-act:paralyzed" : null;
+  const hard = player.dead ? "dead" : !stock.workingLight && !stock.lastingLight ? "no-light" : hungry(view) ? stock.food === 0 ? "starving" : "eat-first" : player.status.paralyzed > 0 ? "cannot-act:paralyzed" : null;
   const pressure = Math.min(1, context.minutes / (1 + 4 * weights.training));
   const health = Math.max(0, 1 - player.hp / Math.max(1, player.maxHp)) * weights.uncertainty;
   const mana = restRestoresMana(player.cls) ? Math.max(0, player.maxSp - player.sp) / Math.max(1, player.maxSp) : 0;
@@ -8542,7 +8542,7 @@ function fastPackOverwhelms(view, persona) {
   return [...groups.values()].some((count2) => count2 >= Math.ceil(1 + 2 * policy.appetite));
 }
 function createJourney(terrain, unseenDanger, levelsPersist = () => false, now = Date.now, log = () => {
-}, observedDamage = /* @__PURE__ */ new Map(), immediateDive = true, character = 0, records = createDiagnosticLog(log, now), facts = inventoryFacts) {
+}, observedDamage = /* @__PURE__ */ new Map(), immediateDive = true, character = 0, records = createDiagnosticLog(log, now), facts = inventoryFacts, canRest) {
   const pacing2 = createLevelPacing();
   const exploration = createExplorationPressure();
   let pressure = null;
@@ -9500,7 +9500,7 @@ function createJourney(terrain, unseenDanger, levelsPersist = () => false, now =
       const trip = returnReason === null ? null : restockTrip(view, homeRoute?.length ?? Infinity);
       const result = assessShallowTravel({ ...view, player: () => player }, persona, {
         route: route2?.length ?? null,
-        recover: safeDelay(view) && (player.hp < player.maxHp || restRestoresMana(player.cls) && player.sp < player.maxSp),
+        recover: (player.hp < player.maxHp || restRestoresMana(player.cls) && player.sp < player.maxSp) && !hungry(view) && safeDelay(view) && (canRest?.(view) ?? true),
         fight,
         explore: explorationStep(view, true, false) !== null,
         resupply: trip?.worthwhile === true ? trip : null,
@@ -12127,7 +12127,19 @@ function createCharacterPlanner(options, character, records) {
     });
   }
   const observedDamage = /* @__PURE__ */ new Map();
-  const journey = createJourney(terrain, (view) => situationNow(view).unseenDamage > 0, levelsPersist, options.now, log, observedDamage, options.reflex !== false, character, records, measurements);
+  const journey = createJourney(
+    terrain,
+    (view) => situationNow(view).unseenDamage > 0,
+    levelsPersist,
+    options.now,
+    log,
+    observedDamage,
+    options.reflex !== false,
+    character,
+    records,
+    measurements,
+    (view) => safeRecovery(situationNow(view), terrain)
+  );
   const preparationNow = (view, depth2, persona = personaOf()) => journey.preparation(view, depth2, persona);
   const personaOption = options.persona;
   const personaOf = typeof personaOption === "function" ? personaOption : () => personaOption ?? null;

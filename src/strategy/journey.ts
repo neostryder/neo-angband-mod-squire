@@ -92,7 +92,7 @@ export function fastPackOverwhelms(view: AgentView, persona: Persona | null): bo
   return [...groups.values()].some((count) => count >= Math.ceil(1 + 2 * policy.appetite));
 }
 
-export function createJourney(terrain: Terrain, unseenDanger?: (view: AgentView) => boolean, levelsPersist: () => boolean = () => false, now: () => number = Date.now, log: (message: string) => void = () => {}, observedDamage: ReadonlyMap<string, number> = new Map(), immediateDive = true, character = 0, records = createDiagnosticLog(log, now), facts = inventoryFacts) {
+export function createJourney(terrain: Terrain, unseenDanger?: (view: AgentView) => boolean, levelsPersist: () => boolean = () => false, now: () => number = Date.now, log: (message: string) => void = () => {}, observedDamage: ReadonlyMap<string, number> = new Map(), immediateDive = true, character = 0, records = createDiagnosticLog(log, now), facts = inventoryFacts, canRest?: (view: AgentView) => boolean) {
   const pacing = createLevelPacing();
   const exploration = createExplorationPressure();
   let pressure: ExplorationPressure | null = null;
@@ -1073,7 +1073,8 @@ export function createJourney(terrain: Terrain, unseenDanger?: (view: AgentView)
       const homeRoute = returnReason === null ? null : checkedRoute(view, upStairs(view));
       const trip = returnReason === null ? null : restockTrip(view, homeRoute?.length ?? Infinity);
       const result = assessShallowTravel({ ...view, player: () => player }, persona, { route: route?.length ?? null,
-        recover: safeDelay(view) && (player.hp < player.maxHp || restRestoresMana(player.cls) && player.sp < player.maxSp),
+        recover: (player.hp < player.maxHp || restRestoresMana(player.cls) && player.sp < player.maxSp) &&
+          !hungry(view) && safeDelay(view) && (canRest?.(view) ?? true),
         fight,
         explore: explorationStep(view, true, false) !== null,
         resupply: trip?.worthwhile === true ? trip : null,
