@@ -1790,5 +1790,7 @@ export function createJourney(terrain: Terrain, unseenDanger?: (view: AgentView)
     lastPersona = persona;
     pressure = exploration.observe(view, persona, !recovering && playerSnapshot(view).hp >= playerSnapshot(view).maxHp * descentPolicy(persona).hpShare && safeDelay(view));
     return pressure;
-  }, noteCommand, needsTownShopping, townTripId: () => townTrip?.id ?? null, purchased(purchase: TownPurchase) { if (townTrip !== null && purchase.trip === townTrip.id) townTrip.purchases.push(purchase); }, returning: () => returnReason !== null, apply, guarded, explore, emergency, watchdog, stairCommand, canStair, canLeave, canExplore: (view: AgentView, wide = widened) => explorationStep(view, wide) !== null, safeDelay, checkedRoute, leashed, fetchView, blocked, breederExit, exitWay, searching, searchingNow, depthMinutes, schedule, firstStair, refreshReturn, dive, preparation: missingPreparation, exitFailure: () => routeFailure };
+  }, noteCommand, needsTownShopping, townTripId: () => townTrip?.id ?? null, purchased(purchase: TownPurchase) { if (townTrip !== null && purchase.trip === townTrip.id) townTrip.purchases.push(purchase); }, returning: () => returnReason !== null,
+  canTrain: (view: AgentView) => returnReason === null && encounterExit === null && !breederLevel && !recallWaiting(view),
+  apply, guarded, explore, emergency, watchdog, stairCommand, canStair, canLeave, canExplore: (view: AgentView, wide = widened) => explorationStep(view, wide) !== null, safeDelay, checkedRoute, leashed, fetchView, blocked, breederExit, exitWay, searching, searchingNow, depthMinutes, schedule, firstStair, refreshReturn, dive, preparation: missingPreparation, exitFailure: () => routeFailure };
 }

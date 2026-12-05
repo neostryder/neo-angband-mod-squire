@@ -520,6 +520,7 @@ interface Situation {
   /** Town grids the character has stood on during this visit, when it is in town. */
   readonly townWalked?: ReadonlySet<string>;
   readonly hunting?: number;
+  readonly training?: AttackOutcome;
 }
 
 /** The biggest group of one kind of breeding creature in sight. */
@@ -1298,7 +1299,8 @@ export function offersFor(s: Situation, cfg: SquireCfg, terrain: Terrain, person
   const fastUnique = inSight(view.monsters()).find((m) => fleeUnique(m, player, persona, view));
   /* A caster whose only attack is its spells, with no mana for any of them, facing
    * a creature that hurts on touch or that it cannot kill quickly in melee. */
-  const melee = s.target === null ? undefined : combatOptions(s, "fight", frame)[0];
+  const attackFor = (kind: AttackOutcome["kind"]) => s.training?.kind === kind ? s.training : combatOptions(s, kind, frame)[0];
+  const melee = attackFor("fight");
   const strandedMelee = s.target !== null && !s.target.asleep && melee !== undefined && attackSpellsOutOfMana(view) && (hurtsOnTouch(view, s.target) || !killsQuickly(s.target, melee));
   /* The escape offers matter once the creature is close enough to strike. */
   const meleeDanger = strandedMelee && s.target !== null && steps(at, s.target.grid) <= 1;
@@ -1367,7 +1369,9 @@ export function offersFor(s: Situation, cfg: SquireCfg, terrain: Terrain, person
      * patch, only trades blows with something that would never have followed. */
     const adjacent = steps(at, s.target.grid) <= 1;
     const errand = townErrand(persona, player.depth, player.level) && !harmlessKind(s.target, view);
-    const walkUp = !adjacent && !(player.level <= 5 && player.maxHp < 40 && clearShot(view, s.target) && within(s, MISSILE_RANGE) && ["shoot", "throw_oil", "aim_wand", "cast_attack"].some((kind) => combatOptions(s, kind as AttackOutcome["kind"]).length > 0)) && !weakCaster && !errand && fastUnique?.id !== s.target.id && (!s.stationary.has(s.target.id) || hunt && !neverMoves(view, s.target)) &&
+    const spaceForMelee = !weakCaster && !(player.level <= 5 && player.maxHp < 40 && clearShot(view, s.target) && within(s, MISSILE_RANGE) && (["shoot", "throw_oil", "aim_wand", "cast_attack"] as const).some((kind) => attackFor(kind) !== undefined));
+    const trainingMelee = s.training?.kind === "fight" && meleeFight?.viable === true && meleeFight.loss.upper + meleeFight.recontact <= player.hp * descentPolicy(persona).risk;
+    const walkUp = !adjacent && (trainingMelee || spaceForMelee) && !errand && fastUnique?.id !== s.target.id && (!s.stationary.has(s.target.id) || hunt && !neverMoves(view, s.target)) &&
       (player.depth === 0 ? canReach(view, terrain, s.target.grid) : Number.isFinite(meleeFight?.approach));
     /* The game refuses every blow from an afraid character without spending a turn.
      * A creature that can paralyse is left to ranged attacks or left alone. */
@@ -1384,19 +1388,19 @@ export function offersFor(s: Situation, cfg: SquireCfg, terrain: Terrain, person
     /* A ranged attack keeps the character where it stands, so it is never safer
      * than standing there: rating it lower once had Squire cast at an adjacent
      * deadly creature when the model and the persona both said to retreat. */
-    const missile = combatOptions(s, "shoot", frame)[0];
+    const missile = attackFor("shoot");
     if (ranged && clear && s.pack.launcher && missile !== undefined) {
       addAttack("shoot", `Fire at the ${s.target.race} with the equipped launcher (carrying ${missile.source?.name ?? "ammunition"}).`, missile);
     }
-    const oil = combatOptions(s, "throw_oil", frame)[0];
+    const oil = attackFor("throw_oil");
     if (ranged && clear && oil !== undefined && !(errand && !adjacent)) {
       addAttack("throw_oil", `Throw ${oil.source?.name ?? "a flask of oil"} at the ${s.target.race}${hitFor(oil, s.target)}.`, oil);
     }
-    const wand = combatOptions(s, "aim_wand", frame)[0];
+    const wand = attackFor("aim_wand");
     if (ranged && clear && wand !== undefined) {
       addAttack("aim_wand", `Aim ${wand.source?.name ?? "a wand"} at the ${s.target.race}.`, wand);
     }
-    const cast = combatOptions(s, "cast_attack", frame)[0];
+    const cast = attackFor("cast_attack");
     const spell = cast?.source !== null && cast?.source !== undefined && "sidx" in cast.source ? cast.source : undefined;
     if (ranged && spell !== undefined && (clear || /(?:ball|orb|cloud|storm)/i.test(spell.name) && bestBallAim(view, s.awake, s.target) !== null)) {
       const aim = /(?:ball|orb|cloud|storm)/i.test(spell.name) ? "at the best visible blast position" : `at the ${s.target.race}`;
@@ -3568,9 +3572,12 @@ function createCharacterPlanner(options: GoalPlannerOptions, character: number, 
       !(offer.goal === "retreat" && stairsUnderfoot(s, terrain) && offers.some((other) => other.goal === "leave_level")));
     if (incoming > 0 && incoming >= s.view.player().hp && viable.length === 1) return { goal: viable[0]!.goal, why: viable[0]!.uncertain === true ? "the only feasible immediate escape" : "the only immediate survival option" };
     if (safetyOnly) return null;
+    const ceiling = persona === null ? FORCED_RISK : persona.quirks.deathwish.on ? 1 : riskCeiling(persona);
+    const training = s.training === undefined || incoming > 0 || !journey.canTrain(s.view) ? undefined : attacks.find((offer) =>
+      offer.goal === s.training?.kind && offer.forecast?.viable === true && offer.risk <= ceiling && (offer.survival ?? 0) > 0);
     const routine = ROUTINE.map((goal) => offers.find((o) => o.goal === goal && o.routine === true)).find((o) => o !== undefined);
     /* A wait that competes with other options is the persona's call, drawn from its Patience slider. */
-    if (routine !== undefined && !(explorationPressure > 0 && ["wait", "endure", "step_aside", "rest", "pick_up"].includes(routine.goal))) {
+    if (routine !== undefined && !(routine.goal === "wait" && training !== undefined) && !(explorationPressure > 0 && ["wait", "endure", "step_aside", "rest", "pick_up"].includes(routine.goal))) {
       /* With no persona there is no Patience to draw from, so the wait stays the routine it always was. */
       if (routine.goal !== "wait" || byRules || persona === null || !waitCompetes(offers)) return { goal: routine.goal, why: "routine upkeep" };
       if (rng() < persona.sliders.patience / 100) return { goal: "wait", why: "routine upkeep" };
@@ -3578,6 +3585,10 @@ function createCharacterPlanner(options: GoalPlannerOptions, character: number, 
     const rest = offers.find((offer) => offer.goal === "rest");
     if (rest !== undefined && s.view.player().hp < s.view.player().maxHp) return { goal: "rest", why: "safe recovery before travel" };
     if (journey.returning() && journey.safeDelay(s.view) && offers.some((offer) => offer.goal === "leave_level") && journey.exitWay(s.view) === "up") return { goal: "leave_level", why: "follow the checked town return" };
+    if (training !== undefined && s.target !== null) {
+      hunting = { id: s.target.id, race: s.target.race, depth: s.view.player().depth };
+      return { goal: training.goal, why: "safe experience in sight" };
+    }
     const cheap = offers.filter((offer) => classOf(offer.goal) === "attack" && offer.forecast?.viable === true && (offer.forecast.actions <= 4 || (offer.forecast.healing ?? 0) > 0) && offer.forecast.scenarioLoss - (offer.forecast.healing ?? 0) * cureShare <= s.view.player().hp * descentPolicy(persona).risk)
       .sort((a, b) => compareForecasts(a, b) || (a.cost ?? 0) - (b.cost ?? 0))[0];
     if (cheap !== undefined && !s.swarming && !earlyFlight && s.unseenDamage === 0 && s.view.player().status.confused === 0 && s.view.player().status.blind === 0 && s.view.player().status.poisoned === 0 && s.view.player().status.cut === 0) {
@@ -3603,7 +3614,6 @@ function createCharacterPlanner(options: GoalPlannerOptions, character: number, 
         .sort((a, b) => (a.cost ?? 0) - (b.cost ?? 0) || a.risk - b.risk)[0];
       if (ranged !== undefined) return { goal: ranged.goal, why: "clear the stationary creature from range" };
     }
-    const ceiling = persona === null ? FORCED_RISK : persona.quirks.deathwish.on ? 1 : riskCeiling(persona);
     const hunt = safeHunt(s, persona, terrain);
     if (hunt) {
       const attack = offers.filter((offer) => classOf(offer.goal) === "attack" && offer.risk <= ceiling && (offer.survival ?? 0) > 0 && incoming <= player.hp * (1 - escapeShare(persona, player.level)))
@@ -3789,10 +3799,12 @@ function createCharacterPlanner(options: GoalPlannerOptions, character: number, 
       noteFeeling(view);
       trainingTarget = null;
       let s = situationNow(view, true);
-      const training = s.unseenDamage === 0 ? trainingEncounter(tacticalFrame(view, combatContext(s)), persona) : null;
+      const training = s.unseenDamage === 0 && !s.swarming && s.hpShare >= escapeShare(persona, player.level) && journey.canTrain(view) &&
+        [player.status.poisoned, player.status.cut, player.status.blind, player.status.confused, player.status.afraid, player.status.stun].every((value) => value === 0)
+        ? trainingEncounter(tacticalFrame(view, combatContext(s)), persona, (target) => !meleeBarred(s, target)) : null;
       if (training !== null) {
         trainingTarget = { id: training.target.id, race: training.target.race, depth: player.depth };
-        s = { ...s, target: training.target };
+        s = { ...s, target: training.target, training: training.attack };
       }
       if (!safeHunt(s, persona, terrain)) hunting = null;
       const turn = view.turn();

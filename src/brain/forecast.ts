@@ -306,7 +306,7 @@ export function forecastFight(frame: TacticalFrame, target: MonsterView, attack:
 }
 
 /** Training uses the same encounter and reinforcement costs as immediate combat. */
-export function assessEncounter(frame: TacticalFrame, target: MonsterView, persona: Persona | null) {
+export function assessEncounter(frame: TacticalFrame, target: MonsterView, persona: Persona | null, allowMelee = true) {
   const view = frame.view;
   const player = view.player();
   const policy = descentPolicy(persona);
@@ -319,7 +319,7 @@ export function assessEncounter(frame: TacticalFrame, target: MonsterView, perso
   const position = walls / 4 * (persona?.sliders.corridors ?? 50) / 100;
   const cureShare = Math.min(1, policy.appetite / Math.max(0.01, 1 - policy.appetite));
   const candidates = (["fight", "shoot", "throw_oil", "aim_wand", "cast_attack"] as const).flatMap((kind) =>
-    kind === "fight" && (frame.context.terrain === undefined || player.status.afraid > 0) ? [] : attackOptions(view, target, kind, frame.context).map((attack) => {
+    kind === "fight" && (!allowMelee || frame.context.terrain === undefined || player.status.afraid > 0) ? [] : attackOptions(view, target, kind, frame.context).map((attack) => {
       const forecast = forecastFight(frame, target, attack);
       const loss = Math.max(0, forecast.loss.upper - forecast.healing * cureShare);
       const value = (1 + patience) * (target.level + 1) / Math.max(1, player.level + 1) + position;
@@ -332,11 +332,11 @@ export function assessEncounter(frame: TacticalFrame, target: MonsterView, perso
   return { useful, best: best ?? null, reach, reason: !target.visible ? "target-not-visible" : distance > reach ? "outside-persona-range" : best === undefined ? "encounter-cost-exceeds-value-or-survival" : "useful-encounter" };
 }
 
-/** DL1 training needs a useful target and a known retreat geometry. */
-export function trainingEncounter(frame: TacticalFrame, persona: Persona | null) {
+/** Shallow training needs a useful target and a known retreat geometry. */
+export function trainingEncounter(frame: TacticalFrame, persona: Persona | null, allowMelee: (target: MonsterView) => boolean = () => true) {
   const { view, context } = frame;
   const player = view.player();
-  if (player.depth !== 1 || context.terrain === undefined) return null;
+  if (player.depth <= 0 || player.depth >= 10 || context.terrain === undefined) return null;
   const terrain = context.terrain;
   const visible = view.monsters().filter((monster) => monster.visible);
   if (visible.some((monster) => !monster.asleep && steps(player.grid, monster.grid) <= 1)) return null;
@@ -347,11 +347,11 @@ export function trainingEncounter(frame: TacticalFrame, persona: Persona | null)
     .flatMap((target) => {
       const distance = stairs.distance(target.grid);
       if (!Number.isFinite(distance) && walls < 2) return [];
-      const encounter = assessEncounter(frame, target, persona);
+      const encounter = assessEncounter(frame, target, persona, allowMelee(target));
       if (!encounter.useful || encounter.best === null) return [];
       const neighbours = visible.filter((other) => other.id !== target.id && !other.asleep && steps(other.grid, target.grid) <= 2).length;
       const score = encounter.best.score + 1 / (1 + distance) - caution * neighbours;
-      return [{ target, encounter, score }];
+      return [{ target, encounter, attack: encounter.best.attack, score }];
     }).sort((a, b) => b.score - a.score)[0] ?? null;
 }
 

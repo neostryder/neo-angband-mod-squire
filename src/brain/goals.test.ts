@@ -3270,6 +3270,23 @@ describe("early experience and recovery", () => {
     expect(q.context.offers.find((offer) => offer.goal === "throw_oil")?.criteria).toContain("giant white centipede");
   });
 
+  it("chooses the affordable target on DL2 and binds the oil throw to it", () => {
+    const w = suppliedWorld({ map: ["##########", "#<@......#", "#........#", "##########"], player: { ...weakMage, depth: 2, level: 2, maxLevel: 2 },
+      pack: ["5 Flasks of Oil"], monsters: [{ id: 2, grid: { x: 5, y: 2 }, race: "orc", level: 10, hp: 120, maxHp: 120 }, sleeper], monsterRecall: lore });
+    const q = reflexed(planner(w, true).p.ask(w.view));
+    expect(q.answers["goal"]).toMatchObject({ choice: "throw_oil" });
+    expect(q.context.offers.find((offer) => offer.goal === "throw_oil")?.action?.target).toBe(sleeper.id);
+    expect(q.plan.step(w.view, w.act)?.code).toBe("throw");
+  });
+
+  it("lets a fragile caster approach a harmless training target without oil or mana", () => {
+    const w = world({ map: ["#########", "#<@...,.#", "#########"], player: { ...weakMage, depth: 2, level: 2, maxLevel: 2, blows: 100, sp: 0, gold: 0 },
+      pack: ["3 Rations of Food"], worn: ["a Dagger (1d4) (+0,+0)", "a Wooden Torch (5000 turns)"], monsters: [{ ...sleeper, raceFlags: ["NEVER_BLOW"] }] });
+    const q = reflexed(planner(w, true).p.ask(w.view));
+    expect(q.answers["goal"]).toMatchObject({ choice: "fight" });
+    expect(q.plan.step(w.view, w.act)).toEqual({ code: "walk", dir: 6 });
+  });
+
   it("scales the hunting distance with persona range", () => {
     const hunts = (boldness: number) => {
       const w = suppliedWorld({ map: ["################", "#<@...........>#", "################"], player: { ...weakMage, cls: "Warrior", blows: 100 }, worn: ["a Dagger (1d4) (+0,+0)"], monsters: [{ ...sleeper, grid: { x: 12, y: 1 } }], monsterRecall: lore });
