@@ -353,6 +353,37 @@ describe("stair reversal guards", () => {
 });
 
 describe("encounter completion", () => {
+  it("takes the checked DL4 staircase after safe separation with no escape stock", () => {
+    let time = 0;
+    const w = world({ map: ["#########", "#.@....>#", "#########"],
+      player: { cls: "Warrior", depth: 3, level: 6, maxLevel: 6, hp: 56, maxHp: 58, gold: 1232 },
+      worn: ["a Wooden Torch (2261 turns)"], pack: ["2 Rations of Food", "a Potion of Cure Light Wounds"] });
+    const journey = createJourney(w.terrain, undefined, undefined, () => time);
+    const persona = defaultPersona();
+    journey.noteCommand("phase", w.act.read(1), w.view);
+    journey.apply(offers("descend", "rest", "explore"), w.view, persona, new Set(), false);
+    expect(journey.dive(w.view, persona).take).toBe(false);
+    w.setPlayer({ hp: 58 });
+    w.advance(100);
+    time = 600000;
+    expect(journey.apply(offers("descend", "explore"), w.view, persona, new Set(), false).map((offer) => offer.goal)).toEqual(["descend"]);
+    const plan = journey.guarded("descend", { label: "down", step: () => null }, w.view);
+    expect(plan.step(w.view, w.act)).toEqual({ code: "walk", dir: 6 });
+    w.moveTo({ x: 7, y: 1 });
+    expect(plan.step(w.view, w.act)?.code).toBe("descend");
+  });
+
+  it("takes a checked ascent to reassess when the frontier and descent are both blocked", () => {
+    const w = world({ map: ["#########", "#<@.#>.?#", "#########"],
+      player: { cls: "Warrior", depth: 3, level: 6, maxLevel: 6, hp: 58, maxHp: 58, gold: 0 },
+      worn: ["a Wooden Torch (2261 turns)"], pack: ["2 Rations of Food", "a Potion of Cure Light Wounds", "a Scroll of Phase Door"] });
+    const journey = createJourney(w.terrain);
+    const out = journey.apply(offers("explore", "descend", "wait"), w.view, defaultPersona(), new Set(), false);
+    expect(out.map((offer) => offer.goal)).toEqual(["leave_level"]);
+    const plan = journey.guarded("leave_level", { label: "reassess", step: () => null }, w.view);
+    expect(plan.step(w.view, w.act)).toEqual({ code: "walk", dir: 4 });
+  });
+
   it.each([archetype("coward"), defaultPersona(), archetype("diver"), archetype("berserker")])("waits for pending Recall on an up staircase unless contact makes staying dangerous ($name)", (persona) => {
     const w = suppliedWorld({ map: ["#####", "#<@.#", "#####"], player: { depth: 1, level: 1, maxLevel: 1, recall: 20 } as never });
     w.moveTo({ x: 1, y: 1 });
@@ -2061,6 +2092,7 @@ describe("shallow stair searches", () => {
     w.setPlayer({ level: 3, maxLevel: 3 });
     w.setPack(["2 Potions of Cure Light Wounds", "a Scroll of Phase Door", "5 Flasks of Oil", "5 Rations of Food", "a Wooden Torch (5000 turns)"]);
     expect(goals(w, journey, false, offers("descend", "leave_level"))).toContain("descend");
+    w.moveTo({ x: 6, y: 1 });
     expect(journey.guarded("descend", { label: "dive", step: (_view, act) => act.descend() }).step(w.view, w.act)).toEqual({ code: "descend" });
     expect(logs.some((line) => line.includes("descent gate relaxed for DL2: taking seen >"))).toBe(true);
   });
@@ -2105,6 +2137,7 @@ describe("shallow dive priority", () => {
     const journey = createJourney(w.terrain);
     const out = journey.apply(offers("explore", "rest", "pick_up", "wear", "shop", "fetch", "wait", "descend"), w.view, null, new Set(), false);
     expect(out.map((offer) => offer.goal)).toEqual(["descend"]);
+    w.moveTo({ x: 6, y: 1 });
     expect(journey.guarded("descend", { label: "down", step: (_view, act) => act.descend() }).step(w.view, w.act)).toEqual({ code: "descend" });
   });
 });

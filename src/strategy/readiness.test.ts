@@ -19,6 +19,20 @@ it("records character progress and executable stock without counting unusable es
 describe("one shallow travel assessment", () => {
   const context = { route: 1, recover: false, fight: null, explore: true, resupply: null, committed: false, stairPermission: true, recalling: false, minutes: 5 };
 
+  it("ranks the Jev DL3 escape debt and prices recovery by the deficit it can restore", () => {
+    const w = world({ map: ROOM, player: { cls: "Warrior", depth: 3, level: 6, maxLevel: 6, hp: 56, maxHp: 58 },
+      worn: ["a Wooden Torch (2261 turns)"], pack: ["2 Rations of Food", "a Potion of Cure Light Wounds"] });
+    const choose = (route: number | null, explore: boolean, recover: boolean) =>
+      assessShallowTravel(w.view, defaultPersona(), { ...context, route, explore, recover, minutes: 20 });
+    const checked = choose(76, true, true);
+    expect(checked.debt.escapes).toBe(1);
+    expect(checked.candidates.find((row) => row.action === "descend")?.cost).toBeGreaterThan(0.4);
+    expect(checked.candidates.find((row) => row.action === "explore")?.cost).toBe(-0.625);
+    expect(checked.chosen).toBe("explore");
+    expect(choose(76, false, false).chosen).toBe("descend");
+    expect(choose(null, false, false).chosen).toBe("reassess");
+  });
+
   it("prices the time spent training against the next unexplored ground", () => {
     const w = suppliedWorld({ map: ROOM, player: { depth: 2, level: 2, maxLevel: 2, hp: 30, maxHp: 30 } });
     const persona = defaultPersona();

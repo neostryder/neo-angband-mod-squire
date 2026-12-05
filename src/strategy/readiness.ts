@@ -259,10 +259,12 @@ export function assessShallowTravel(view: AgentView, persona: Persona | null, co
     player.status.paralyzed > 0 ? "cannot-act:paralyzed" : null;
   const pressure = Math.min(1, context.minutes / (1 + 4 * weights.training));
   const health = Math.max(0, 1 - player.hp / Math.max(1, player.maxHp)) * weights.uncertainty;
+  const mana = restRestoresMana(player.cls) ? Math.max(0, player.maxSp - player.sp) / Math.max(1, player.maxSp) : 0;
+  const hpReserve = player.hp < player.maxHp * policy.hpShare ? weights.progress : 0;
   const preparation = Object.values(debt).reduce((sum, value) => sum + value, 0) * weights.uncertainty / (0.5 + policy.appetite);
   const candidate = (action: string, cost: number, removed: string | null) => ({ action, cost, removed });
   const candidates = [
-    candidate("recover", -(health ** 2 * 18 + weights.training) * (1 + pressure), context.recover ? null : "no-safe-recovery"),
+    candidate("recover", -(health ** 2 * 18 + hpReserve + mana * weights.training) * (1 + pressure), context.recover ? null : "no-safe-recovery"),
     candidate("fight", (context.fight?.loss ?? 0) / Math.max(1, player.hp) * weights.uncertainty / weights.engagement +
       (context.fight?.actions ?? 0) / (10 + 20 * slider("patience")) - weights.training * 2, context.fight === null ? "no-useful-encounter" : null),
     candidate("explore", -weights.exploration / (1 + pressure), context.explore ? null : "no-executable-frontier"),
