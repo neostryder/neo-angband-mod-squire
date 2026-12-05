@@ -12,7 +12,7 @@ import { mountOrders } from "./orders.js";
 export const ORDER_COMMAND = "squire:order";
 export const ORDER_VERB = "give an order";
 /** Single keys tried in turn; the keymap only hands out a key nobody holds. */
-export const ORDER_KEYS: readonly string[] = ["O", "N"];
+export const ORDER_KEYS: readonly string[] = ["O", "N", "F8", "F9", "%"];
 export const ORDER_PANEL_LABEL = "Give Squire an order";
 
 /** The parts of the mod object this command reads. */

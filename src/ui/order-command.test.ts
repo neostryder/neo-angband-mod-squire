@@ -8,6 +8,7 @@ const done = <T,>(value: T) => Promise.resolve({ ok: true as const, value });
 function rig(taken: readonly string[] = []) {
   const registered: string[] = [];
   const verbs: Record<string, string> = {};
+  const tried: string[] = [];
   const bound: Record<string, string> = {};
   const logs: string[] = [];
   const ctx = {
@@ -15,6 +16,7 @@ function rig(taken: readonly string[] = []) {
     commands: { register: (code: string, verb: string) => { registered.push(code); verbs[code] = verb; return done(null); } },
     keys: {
       set: (trigger: string, action: string) => {
+        tried.push(trigger);
         if (taken.includes(trigger)) return Promise.resolve({ ok: false as const, reason: "refused" as const, code: "taken", message: "That key is taken." });
         bound[trigger] = action;
         return done(null);
@@ -22,7 +24,7 @@ function rig(taken: readonly string[] = []) {
     },
     log: (m: string) => { logs.push(m); },
   } satisfies OrderCommandCtx;
-  return { ctx, registered, verbs, bound, logs };
+  return { ctx, registered, verbs, tried, bound, logs };
 }
 
 describe("the order command", () => {
@@ -34,11 +36,21 @@ describe("the order command", () => {
     expect(r.bound).toEqual({ [ORDER_KEYS[0]!]: ORDER_COMMAND });
   });
 
-  it("falls to the next key when one is taken, and to none when all are", async () => {
-    expect(await registerOrderCommand(rig([ORDER_KEYS[0]!]).ctx, rt)).toBe(ORDER_KEYS[1]);
-    const all = rig(ORDER_KEYS);
-    expect(await registerOrderCommand(all.ctx, rt)).toBeNull();
-    expect(all.registered).toEqual([ORDER_COMMAND]);
+  it("binds and logs a later fallback when the earlier keys are taken", async () => {
+    const r = rig(["O", "N", "F8"]);
+    expect(await registerOrderCommand(r.ctx, rt)).toBe("F9");
+    expect(r.tried).toEqual(["O", "N", "F8", "F9"]);
+    expect(r.bound).toEqual({ F9: ORDER_COMMAND });
+    expect(r.logs).toEqual(["Squire's order key is F9."]);
+  });
+
+  it("registers the command and logs the missing binding when every key is taken", async () => {
+    const r = rig(ORDER_KEYS);
+    expect(await registerOrderCommand(r.ctx, rt)).toBeNull();
+    expect(r.registered).toEqual([ORDER_COMMAND]);
+    expect(r.tried).toEqual(ORDER_KEYS);
+    expect(r.bound).toEqual({});
+    expect(r.logs).toEqual(["Squire's order key isn't bound, because every key it tried is taken."]);
   });
 
   it("registers nothing without the command registry or the panel API, and binds no key without key access", async () => {

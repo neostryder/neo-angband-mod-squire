@@ -20462,7 +20462,7 @@ function attachSquire(ctx, rt, terrain) {
 // src/ui/order-command.ts
 var ORDER_COMMAND = "squire:order";
 var ORDER_VERB = "give an order";
-var ORDER_KEYS = ["O", "N"];
+var ORDER_KEYS = ["O", "N", "F8", "F9", "%"];
 var ORDER_PANEL_LABEL = "Give Squire an order";
 async function registerOrderCommand(ctx, rt) {
   const { commands, panels } = ctx;
