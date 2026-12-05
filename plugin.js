@@ -10934,7 +10934,12 @@ function situationOf(view, dreaded = /* @__PURE__ */ new Set(), stationary = /* 
   const player = view.player();
   const monsters = view.monsters();
   const awake2 = awakeInSight(monsters).filter((monster) => harmless?.(monster) !== true);
-  const target = targetOf(view, stationary, harmless);
+  const townContact = player.depth === 0 ? awake2.filter((monster) => steps(monster.grid, player.grid) === 1) : [];
+  const threat = townContact.length < 2 ? void 0 : townContact.map((monster) => {
+    const loss = incomingDamage(view, player.grid, 1, terrain, { monsters: [monster], creaturesOnly: true, ...speedEnergy === void 0 ? {} : { energy: speedEnergy } });
+    return { monster, loss };
+  }).filter(({ loss }) => loss.uncertainty === 0 && (loss.damage > 0 || loss.status > 0)).sort((a, b) => b.loss.status - a.loss.status || b.loss.damage - a.loss.damage)[0]?.monster;
+  const target = threat ?? targetOf(view, stationary, harmless);
   const worst = awake2.reduce((max, m) => Math.max(max, assessThreat(m, player, awake2, view, dreaded, terrain, speedEnergy).band), -1);
   const swarm = swarmOf(monsters);
   return {

@@ -606,7 +606,14 @@ function situationOf(view: AgentView, dreaded: ReadonlySet<string> = new Set(), 
   /* A creature that cannot hurt the character is still a target, but not a
    * reason to back away or to put off resting. */
   const awake = awakeInSight(monsters).filter((monster) => harmless?.(monster) !== true);
-  const target = targetOf(view, stationary, harmless);
+  const townContact = player.depth === 0 ? awake.filter((monster) => steps(monster.grid, player.grid) === 1) : [];
+  /* A nearby bystander can share the blame for a hit until lore identifies the attacker. */
+  const threat = townContact.length < 2 ? undefined : townContact.map((monster) => {
+    const loss = incomingDamage(view, player.grid, 1, terrain, { monsters: [monster], creaturesOnly: true, ...(speedEnergy === undefined ? {} : { energy: speedEnergy }) });
+    return { monster, loss };
+  }).filter(({ loss }) => loss.uncertainty === 0 && (loss.damage > 0 || loss.status > 0))
+    .sort((a, b) => b.loss.status - a.loss.status || b.loss.damage - a.loss.damage)[0]?.monster;
+  const target = threat ?? targetOf(view, stationary, harmless);
   const worst = awake.reduce((max, m) => Math.max(max, assessThreat(m, player, awake, view, dreaded, terrain, speedEnergy).band), -1);
   const swarm = swarmOf(monsters);
   return {

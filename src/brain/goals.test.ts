@@ -4494,6 +4494,19 @@ describe("the health share under which escapes are offered", () => {
 });
 
 describe("town as an errand for a young character", () => {
+  it("targets the known damaging cat instead of Farmer Maggot when cornered in town", () => {
+    const w = world({ map: ["#####", "##.##", "#.@##", "#####"],
+      player: { cls: "Necromancer", depth: 0, level: 1, maxLevel: 1, hp: 3, maxHp: 12 },
+      monsters: [{ id: 5, raceIndex: 5, grid: { x: 1, y: 2 }, race: "Farmer Maggot", level: 0 },
+        { id: 6, raceIndex: 6, grid: { x: 2, y: 1 }, race: "scrawny cat", level: 0 }],
+      monsterRecall: (race) => race === 6 ? "It can claw to hurt (1d1)." : "It has no physical attacks." });
+    const { p } = planner(w, true);
+    const q = p.ask(w.view);
+    if ("handBack" in q) throw new Error(q.handBack);
+    expect(q.context.offers.find((offer) => offer.goal === "fight")?.forecast?.endpoint).toBe("kill:6");
+    expect(reflexed(q).plan.step(w.view, w.act)).toEqual({ code: "melee", dir: 8 });
+  });
+
   it("holds in town below a level that falls as boldness rises, and never in the dungeon", () => {
     expect(townErrand(defaultPersona(), 0, 1)).toBe(true);
     expect(townErrand(defaultPersona(), 0, 4)).toBe(true);
