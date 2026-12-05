@@ -263,7 +263,8 @@ export function assessShallowTravel(view: AgentView, persona: Persona | null, co
   const candidate = (action: string, cost: number, removed: string | null) => ({ action, cost, removed });
   const candidates = [
     candidate("recover", -(health ** 2 * 18 + weights.training) * (1 + pressure), context.recover ? null : "no-safe-recovery"),
-    candidate("fight", (context.fight?.loss ?? 0) / Math.max(1, player.hp) * weights.uncertainty / weights.engagement - weights.training * 2, context.fight === null ? "no-useful-encounter" : null),
+    candidate("fight", (context.fight?.loss ?? 0) / Math.max(1, player.hp) * weights.uncertainty / weights.engagement +
+      (context.fight?.actions ?? 0) / (10 + 20 * slider("patience")) - weights.training * 2, context.fight === null ? "no-useful-encounter" : null),
     candidate("explore", -weights.exploration / (1 + pressure), context.explore ? null : "no-executable-frontier"),
     candidate("descend", training.met ? preparation + (health + (context.route ?? 0) * 0.02 * weights.travel - weights.progress) * (1 + pressure) : Infinity,
       hard ?? (context.recalling ? "recall-pending" : !context.stairPermission ? "stair-reversal" : context.route === null ? "no-checked-down-route" : context.committed ? "committed-purchase-route" : null)),

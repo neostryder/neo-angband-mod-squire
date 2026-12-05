@@ -19,6 +19,16 @@ it("records character progress and executable stock without counting unusable es
 describe("one shallow travel assessment", () => {
   const context = { route: 1, recover: false, fight: null, explore: true, resupply: null, committed: false, stairPermission: true, recalling: false, minutes: 5 };
 
+  it("prices the time spent training against the next unexplored ground", () => {
+    const w = suppliedWorld({ map: ROOM, player: { depth: 2, level: 2, maxLevel: 2, hp: 30, maxHp: 30 } });
+    const persona = defaultPersona();
+    const choose = (actions: number) => assessShallowTravel(w.view, persona, { ...context, fight: { loss: 0, actions } }).chosen;
+    expect(choose(1)).toBe("fight");
+    expect(choose(20)).toBe("explore");
+    persona.sliders.patience = 100;
+    expect(choose(20)).toBe("fight");
+  });
+
   it.each([0, 30, 3000])("keeps the persona training minimum above impatience at minute %i", (minutes) => {
     const w = suppliedWorld({ map: ROOM, player: { depth: 1, level: 1, maxLevel: 1 }, pack: ["6 Flasks of Oil"] });
     const result = assessShallowTravel(w.view, defaultPersona(), { ...context, minutes });

@@ -3279,6 +3279,19 @@ describe("early experience and recovery", () => {
     expect(q.plan.step(w.view, w.act)?.code).toBe("throw");
   });
 
+  it("prices the offered sleeper attack in the shallow travel decision", () => {
+    const w = world({ map: ["#########", "#<@...,.#", "#########"], player: { ...weakMage, depth: 2, level: 2, maxLevel: 2, gold: 0 },
+      pack: ["3 Rations of Food", "5 Flasks of Oil"], worn: ["a Wooden Torch (5000 turns)"], monsters: [{ ...sleeper, raceFlags: ["NEVER_BLOW"] }] });
+    const { p, logged } = planner(w, true);
+    const q = reflexed(p.ask(w.view));
+    expect(q.answers["goal"]).toMatchObject({ choice: "throw_oil" });
+    const target = vi.spyOn(w.act, "setTargetMonster");
+    expect(q.plan.step(w.view, w.act)?.code).toBe("throw");
+    expect(target).toHaveBeenCalledWith(sleeper.id);
+    const decision = logged.filter((line) => line.includes('"event":"descent-decision"')).map((line) => JSON.parse(line)).at(-1);
+    expect(decision).toMatchObject({ decision: "fight", candidates: expect.arrayContaining([["fight", expect.any(Number), null]]) });
+  });
+
   it("lets a fragile caster approach a harmless training target without oil or mana", () => {
     const w = world({ map: ["#########", "#<@...,.#", "#########"], player: { ...weakMage, depth: 2, level: 2, maxLevel: 2, blows: 100, sp: 0, gold: 0 },
       pack: ["3 Rations of Food"], worn: ["a Dagger (1d4) (+0,+0)", "a Wooden Torch (5000 turns)"], monsters: [{ ...sleeper, raceFlags: ["NEVER_BLOW"] }] });

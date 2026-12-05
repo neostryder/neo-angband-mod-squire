@@ -1262,6 +1262,7 @@ const huntCache = new WeakMap<Situation, { persona: Persona | null; useful: bool
 
 /** An encounter can pay for training before the character has met any preparation target. */
 function safeHunt(s: Situation, persona: Persona | null, terrain: Terrain): boolean {
+  if (s.training !== undefined) return true;
   const cached = huntCache.get(s);
   if (cached?.persona === persona) return cached.useful;
   const useful = s.target !== null && s.unseenDamage === 0 && canReach(s.view, terrain, s.target.grid) &&
@@ -3573,7 +3574,7 @@ function createCharacterPlanner(options: GoalPlannerOptions, character: number, 
     if (incoming > 0 && incoming >= s.view.player().hp && viable.length === 1) return { goal: viable[0]!.goal, why: viable[0]!.uncertain === true ? "the only feasible immediate escape" : "the only immediate survival option" };
     if (safetyOnly) return null;
     const ceiling = persona === null ? FORCED_RISK : persona.quirks.deathwish.on ? 1 : riskCeiling(persona);
-    const training = s.training === undefined || incoming > 0 || !journey.canTrain(s.view) ? undefined : attacks.find((offer) =>
+    const training = s.training === undefined || incoming > 0 || !journey.prefersTraining(s.view) ? undefined : attacks.find((offer) =>
       offer.goal === s.training?.kind && offer.forecast?.viable === true && offer.risk <= ceiling && (offer.survival ?? 0) > 0);
     const routine = ROUTINE.map((goal) => offers.find((o) => o.goal === goal && o.routine === true)).find((o) => o !== undefined);
     /* A wait that competes with other options is the persona's call, drawn from its Patience slider. */
@@ -3799,7 +3800,8 @@ function createCharacterPlanner(options: GoalPlannerOptions, character: number, 
       noteFeeling(view);
       trainingTarget = null;
       let s = situationNow(view, true);
-      const training = s.unseenDamage === 0 && !s.swarming && s.hpShare >= escapeShare(persona, player.level) && journey.canTrain(view) &&
+      const training = player.depth > 0 && player.depth < 10 && monsters.some((monster) => monster.visible) &&
+        s.unseenDamage === 0 && !s.swarming && s.hpShare >= escapeShare(persona, player.level) && journey.canTrain(view) &&
         [player.status.poisoned, player.status.cut, player.status.blind, player.status.confused, player.status.afraid, player.status.stun].every((value) => value === 0)
         ? trainingEncounter(tacticalFrame(view, combatContext(s)), persona, (target) => !meleeBarred(s, target)) : null;
       if (training !== null) {
@@ -3883,7 +3885,12 @@ function createCharacterPlanner(options: GoalPlannerOptions, character: number, 
       const base = offersFor(s, cfg, terrain, persona, visitedShops, triedStudies, newLevel, recalling, widen, saving, badFeeling, aims, persona === null ? [] : grudgesNow(), flourishesNow(), options.strategy?.().storeMemory, options.strategy?.().homeStock, exploreExhausted, usableGoal("shop"), quietArrival, refusedWear, lootView(view), audit);
       const steered = options.strategy === undefined ? base : steerOffers(base, view, options.strategy(), { recallActive: recalling, tripRisk: Math.max(0.02, exposure(s)) }, (goal, criteria, risk) => ({ goal, criteria, risk }));
       const chosenHome = options.townCall?.() ?? null;
-      const offered = journey.apply(steered, view, persona, visitedShops, recalling, false, chosenHome);
+      const trainingCeiling = persona === null ? FORCED_RISK : persona.quirks.deathwish.on ? 1 : riskCeiling(persona);
+      const trainingOffer = steered.find((offer) => offer.goal === s.training?.kind && offer.forecast?.viable === true &&
+        offer.risk <= trainingCeiling && (offer.survival ?? 0) > 0 && usable(offer));
+      const fight = trainingOffer?.forecast;
+      const offered = journey.apply(steered, view, persona, visitedShops, recalling, false, chosenHome,
+        fight === undefined ? null : { loss: fight.scenarioLoss + (fight.recontact ?? 0), actions: fight.actions });
       let offers = offered.filter(usable);
       for (const goal of new Set<Goal>(["fight", "retreat", "phase", "shop", "descend", "rest", "eat", "explore", "step_aside", ...audit.keys(), ...offered.map((offer) => offer.goal)])) {
         const state = exclusion(goal);

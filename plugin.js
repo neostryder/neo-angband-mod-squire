@@ -3778,7 +3778,7 @@ function assessShallowTravel(view, persona, context) {
   const candidate2 = (action, cost, removed) => ({ action, cost, removed });
   const candidates = [
     candidate2("recover", -(health ** 2 * 18 + weights.training) * (1 + pressure), context.recover ? null : "no-safe-recovery"),
-    candidate2("fight", (context.fight?.loss ?? 0) / Math.max(1, player.hp) * weights.uncertainty / weights.engagement - weights.training * 2, context.fight === null ? "no-useful-encounter" : null),
+    candidate2("fight", (context.fight?.loss ?? 0) / Math.max(1, player.hp) * weights.uncertainty / weights.engagement + (context.fight?.actions ?? 0) / (10 + 20 * slider("patience")) - weights.training * 2, context.fight === null ? "no-useful-encounter" : null),
     candidate2("explore", -weights.exploration / (1 + pressure), context.explore ? null : "no-executable-frontier"),
     candidate2(
       "descend",
@@ -9454,30 +9454,26 @@ function createJourney(terrain, unseenDanger, levelsPersist = () => false, now =
     return danger2.upper > 0 || danger2.status > 0;
   }
   const shallowCache = /* @__PURE__ */ new WeakMap();
+  const trainingOffers = /* @__PURE__ */ new WeakMap();
   function dive(view, persona = lastPersona, recalling = recallActive) {
     lastPersona = persona;
     observe(view);
     const player = playerSnapshot(view);
     if (player.depth > 0 && player.depth < 10) {
-      const stamp = JSON.stringify([view.turn(), snapshotEpoch(), persona, recalling, returnReason, returnCommitted, breederLevel, Math.floor(now() / 1e3)]);
+      const fight = canTrain(view) && !recalling ? trainingOffers.get(snapshotIdentity(view)) ?? null : null;
+      const stamp = JSON.stringify([view.turn(), snapshotEpoch(), persona, recalling, returnReason, returnCommitted, breederLevel, fight, Math.floor(now() / 1e3)]);
       const cached = shallowCache.get(view);
       if (cached?.stamp === stamp) {
         if (lastDescentData !== null && !records.repeat("descent-decision", view.turn(), descentPolicy(persona).scale)) diagnostic("descent-decision", view, lastDescentData);
         return cached.value;
       }
       const route2 = checkedRoute(view, knownDownStairs(view, terrain));
-      const context = { terrain, facts: { observedDamage, quantile: riskQuantile(persona), monsters: [...remembered3.values()].map((entry) => entry.monster) } };
-      const frame = tacticalFrame(view, context);
-      const fights = monsterSnapshot(view).filter((monster) => monster.visible && !monster.asleep && steps(player.grid, monster.grid) <= AUTOFIGHT_REACH).flatMap((monster) => {
-        const encounter = assessEncounter(frame, monster, persona);
-        return encounter.useful && encounter.best !== null ? [encounter.best.forecast] : [];
-      }).sort((a, b) => a.loss.upper - b.loss.upper);
       const homeRoute = returnReason === null ? null : checkedRoute(view, upStairs(view));
       const trip = returnReason === null ? null : restockTrip(view, homeRoute?.length ?? Infinity);
       const result = assessShallowTravel({ ...view, player: () => player }, persona, {
         route: route2?.length ?? null,
         recover: safeDelay(view) && (player.hp < player.maxHp || player.cls !== "Blackguard" && player.sp < player.maxSp),
-        fight: fights[0] === void 0 ? null : { loss: fights[0].loss.upper, actions: fights[0].actions },
+        fight,
         explore: explorationStep(view, true, false) !== null,
         resupply: trip?.worthwhile === true ? trip : null,
         committed: returnCommitted,
@@ -9504,7 +9500,7 @@ function createJourney(terrain, unseenDanger, levelsPersist = () => false, now =
         blockers: [...descent.removed === null ? [] : [descent.removed], ...result.training.met ? [] : [result.training.name]],
         requirements: assessment(view, persona).requirements
       });
-      const value = { allowed: allowed2, selected: ready2, take: take2, route: route2, due: due2 };
+      const value = { allowed: allowed2, selected: ready2, take: take2, route: route2, due: due2, training: result.chosen === "fight" };
       shallowCache.set(view, { stamp, value });
       return value;
     }
@@ -9713,7 +9709,10 @@ function createJourney(terrain, unseenDanger, levelsPersist = () => false, now =
     town = departure.status(view, terrain, lastPersona, visited);
     return town.shopping;
   }
-  function apply(offers, view, persona, visited, recalling, widen = false, chosen = null) {
+  function canTrain(view) {
+    return returnReason === null && encounterExit === null && !breederLevel && !recallWaiting(view);
+  }
+  function apply(offers, view, persona, visited, recalling, widen = false, chosen = null, training) {
     widened = widen;
     footOffered = false;
     recallActive = recalling;
@@ -9731,6 +9730,7 @@ function createJourney(terrain, unseenDanger, levelsPersist = () => false, now =
       townVisited = visited;
       town = departure.status(view, terrain, persona, visited);
     }
+    if (training !== void 0) trainingOffers.set(snapshotIdentity(view), training);
     const diving = dive(view, persona, recalling);
     const home = returnReason !== null;
     const unfinished = player.depth > 0 && !home && !breederLevel && !dangerousFeeling && (expired || offers.some((offer) => offer.goal === "leave_level")) && explorationStep(view, true) !== null;
@@ -10180,7 +10180,8 @@ function createJourney(terrain, unseenDanger, levelsPersist = () => false, now =
       if (townTrip !== null && purchase.trip === townTrip.id) townTrip.purchases.push(purchase);
     },
     returning: () => returnReason !== null,
-    canTrain: (view) => returnReason === null && encounterExit === null && !breederLevel && !recallWaiting(view),
+    canTrain,
+    prefersTraining: (view) => shallowCache.get(view)?.value.training === true,
     apply,
     guarded,
     explore,
@@ -11326,6 +11327,7 @@ function manaSpend(mana, sp) {
 var FREE = { cost: 0, costNote: "nothing" };
 var huntCache = /* @__PURE__ */ new WeakMap();
 function safeHunt(s, persona, terrain) {
+  if (s.training !== void 0) return true;
   const cached = huntCache.get(s);
   if (cached?.persona === persona) return cached.useful;
   const useful = s.target !== null && s.unseenDamage === 0 && canReach(s.view, terrain, s.target.grid) && assessEncounter(tacticalFrame(s.view, combatContext(s)), s.target, persona).useful;
@@ -13317,7 +13319,7 @@ function createCharacterPlanner(options, character, records) {
     if (incoming > 0 && incoming >= s.view.player().hp && viable.length === 1) return { goal: viable[0].goal, why: viable[0].uncertain === true ? "the only feasible immediate escape" : "the only immediate survival option" };
     if (safetyOnly) return null;
     const ceiling = persona === null ? FORCED_RISK : persona.quirks.deathwish.on ? 1 : riskCeiling(persona);
-    const training = s.training === void 0 || incoming > 0 || !journey.canTrain(s.view) ? void 0 : attacks.find((offer) => offer.goal === s.training?.kind && offer.forecast?.viable === true && offer.risk <= ceiling && (offer.survival ?? 0) > 0);
+    const training = s.training === void 0 || incoming > 0 || !journey.prefersTraining(s.view) ? void 0 : attacks.find((offer) => offer.goal === s.training?.kind && offer.forecast?.viable === true && offer.risk <= ceiling && (offer.survival ?? 0) > 0);
     const routine = ROUTINE.map((goal) => offers.find((o) => o.goal === goal && o.routine === true)).find((o) => o !== void 0);
     if (routine !== void 0 && !(routine.goal === "wait" && training !== void 0) && !(explorationPressure > 0 && ["wait", "endure", "step_aside", "rest", "pick_up"].includes(routine.goal))) {
       if (routine.goal !== "wait" || byRules || persona === null || !waitCompetes(offers)) return { goal: routine.goal, why: "routine upkeep" };
@@ -13524,7 +13526,7 @@ function createCharacterPlanner(options, character, records) {
       noteFeeling(view);
       trainingTarget = null;
       let s = situationNow(view, true);
-      const training = s.unseenDamage === 0 && !s.swarming && s.hpShare >= escapeShare(persona, player.level) && journey.canTrain(view) && [player.status.poisoned, player.status.cut, player.status.blind, player.status.confused, player.status.afraid, player.status.stun].every((value) => value === 0) ? trainingEncounter(tacticalFrame(view, combatContext(s)), persona, (target) => !meleeBarred(s, target)) : null;
+      const training = player.depth > 0 && player.depth < 10 && monsters.some((monster) => monster.visible) && s.unseenDamage === 0 && !s.swarming && s.hpShare >= escapeShare(persona, player.level) && journey.canTrain(view) && [player.status.poisoned, player.status.cut, player.status.blind, player.status.confused, player.status.afraid, player.status.stun].every((value) => value === 0) ? trainingEncounter(tacticalFrame(view, combatContext(s)), persona, (target) => !meleeBarred(s, target)) : null;
       if (training !== null) {
         trainingTarget = { id: training.target.id, race: training.target.race, depth: player.depth };
         s = { ...s, target: training.target, training: training.attack };
@@ -13603,7 +13605,19 @@ function createCharacterPlanner(options, character, records) {
       const base = offersFor(s, cfg, terrain, persona, visitedShops, triedStudies, newLevel, recalling, widen, saving, badFeeling, aims, persona === null ? [] : grudgesNow(), flourishesNow(), options.strategy?.().storeMemory, options.strategy?.().homeStock, exploreExhausted, usableGoal("shop"), quietArrival, refusedWear, lootView(view), audit);
       const steered = options.strategy === void 0 ? base : steerOffers(base, view, options.strategy(), { recallActive: recalling, tripRisk: Math.max(0.02, exposure(s)) }, (goal2, criteria2, risk) => ({ goal: goal2, criteria: criteria2, risk }));
       const chosenHome = options.townCall?.() ?? null;
-      const offered = journey.apply(steered, view, persona, visitedShops, recalling, false, chosenHome);
+      const trainingCeiling = persona === null ? FORCED_RISK : persona.quirks.deathwish.on ? 1 : riskCeiling(persona);
+      const trainingOffer = steered.find((offer) => offer.goal === s.training?.kind && offer.forecast?.viable === true && offer.risk <= trainingCeiling && (offer.survival ?? 0) > 0 && usable(offer));
+      const fight = trainingOffer?.forecast;
+      const offered = journey.apply(
+        steered,
+        view,
+        persona,
+        visitedShops,
+        recalling,
+        false,
+        chosenHome,
+        fight === void 0 ? null : { loss: fight.scenarioLoss + (fight.recontact ?? 0), actions: fight.actions }
+      );
       let offers = offered.filter(usable);
       for (const goal2 of /* @__PURE__ */ new Set(["fight", "retreat", "phase", "shop", "descend", "rest", "eat", "explore", "step_aside", ...audit.keys(), ...offered.map((offer) => offer.goal)])) {
         const state2 = exclusion(goal2);
@@ -13622,8 +13636,8 @@ function createCharacterPlanner(options, character, records) {
           return `${monster.race} m${String(monster.id)} race_level=${String(monster.level)} grid=${key(monster.grid)} distance=${String(steps(player.grid, monster.grid))} ${monster.asleep ? "asleep" : "awake"} ${monster.visible ? "visible" : `remembered age=${String(turn - (s.lastSeen.get(monster.id) ?? turn))}`} HP=${hp.exact ? "known" : hp.prior ? "assumed" : "known-average"}:${hp.low.toFixed(1)}..${hp.high.toFixed(1)} damage=${monster.knownCombat?.blows.length || /\(\d+d\d+/.test(view.monsterRecall?.(monster.raceIndex)?.text ?? "") ? "known-blows" : "assumed"} mean/scenario=${forecast.mean.toFixed(1)}/${forecast.upper.toFixed(1)} status=${String(forecast.status)} unknown=${forecast.unknown.join(",") || "none"} active=${String(active2)} no_approach=${String(turn - since)}`;
         });
         const target = s.target;
-        const fight = target === null ? "no visible target within pursuit reach" : player.status.afraid > 0 ? "afraid" : meleeBarred(s, target) ? "melee barred by stationary or disabling contact" : !canReach(view, terrain, target.grid) ? "target has no route" : `target m${String(target.id)}; ${audit.get("fight") ?? "preconditions absent"}`;
-        return `Goal audit at turn ${String(turn)}, depth ${String(player.depth)}, position ${key(player.grid)}, HP ${String(player.hp)}: ${[...audit].map(([goal2, state2]) => `${goal2}=${state2}`).join("; ")}. Forecast creatures mean/scenario one=${one2.mean.toFixed(1)}/${one2.upper.toFixed(1)} two=${two2.mean.toFixed(1)}/${two2.upper.toFixed(1)} status=${String(two2.status)} unseen=${s.unseenDamage.toFixed(1)} patience=${String(threatMemoryTurns(persona, player.speed, options.speedEnergy))}; fight reason: ${fight}; threats: ${threats.join("; ") || "none"}.`;
+        const fight2 = target === null ? "no visible target within pursuit reach" : player.status.afraid > 0 ? "afraid" : meleeBarred(s, target) ? "melee barred by stationary or disabling contact" : !canReach(view, terrain, target.grid) ? "target has no route" : `target m${String(target.id)}; ${audit.get("fight") ?? "preconditions absent"}`;
+        return `Goal audit at turn ${String(turn)}, depth ${String(player.depth)}, position ${key(player.grid)}, HP ${String(player.hp)}: ${[...audit].map(([goal2, state2]) => `${goal2}=${state2}`).join("; ")}. Forecast creatures mean/scenario one=${one2.mean.toFixed(1)}/${one2.upper.toFixed(1)} two=${two2.mean.toFixed(1)}/${two2.upper.toFixed(1)} status=${String(two2.status)} unseen=${s.unseenDamage.toFixed(1)} patience=${String(threatMemoryTurns(persona, player.speed, options.speedEnergy))}; fight reason: ${fight2}; threats: ${threats.join("; ") || "none"}.`;
       };
       lastOfferAudit = auditText;
       const diving = journey.dive(view, persona, recalling);

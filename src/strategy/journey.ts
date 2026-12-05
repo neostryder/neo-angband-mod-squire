@@ -27,7 +27,7 @@ import type { Terrain } from "../terrain.js";
 import { recallItem, RECALL_FROM_DEPTH, shownName, PRICE_FLOOR } from "../town/needs.js";
 import { createDeparture, EARNING_LEASH, EARNING_TURNS } from "../town/departure.js";
 import { createExplorationPressure, createLevelPacing, diveSchedule, levelBudget, stairLeash, type ExplorationPressure } from "./pacing.js";
-import { deepDescentReady, unknownScrollReady, assessDescent, assessShallowTravel, HEALING_POTION, type PreparationSource, type Requirement, escapeReserve, inventoryFacts, missingPreparation as preparationAt, poisonRecovery, descentPolicy, supplies, supplyMargin, tripLight, shallowDiveChecks, shallowDiveReady } from "./readiness.js";
+import { deepDescentReady, unknownScrollReady, assessDescent, assessShallowTravel, HEALING_POTION, type PreparationSource, type Requirement, type ShallowTravelContext, escapeReserve, inventoryFacts, missingPreparation as preparationAt, poisonRecovery, descentPolicy, supplies, supplyMargin, tripLight, shallowDiveChecks, shallowDiveReady } from "./readiness.js";
 import { restockPlan, type RestockPlan } from "./judgment.js";
 import { stepsBand, turnsBand } from "../brain/bands.js";
 
@@ -1041,7 +1041,8 @@ export function createJourney(terrain: Terrain, unseenDanger?: (view: AgentView)
     return danger.upper > 0 || danger.status > 0;
   }
 
-  const shallowCache = new WeakMap<AgentView, { stamp: string; value: { allowed: boolean; selected: boolean; take: boolean; route: Loc[] | null; due: boolean } }>();
+  const shallowCache = new WeakMap<AgentView, { stamp: string; value: { allowed: boolean; selected: boolean; take: boolean; route: Loc[] | null; due: boolean; training: boolean } }>();
+  const trainingOffers = new WeakMap<object, ShallowTravelContext["fight"]>();
 
   /** The same permission drives offers, interruptions and each stair command. */
   function dive(view: AgentView, persona: Persona | null = lastPersona, recalling = recallActive) {
@@ -1049,22 +1050,19 @@ export function createJourney(terrain: Terrain, unseenDanger?: (view: AgentView)
     observe(view);
     const player = playerSnapshot(view);
     if (player.depth > 0 && player.depth < 10) {
-      const stamp = JSON.stringify([view.turn(), snapshotEpoch(), persona, recalling, returnReason, returnCommitted, breederLevel, Math.floor(now() / 1000)]);
+      const fight = canTrain(view) && !recalling ? trainingOffers.get(snapshotIdentity(view)) ?? null : null;
+      const stamp = JSON.stringify([view.turn(), snapshotEpoch(), persona, recalling, returnReason, returnCommitted, breederLevel, fight, Math.floor(now() / 1000)]);
       const cached = shallowCache.get(view);
       if (cached?.stamp === stamp) {
         if (lastDescentData !== null && !records.repeat("descent-decision", view.turn(), descentPolicy(persona).scale)) diagnostic("descent-decision", view, lastDescentData);
         return cached.value;
       }
       const route = checkedRoute(view, knownDownStairs(view, terrain));
-      const context = { terrain, facts: { observedDamage, quantile: riskQuantile(persona), monsters: [...remembered.values()].map((entry) => entry.monster) } };
-      const frame = tacticalFrame(view, context);
-      const fights = monsterSnapshot(view).filter((monster) => monster.visible && !monster.asleep && steps(player.grid, monster.grid) <= AUTOFIGHT_REACH)
-        .flatMap((monster) => { const encounter = assessEncounter(frame, monster, persona); return encounter.useful && encounter.best !== null ? [encounter.best.forecast] : []; }).sort((a, b) => a.loss.upper - b.loss.upper);
       const homeRoute = returnReason === null ? null : checkedRoute(view, upStairs(view));
       const trip = returnReason === null ? null : restockTrip(view, homeRoute?.length ?? Infinity);
       const result = assessShallowTravel({ ...view, player: () => player }, persona, { route: route?.length ?? null,
         recover: safeDelay(view) && (player.hp < player.maxHp || player.cls !== "Blackguard" && player.sp < player.maxSp),
-        fight: fights[0] === undefined ? null : { loss: fights[0].loss.upper, actions: fights[0].actions },
+        fight,
         explore: explorationStep(view, true, false) !== null,
         resupply: trip?.worthwhile === true ? trip : null,
         committed: returnCommitted, stairPermission: stairAllowed(view, true), recalling, minutes: depthMinutes(view) });
@@ -1077,7 +1075,7 @@ export function createJourney(terrain: Terrain, unseenDanger?: (view: AgentView)
       const take = ready && (immediateDive || shallowDiveReady(view, player.depth + 1, persona) || due);
       diagnostic("descent-decision", view, { destination: player.depth + 1, decision: result.chosen, allowed, routeChecked: route !== null, candidates: result.candidates.map((row) => [row.action, row.cost, row.removed]),
         weights: result.weights, debt: result.debt, training: result.training, blockers: [...(descent.removed === null ? [] : [descent.removed]), ...(result.training.met ? [] : [result.training.name])], requirements: assessment(view, persona).requirements });
-      const value = { allowed, selected: ready, take, route, due };
+      const value = { allowed, selected: ready, take, route, due, training: result.chosen === "fight" };
       shallowCache.set(view, { stamp, value });
       return value;
     }
@@ -1316,7 +1314,11 @@ export function createJourney(terrain: Terrain, unseenDanger?: (view: AgentView)
     return town.shopping;
   }
 
-  function apply(offers: readonly Offer[], view: AgentView, persona: Persona | null, visited: ReadonlySet<number>, recalling: boolean, widen = false, chosen: string | RestockPlan | null = null): Offer[] {
+  function canTrain(view: AgentView): boolean {
+    return returnReason === null && encounterExit === null && !breederLevel && !recallWaiting(view);
+  }
+
+  function apply(offers: readonly Offer[], view: AgentView, persona: Persona | null, visited: ReadonlySet<number>, recalling: boolean, widen = false, chosen: string | RestockPlan | null = null, training?: ShallowTravelContext["fight"]): Offer[] {
     widened = widen;
     footOffered = false;
     recallActive = recalling;
@@ -1335,6 +1337,7 @@ export function createJourney(terrain: Terrain, unseenDanger?: (view: AgentView)
       townVisited = visited;
       town = departure.status(view, terrain, persona, visited);
     }
+    if (training !== undefined) trainingOffers.set(snapshotIdentity(view), training);
     const diving = dive(view, persona, recalling);
     const home = returnReason !== null;
     const unfinished = player.depth > 0 && !home && !breederLevel && !dangerousFeeling && (expired || offers.some((offer) => offer.goal === "leave_level")) && explorationStep(view, true) !== null;
@@ -1791,6 +1794,6 @@ export function createJourney(terrain: Terrain, unseenDanger?: (view: AgentView)
     pressure = exploration.observe(view, persona, !recovering && playerSnapshot(view).hp >= playerSnapshot(view).maxHp * descentPolicy(persona).hpShare && safeDelay(view));
     return pressure;
   }, noteCommand, needsTownShopping, townTripId: () => townTrip?.id ?? null, purchased(purchase: TownPurchase) { if (townTrip !== null && purchase.trip === townTrip.id) townTrip.purchases.push(purchase); }, returning: () => returnReason !== null,
-  canTrain: (view: AgentView) => returnReason === null && encounterExit === null && !breederLevel && !recallWaiting(view),
+  canTrain, prefersTraining: (view: AgentView) => shallowCache.get(view)?.value.training === true,
   apply, guarded, explore, emergency, watchdog, stairCommand, canStair, canLeave, canExplore: (view: AgentView, wide = widened) => explorationStep(view, wide) !== null, safeDelay, checkedRoute, leashed, fetchView, blocked, breederExit, exitWay, searching, searchingNow, depthMinutes, schedule, firstStair, refreshReturn, dive, preparation: missingPreparation, exitFailure: () => routeFailure };
 }
