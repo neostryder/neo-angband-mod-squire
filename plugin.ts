@@ -39,7 +39,7 @@
  * is one thing driving it and one thing that believes it is.
  */
 
-import type { Api2ControllerContext, Api2InputState, Api2ModDefinition, ModApi2 } from "@rpgm-tools/neo-angband-mod-sdk";
+import type { Api2InputState, Api2ModDefinition, ModApi2 } from "@rpgm-tools/neo-angband-mod-sdk";
 import { createSquire } from "./src/squire.js";
 import { runtime, type Runtime } from "./src/runtime.js";
 import { attachSquire } from "./src/attach.js";
@@ -51,24 +51,6 @@ import type { Terrain } from "./src/terrain.js";
 import { contentTerrain } from "./src/host-adapter-api2.js";
 import { createBridge, type Bridge } from "./src/api2/host.js";
 import { createTick, type Tick } from "./src/api2/controller.js";
-
-/** The autoplayer mark on a save (NOSCORE_BORG): this character was handed to an autoplayer at some point. */
-const NOSCORE_BORG = 0x0020;
-
-/**
- * Whether this character has already handed the keyboard to an autoplayer.
- *
- * Enabling a mod and giving away the keyboard are different decisions. The host
- * owns the second one: Ctrl-Z warns, confirms, marks the save and reloads. Squire
- * offers to play only once that permanent mark is set, so installing it does
- * nothing at all to a character until the player asks it to, and a character
- * that has run an autoplayer before is offered it again through the host's own
- * confirmation rather than silently.
- */
-function characterAlreadyAutoplayed(context: Api2ControllerContext): boolean {
-  const state = context.engine?.state as { readonly actor?: { readonly player?: { readonly noscore?: number } } } | undefined;
-  return ((state?.actor?.player?.noscore ?? 0) & NOSCORE_BORG) !== 0;
-}
 
 /** What one running mod holds: the bridge to the game, the runtime built over it, and the decision tick. */
 interface Running {
@@ -125,7 +107,7 @@ async function begin(mod: ModApi2): Promise<Running | null> {
 }
 
 const definition: Api2ModDefinition = {
-  api: ">=2.0.0 <3.0.0",
+  api: ">=2.7.0 <3.0.0",
 
   /* Stored preferences keep the shape they had before the move to API 2. */
   prefs: { version: 1, migrate: (value) => value },
@@ -151,7 +133,7 @@ const definition: Api2ModDefinition = {
 
   /* Offer to play only when this character was handed to an autoplayer before, was armed from Squire's title row, or is the roll-on heir the birth presenter marked. */
   armed(context) {
-    return context.armed || characterAlreadyAutoplayed(context) || takeRollOn(sessionMarks(), Date.now(), HEIR_KEY);
+    return context.armed || takeRollOn(sessionMarks(), Date.now(), HEIR_KEY);
   },
 
   /* Roll-on: accepts the one creation Squire asked for after a death, and

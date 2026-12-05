@@ -5,11 +5,11 @@
     "id": "squire",
     "name": "Squire",
     "version": "0.2.0",
-    "api": ">=2.0.0 <3.0.0",
+    "api": ">=2.7.0 <3.0.0",
     "runtime": "in-process",
     "engine": {
       "range": ">=1.23.0-beta.5",
-      "because": "Squire targets mod API 2.7.0, which ships with Neo Angband 1.23.0-beta.5."
+      "because": "Squire uses the controller arming snapshot from mod API 2.7.0, which ships with Neo Angband 1.23.0-beta.5."
     },
     "dependencies": {
       "required": {
@@ -35,7 +35,6 @@
       "state:turn.read",
       "state:messages.read",
       "state:interaction.read",
-      "engine:access",
       "input:controller",
       "input:intent",
       "input:prompt.reply",

@@ -8,8 +8,6 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { Api2ControllerContext, Api2InputState, ModApi2 } from "@rpgm-tools/neo-angband-mod-sdk";
 import plugin from "./plugin.js";
 
-const NOSCORE_BORG = 0x0020;
-
 const ok = <T,>(value: T) => Promise.resolve({ ok: true as const, value });
 const refused = () => Promise.resolve({ ok: false as const, reason: "unavailable" as const, message: "no game" });
 
@@ -66,9 +64,8 @@ function build(options: { withRecords?: boolean; flags?: Record<string, boolean>
   return { mod, logged, registered, submitted };
 }
 
-function context(overrides: Partial<Api2ControllerContext> & { noscore?: number } = {}): Api2ControllerContext {
-  const { noscore, ...rest } = overrides;
-  return { id: "squire", flags: {}, armed: false, engine: { state: { actor: { player: { noscore: noscore ?? 0 } } } }, ...rest } as unknown as Api2ControllerContext;
+function context(armed: boolean): Api2ControllerContext {
+  return { id: "squire", flags: {}, settings: {}, armed };
 }
 
 let started: Built | undefined;
@@ -85,20 +82,15 @@ async function start(options: Parameters<typeof build>[0] = {}): Promise<Built> 
 
 describe("the Squire plugin", () => {
   it("declines the keyboard on a character that has never handed it over", () => {
-    expect(plugin.armed?.(context({ noscore: 0 }))).toBe(false);
+    expect(plugin.armed?.(context(false))).toBe(false);
   });
 
-  it("offers to play once the character carries the autoplayer mark", () => {
-    expect(plugin.armed?.(context({ noscore: NOSCORE_BORG }))).toBe(true);
-  });
-
-  it("offers to play on a new character started with Squire armed", () => {
-    expect(plugin.armed?.(context({ armed: true }))).toBe(true);
-    expect(plugin.armed?.(context({ armed: false }))).toBe(false);
+  it("offers to play when the host reports an armed character without engine access", () => {
+    expect(plugin.armed?.(context(true))).toBe(true);
   });
 
   it("is an API 2 definition that declares no hooks, because it changes no rule", () => {
-    expect(plugin.api).toBe(">=2.0.0 <3.0.0");
+    expect(plugin.api).toBe(">=2.7.0 <3.0.0");
     expect(Object.keys(plugin).sort()).toEqual(["api", "armed", "birth", "controller", "prefs", "start", "stop"]);
   });
 
