@@ -62,7 +62,7 @@ import type { Aim } from "../strategy/aims.js";
 import type { StoreMemory } from "../town/memory.js";
 import { activationUse, attackDescription, attackOptions, breatherInSight, buffUse, targetHp, deviceHealUse, healingAmount, healingStatus, healingPotion, healingSpell, resistUse, type AttackContext, type AttackOutcome, type CombatUse } from "./combat-kit.js";
 import { rubbleDirection, trapDirection } from "./hazards.js";
-import { floorTarget, junkInPack, launcherResupply, packFull, stillWorthIt } from "./items.js";
+import { floorAmmunitionIndex, floorTarget, junkInPack, launcherResupply, packFull, stillWorthIt } from "./items.js";
 import { arrivalFeeling, badLevelFeeling, lootOnlyFeeling } from "./level-feel.js";
 import { fearedBand, feelingBelief, feelingLog, feelingToward, nudgeGrudges, type Feeling } from "../learning/grudges.js";
 import { priceGoal, type GoalGateMode, type RegretRecord } from "./regret.js";
@@ -3212,7 +3212,10 @@ function createCharacterPlanner(options: GoalPlannerOptions, character: number, 
         return once("eat", view, (ctx) => (food === undefined ? null : ctx.act.eat(food.handle)));
       }
       case "pick_up":
-        return once("pick up", view, (ctx) => ctx.act.pickup());
+        return once("pick up", view, (ctx) => {
+          const floor = floorAmmunitionIndex(ctx.view, personaOf());
+          return floor === null ? ctx.act.pickup() : { code: "pickup", args: { floor } };
+        });
       case "fetch":
         return (() => {
           const saving = savingFor(view);
@@ -3224,7 +3227,8 @@ function createCharacterPlanner(options: GoalPlannerOptions, character: number, 
             const here = ctx.view.player().grid;
             if (here.x === loot.at.x && here.y === loot.at.y) {
               grabbed = true;
-              return ctx.act.pickup();
+              const floor = floorAmmunitionIndex(ctx.view, personaOf());
+              return floor === null ? ctx.act.pickup() : { code: "pickup", args: { floor } };
             }
             const engine = engineTravel(ctx, [loot.at], { run: true });
             if (engine !== null) return engine;

@@ -79,6 +79,7 @@ Fixed.
 
 ### Fixed
 - [Visible] [Balance] A Ranger who is short of ammunition before a shallow descent now picks up known ammunition that fits the equipped launcher when a checked route leads to it.
+- [Visible] [Balance] When a Ranger is recovering ammunition, Squire can now pick out the ammunition that fits its launcher from a known pile of several objects.
 - [Visible] Squire's diagnostic log now says when an unsafe wait or an unresolved encounter is holding back a descent.
 - [Visible] [Balance] A confused Squire standing on an up stair in the dungeon now takes it when a monster is awake beside it and a cure would still leave it in danger. If the cure looks good enough, the Squire uses that first.
 - [Visible] [Balance] Squire now buys the amount it planned, up to the store's maximum, and counts bought scrolls and potions even when the shop's label says {unseen}.

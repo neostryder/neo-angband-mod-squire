@@ -117,6 +117,14 @@ export function launcherResupply(view: AgentView, persona: Persona | null): Ammu
   return (name) => worn.some((launcher) => launcher !== null && firesMissile(launcher, name));
 }
 
+export function floorAmmunitionIndex(view: AgentView, persona: Persona | null): number | null {
+  if (hungry(view)) return null;
+  const ammunition = launcherResupply(view, persona);
+  if (ammunition === null) return null;
+  const { x, y } = view.player().grid;
+  return view.floorItems(x, y).find((item) => item.floorIndex !== undefined && ammunition(shownName(item) ?? ""))?.floorIndex ?? null;
+}
+
 /**
  * What one floor object from the live floor list is worth. `strict` reads an
  * unknown flavour as unknown; without it the judgement is the older one, which

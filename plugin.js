@@ -5860,6 +5860,13 @@ function launcherResupply(view, persona) {
   const worn = view.equipment().map((item) => item === null ? null : shownName2(item));
   return (name) => worn.some((launcher) => launcher !== null && firesMissile(launcher, name));
 }
+function floorAmmunitionIndex(view, persona) {
+  if (hungry(view)) return null;
+  const ammunition = launcherResupply(view, persona);
+  if (ammunition === null) return null;
+  const { x, y } = view.player().grid;
+  return view.floorItems(x, y).find((item) => item.floorIndex !== void 0 && ammunition(shownName2(item) ?? ""))?.floorIndex ?? null;
+}
 function judge(view, at, item, strict = false, ammunition = null) {
   const name = shownName2(item) ?? item.label;
   const unknown = strict && unknownFlavour(item.tval, name);
@@ -13144,7 +13151,10 @@ function createCharacterPlanner(options, character, records) {
         return once("eat", view, (ctx) => food === void 0 ? null : ctx.act.eat(food.handle));
       }
       case "pick_up":
-        return once("pick up", view, (ctx) => ctx.act.pickup());
+        return once("pick up", view, (ctx) => {
+          const floor = floorAmmunitionIndex(ctx.view, personaOf());
+          return floor === null ? ctx.act.pickup() : { code: "pickup", args: { floor } };
+        });
       case "fetch":
         return (() => {
           const saving = savingFor(view);
@@ -13156,7 +13166,8 @@ function createCharacterPlanner(options, character, records) {
             const here = ctx.view.player().grid;
             if (here.x === loot.at.x && here.y === loot.at.y) {
               grabbed = true;
-              return ctx.act.pickup();
+              const floor = floorAmmunitionIndex(ctx.view, personaOf());
+              return floor === null ? ctx.act.pickup() : { code: "pickup", args: { floor } };
             }
             const engine = engineTravel(ctx, [loot.at], { run: true });
             if (engine !== null) return engine;

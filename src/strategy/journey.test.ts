@@ -2506,7 +2506,7 @@ function rangerResupply(floorName: string) {
     player: { cls: "Ranger", depth: 0, maxDepth: 3, level: 4, maxLevel: 4, hp: 40, maxHp: 40, gold: 8 },
     worn: ["a Short Bow", "a Wooden Torch (5000 turns)"],
     pack: RANGER_KIT,
-    floor: [{ x: 2, y: 3, name: "a Ration of Food" }, { x: 4, y: 2, name: floorName }],
+    floor: [{ x: 2, y: 3, name: "a Ration of Food" }, { x: 4, y: 2, name: "a Cloak [1,+0]" }, { x: 4, y: 2, name: floorName }],
     stores: [generalShelf()],
   });
   const planner = createGoalPlanner({
@@ -2527,8 +2527,9 @@ function rangerResupply(floorName: string) {
   w.advance(20);
   lines.length = 0;
   const decision = planner.rules!(w.view, "Squire plays by its own rules.");
-  const command = "plan" in decision ? decision.plan.step(w.view, w.act) : null;
-  return { w, lines, command };
+  const plan = "plan" in decision ? decision.plan : null;
+  const command = plan?.step(w.view, w.act) ?? null;
+  return { w, lines, command, plan };
 }
 
 describe("shallow ranger ammunition", () => {
@@ -2544,7 +2545,7 @@ describe("shallow ranger ammunition", () => {
   });
 
   it("walks to checked arrows when the seen shelf cannot fund the launcher", () => {
-    const { w, lines, command } = rangerResupply("12 Arrows (1d4)");
+    const { w, lines, command, plan } = rangerResupply("12 Arrows (1d4)");
     const persona = defaultPersona();
     const short = supplyNeeds(w.view, readPack(w.view), persona).filter((need) => need.have < need.want && need.kind !== "recall");
     expect(short.map((need) => need.kind)).toEqual(["ammo"]);
@@ -2561,6 +2562,12 @@ describe("shallow ranger ammunition", () => {
     expect(removedAction(town, "resupply")).toBe("no-affordable-unmet-purchases");
     expect(command, lines.filter((line) => line.startsWith("goal:")).join(" | ")).toEqual({ code: "walk", dir: 6 });
     expect(lines.some((line) => line.startsWith("goal: fetch"))).toBe(true);
+    w.moveTo({ x: 3, y: 2 });
+    w.advance(10);
+    expect(plan?.step(w.view, w.act)).toEqual({ code: "walk", dir: 6 });
+    w.moveTo({ x: 4, y: 2 });
+    w.advance(10);
+    expect(plan?.step(w.view, w.act)).toEqual({ code: "pickup", args: { floor: 1 } });
     w.setPack([...RANGER_KIT, "12 Arrows (1d4)"]);
     expect(offensiveShortfall(w.view, persona)).toBeNull();
   });
