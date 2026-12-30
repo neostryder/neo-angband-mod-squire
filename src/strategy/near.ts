@@ -18,7 +18,7 @@ import { recallItem, shownName } from "../town/needs.js";
 import { neededEntrances } from "../town/plan.js";
 import type { HomeStock } from "../town/home.js";
 import type { StoreMemory } from "../town/memory.js";
-import { createJourney } from "./journey.js";
+import { createJourney, OPEN_DEPTH, type DecisionPolicy } from "./journey.js";
 import { descentGaps, restRestoresMana, supplyMargin } from "./readiness.js";
 import type { Aim } from "./aims.js";
 
@@ -54,6 +54,8 @@ export interface NearEnd {
 }
 
 export interface NearFacts {
+  /** The rules the planner decides by, so a goal names a way down exactly when the planner would offer it. */
+  readonly policy?: DecisionPolicy;
   readonly terrain: Terrain | null;
   readonly persona: Persona | null;
   readonly aims: readonly Aim[];
@@ -111,13 +113,19 @@ function dangerousUnique(view: AgentView): boolean {
   return dangerousUniquesInView(view).length > 0;
 }
 
-function journeyKeeps(view: AgentView, terrain: Terrain, persona: Persona | null, goal: "explore" | "descend"): boolean {
+function openTo(view: AgentView, facts: NearFacts): boolean { return facts.policy === "open" && view.player().depth <= OPEN_DEPTH; }
+
+function journeyKeeps(view: AgentView, terrain: Terrain, facts: NearFacts, goal: "explore" | "descend"): boolean {
   const journey = createJourney(terrain);
-  const kept = journey.apply([
-    { goal: "explore", criteria: "Explore this level.", risk: 0.1 },
-    { goal: "descend", criteria: "Take the stairs down.", risk: 0.1 },
-  ], view, persona, new Set(), false);
-  return kept.some((offer) => offer.goal === goal);
+  const offers = [
+    { goal: "explore" as const, criteria: "Explore this level.", risk: 0.1 },
+    { goal: "descend" as const, criteria: "Take the stairs down.", risk: 0.1 },
+  ];
+  if (openTo(view, facts)) {
+    journey.setPolicy("open");
+    return journey.openOffers(offers, view, facts.persona, new Set(), false, null).offers.some((offer) => offer.goal === goal);
+  }
+  return journey.apply(offers, view, facts.persona, new Set(), false).some((offer) => offer.goal === goal);
 }
 
 function shopsWanted(view: AgentView, facts: NearFacts): boolean {
@@ -130,8 +138,8 @@ function shopsWanted(view: AgentView, facts: NearFacts): boolean {
 
 function downOpen(view: AgentView, facts: NearFacts): boolean {
   if (facts.terrain === null) return true;
-  if (descentGaps(view, view.player().depth + 1).hard.length > 0) return false;
-  return journeyKeeps(view, facts.terrain, facts.persona, "descend");
+  if (!openTo(view, facts) && descentGaps(view, view.player().depth + 1).hard.length > 0) return false;
+  return journeyKeeps(view, facts.terrain, facts, "descend");
 }
 
 function candidate(kind: NearKind): NearCandidate {
@@ -152,9 +160,9 @@ function recallTurns(view: AgentView): number | null {
 export function nearCandidates(view: AgentView, facts: NearFacts): NearCandidate[] {
   const player = view.player();
   const out: NearCandidate[] = [];
-  if (facts.terrain !== null && frontiers(view, facts.terrain).length > 0 && journeyKeeps(view, facts.terrain, facts.persona, "explore")) out.push(candidate("explore"));
+  if (facts.terrain !== null && frontiers(view, facts.terrain).length > 0 && journeyKeeps(view, facts.terrain, facts, "explore")) out.push(candidate("explore"));
   if (hurt(view) && !awake(view)) out.push(candidate("rest"));
-  if (facts.terrain !== null && descentGaps(view, player.depth + 1).hard.length === 0 && journeyKeeps(view, facts.terrain, facts.persona, "descend")) out.push(candidate("down"));
+  if (facts.terrain !== null && downOpen(view, facts)) out.push(candidate("down"));
   const danger: LeaveDanger | null = dangerousLevelFeeling(view.messages()) !== null ? "feeling" : dangerousUnique(view) ? "unique" : null;
   if (danger !== null) out.push({ ...candidate("leave"), detail: DANGER_NOW[danger], danger });
   if (player.depth > 0 && recallItem(view) !== null && supplyMargin(view) !== null && canRead(view)) out.push(candidate("recall"));
@@ -188,7 +196,7 @@ export function nearEnded(kind: NearKind, view: AgentView, facts: NearFacts): Ne
       if (left) return { end: "abandoned", reason: "the character left the level" };
       if (facts.terrain === null) return null;
       if (frontiers(view, facts.terrain).length === 0) return { end: "met", reason: "the level has no unexplored frontier" };
-      if (!journeyKeeps(view, facts.terrain, facts.persona, "explore")) return { end: "met", reason: "the explore offer is gone" };
+      if (!journeyKeeps(view, facts.terrain, facts, "explore")) return { end: "met", reason: "the explore offer is gone" };
       return null;
     case "rest":
       if (full(view)) return { end: "met", reason: "hit points and spell points are full" };

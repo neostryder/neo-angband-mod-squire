@@ -30,6 +30,25 @@ import { createExplorationPressure, createLevelPacing, diveSchedule, levelBudget
 import { deepDescentReady, unknownScrollReady, assessDescent, assessShallowTravel, HEALING_POTION, type PreparationSource, type Requirement, type ShallowTravelContext, escapeReserve, inventoryFacts, missingPreparation as preparationAt, offensiveShortfall, poisonRecovery, descentPolicy, restRestoresMana, supplies, supplyMargin, tripLight, shallowDiveChecks, shallowDiveReady } from "./readiness.js";
 import { restockPlan, type RestockPlan } from "./judgment.js";
 import { stepsBand, turnsBand } from "../brain/bands.js";
+import { descentCosts, type DescentExposure } from "../decision/descent.js";
+import type { Cost } from "../decision/candidates.js";
+
+/** Which rules decide what may be offered. `open` lists what is legal and prices the rest; `legacy` also hides what it thinks unwise. */
+export type DecisionPolicy = "open" | "legacy";
+/** The deepest level the open policy covers. Below it the earlier policy still decides. */
+export const OPEN_DEPTH = 4;
+/** Game turns for which turning back on a staircase counts against doing it again. */
+const TURNING_BACK_WINDOW = 5000;
+
+/** Why no walk to a place was approved. Danger passes, unknown ground can be explored and a wall stays, so they are told apart. */
+export type RouteCause = "condition" | "unexplained hits" | "unknown ground" | "no way through" | "too far" | "danger now";
+
+export interface RouteAssessment {
+  readonly route: readonly Loc[] | null;
+  readonly cause: RouteCause | null;
+  readonly failure: string | null;
+  readonly exposure: DescentExposure;
+}
 
 const OPTIONAL: ReadonlySet<Goal> = new Set(["explore", "fetch", "pick_up", "tunnel"]);
 
@@ -141,6 +160,10 @@ export function createJourney(terrain: Terrain, unseenDanger?: (view: AgentView)
   let breederArrival: string | null = null;
   let exitTarget: Loc | null = null;
   let routeFailure: string | null = null;
+  let routeCause: RouteCause | null = null;
+  let routeExposure: DescentExposure = { loss: 0, wakes: 0 };
+  let policy: DecisionPolicy = "legacy";
+  const isOpen = (view: AgentView): boolean => policy === "open" && playerSnapshot(view).depth <= OPEN_DEPTH;
   let depthAt: number | null = null;
   let deepest = 0;
   let clockTurn = -1;
@@ -184,6 +207,7 @@ export function createJourney(terrain: Terrain, unseenDanger?: (view: AgentView)
   let arrivalStair: { depth: number; from: number; grid: string; turn: number } | null = null;
   let crossed: { from: number; to: number } | null = null;
   const flips: number[] = [];
+  const turnedBack: number[] = [];
   let encounterExit: { depth: number; turn: number; safeSince: number | null; failedRetreat: boolean } | null = null;
   let escapeStep: { goal: Goal; turn: number; hp: number; depth: number } | null = null;
 
@@ -225,10 +249,18 @@ export function createJourney(terrain: Terrain, unseenDanger?: (view: AgentView)
     const destination = player.depth + (down ? 1 : -1);
     if (recallWaiting(view)) return stairDanger(view);
     while (flips.length > 0 && now() - flips[0]! >= 60000 * descentPolicy(lastPersona).scale) flips.shift();
-    const reversalExhausted = crossed?.from === destination && crossed.to === player.depth && flips.length >= descentPolicy(lastPersona).reversals;
+    const reversalExhausted = !isOpen(view) && crossed?.from === destination && crossed.to === player.depth && flips.length >= descentPolicy(lastPersona).reversals;
     const justArrived = arrivalStair?.depth === player.depth && arrivalStair.from === destination &&
       arrivalStair.grid === key(player.grid) && view.turn() <= arrivalStair.turn;
     return !reversalExhausted && !justArrived || stairDanger(view);
+  }
+
+  /** Going straight back over the same stairs again and again gets nowhere, so each recent return makes the next one dearer. */
+  function turningBack(view: AgentView, down: boolean): Cost[] {
+    const player = playerSnapshot(view);
+    if (crossed?.from !== player.depth + (down ? 1 : -1) || crossed.to !== player.depth) return [];
+    const recent = turnedBack.filter((turn) => view.turn() >= turn && view.turn() - turn <= TURNING_BACK_WINDOW).length;
+    return recent === 0 ? [] : [{ kind: "back and forth", amount: Math.min(1.2, 0.3 * recent), note: `the character has turned back on these stairs ${String(recent)} time${recent === 1 ? "" : "s"} lately` }];
   }
 
   function stairCommand(view: AgentView, command: AgentCommand | null): AgentCommand | null {
@@ -779,8 +811,10 @@ export function createJourney(terrain: Terrain, unseenDanger?: (view: AgentView)
     const growing = breederCounts.some((sample) => sample.count > 0 && count - sample.count >= Math.ceil(1 + 2 * boldness + patience) &&
       view.turn() - sample.turn >= actionTurns * (1 + 4 * patience));
     if (breederCounts.at(-1)?.turn !== view.turn()) breederCounts.push({ turn: view.turn(), count });
-    if (player.depth > 0 && (growing || fastPackOverwhelms(view, persona))) breederLevel = true;
-    if (player.depth > 0 && breedersOverwhelm(view, terrain, lastPersona, observedDamage)) breederLevel = true;
+    /* Under the open policy a level counts as overrun by the same measure for everyone. */
+    const judge = isOpen(view) ? null : persona;
+    if (player.depth > 0 && (growing || fastPackOverwhelms(view, judge))) breederLevel = true;
+    if (player.depth > 0 && breedersOverwhelm(view, terrain, judge, observedDamage)) breederLevel = true;
     return breederLevel;
   }
 
@@ -808,10 +842,11 @@ export function createJourney(terrain: Terrain, unseenDanger?: (view: AgentView)
       arrivalStair = null;
       crossed = null;
       flips.length = 0;
+      turnedBack.length = 0;
     }
     if (pendingStair !== null && pendingStair.depth !== player.depth) {
       if (player.depth === pendingStair.depth + (pendingStair.down ? 1 : -1)) {
-        if (crossed?.from === player.depth && crossed.to === pendingStair.depth) flips.push(now());
+        if (crossed?.from === player.depth && crossed.to === pendingStair.depth) { flips.push(now()); turnedBack.push(view.turn()); if (turnedBack.length > 10) turnedBack.shift(); }
         crossed = { from: pendingStair.depth, to: player.depth };
         arrivalStair = { depth: player.depth, from: pendingStair.depth, grid: key(player.grid), turn };
       }
@@ -1056,11 +1091,38 @@ export function createJourney(terrain: Terrain, unseenDanger?: (view: AgentView)
   const shallowCache = new WeakMap<AgentView, { stamp: string; value: { allowed: boolean; selected: boolean; take: boolean; route: Loc[] | null; due: boolean; training: boolean; reassess: boolean } }>();
   const trainingOffers = new WeakMap<object, ShallowTravelContext["fight"]>();
 
+  function assessRoute(view: AgentView, goals: readonly Loc[]): RouteAssessment {
+    const route = checkedRoute(view, goals);
+    return { route, cause: route === null ? routeCause : null, failure: route === null ? routeFailure : null, exposure: route === null ? { loss: 0, wakes: 0 } : routeExposure };
+  }
+
+  const openCache = new WeakMap<AgentView, { stamp: string; value: { why: string | null; path: RouteAssessment; costs: readonly Cost[] } }>();
+
+  /** Whether the stairs down can be taken at all, and what taking them would cost. Prudence shows up only in the costs. */
+  function assessOpenDescent(view: AgentView, recalling: boolean): { why: string | null; path: RouteAssessment; costs: readonly Cost[] } {
+    const stamp = JSON.stringify([view.turn(), snapshotEpoch(), recalling, returnReason, returnCommitted, breederLevel]);
+    const cached = openCache.get(view);
+    if (cached?.stamp === stamp) return cached.value;
+    const player = playerSnapshot(view);
+    const stock = supplies(view);
+    const path = assessRoute(view, knownDownStairs(view, terrain));
+    const why = player.dead ? "the character is dead" : player.status.paralyzed > 0 ? "the character cannot act" : !stock.workingLight && !stock.lastingLight ? "the character has no working light"
+      : recalling || recallWaiting(view) && !stairDanger(view) ? "a Word of Recall is under way" : !stairAllowed(view, true) ? "the limit on going back and forth on stairs holds" : path.route === null ? path.failure ?? "no checked way to the stairs" : null;
+    const costs = why === null && path.route !== null ? [...descentCosts(view, { steps: path.route.length, exposure: path.exposure, minutes: depthMinutes(view), trip: returnReason === null ? null : `the character means to go to town first for ${returnReason}` }), ...turningBack(view, true)] : [];
+    const value = { why, path, costs };
+    openCache.set(view, { stamp, value });
+    return value;
+  }
+
   /** The same permission drives offers, interruptions and each stair command. */
   function dive(view: AgentView, persona: Persona | null = lastPersona, recalling = recallActive) {
     lastPersona = persona;
     observe(view);
     const player = playerSnapshot(view);
+    if (isOpen(view)) {
+      const { why, path } = assessOpenDescent(view, recalling);
+      return { allowed: why === null, selected: why === null, take: false, route: path.route === null ? null : [...path.route], due: false, training: false, reassess: false };
+    }
     if (player.depth > 0 && player.depth < 10) {
       const fight = canTrain(view) && !recalling ? trainingOffers.get(snapshotIdentity(view)) ?? null : null;
       const stamp = JSON.stringify([view.turn(), snapshotEpoch(), persona, recalling, returnReason, returnCommitted, breederLevel, encounterExit !== null, fight, Math.floor(now() / 1000)]);
@@ -1138,25 +1200,30 @@ export function createJourney(terrain: Terrain, unseenDanger?: (view: AgentView)
 
   function checkedRoute(view: AgentView, goals: readonly Loc[], recovering = false): Loc[] | null {
     const player = playerSnapshot(view);
+    const open = isOpen(view);
     routeFailure = null;
-    const fail = (why: string): null => { routeFailure = why; return null; };
-    if (player.status.poisoned > 0 && (view.apiVersion.startsWith("2.") ? 3 : player.status.poisoned) >= player.hp && !monsterSnapshot(view).some((monster) => monster.visible && !monster.asleep) && !(unseenDanger?.(view) ?? view.turn() <= unseenUntil)) return fail("carried poison exhausts HP without a contact benefit");
+    routeCause = null;
+    routeExposure = { loss: 0, wakes: 0 };
+    const fail = (why: string, cause: RouteCause = "danger now"): null => { routeFailure = why; routeCause = cause; return null; };
+    if (player.status.poisoned > 0 && (view.apiVersion.startsWith("2.") ? 3 : player.status.poisoned) >= player.hp && !monsterSnapshot(view).some((monster) => monster.visible && !monster.asleep) && !(unseenDanger?.(view) ?? view.turn() <= unseenUntil)) return fail("carried poison exhausts HP without a contact benefit", "condition");
     if (goals.some((grid) => key(grid) === key(player.grid))) return [];
-    if (player.status.blind > 0 || player.status.confused > 0 || (unseenDanger?.(view) ?? view.turn() <= unseenUntil)) return fail("blindness, confusion or an unexplained hit prevents a checked walk");
+    if (player.status.blind > 0 || player.status.confused > 0 || (unseenDanger?.(view) ?? view.turn() <= unseenUntil)) return fail("blindness, confusion or an unexplained hit prevents a checked walk", player.status.blind > 0 || player.status.confused > 0 ? "condition" : "unexplained hits");
     const threats = [...remembered.values()].filter((entry) => view.turn() <= entry.activeUntil).map((entry) => entry.monster);
     const enter = (grid: Loc) => isRoutable(view, terrain, grid) && !gazeReach(view, grid) && !terrain.isClosedDoor(view.cell(grid.x, grid.y)?.feat ?? -1) && !view.cell(grid.x, grid.y)?.trap && (!breederLevel || !monsterSnapshot(view).some((monster) => monster.visible && key(monster.grid) === key(grid)));
     const field = flowFrom({ goals, canEnter: enter });
-    if (!Number.isFinite(field.distance(player.grid))) return fail("no unblocked known route reaches the staircase");
+    if (!Number.isFinite(field.distance(player.grid))) return fail("no unblocked known route reaches the staircase", goals.length > 0 && frontiers(view, terrain).length > 0 ? "unknown ground" : "no way through");
     const route: Loc[] = [];
     let here = player.grid;
     while (field.distance(here) > 0 && route.length < 250) {
       const direction = stepDown(field, here, (grid) => enter(grid) && isWalkable(view, terrain, grid));
-      if (direction === null) return fail("the next route square is blocked");
+      if (direction === null) return fail("the next route square is blocked", "no way through");
       here = { x: here.x + direction.dx, y: here.y + direction.dy };
       route.push(here);
     }
-    if (field.distance(here) !== 0) return fail("the staircase is beyond the checked route limit");
-    if (!breederLevel && monsterSnapshot(view).some((monster) => monster.visible && monster.asleep && route.some((grid) => steps(grid, monster.grid) <= (monster.raceFlags.includes("MULTIPLY") ? 10 : 2)))) return fail("the route would wake a nearby creature");
+    if (field.distance(here) !== 0) return fail("the staircase is beyond the checked route limit", "too far");
+    const wakes = breederLevel ? 0 : monsterSnapshot(view).filter((monster) => monster.visible && monster.asleep && route.some((grid) => steps(grid, monster.grid) <= (monster.raceFlags.includes("MULTIPLY") ? 10 : 2))).length;
+    if (wakes > 0 && !open) return fail("the route would wake a nearby creature");
+    routeExposure = { loss: 0, wakes };
     /* Urgent exits must tolerate distant creatures while each next step keeps a health reserve. */
     if (breederLevel || recovering) {
       const next = route[0]!;
@@ -1165,12 +1232,16 @@ export function createJourney(terrain: Terrain, unseenDanger?: (view: AgentView)
       const budget = urgent ? player.hp - Math.max(2, player.maxHp * 0.1) : player.hp * descentPolicy(lastPersona).risk;
       if (danger.status > 0 || danger.damage >= budget) return fail(`creatures near the next route square threaten ${String(danger.damage)} HP or a disabling effect`);
     } else if (threats.length > 0) {
-      const frame = tacticalFrame(view, { terrain, facts: { monsters: threats, quantile: riskQuantile(lastPersona), observedDamage, lastSeen: new Map([...remembered].map(([id, entry]) => [id, entry.until - 100])) } });
+      const frame = tacticalFrame(view, { terrain, facts: { monsters: threats, quantile: riskQuantile(open ? null : lastPersona), observedDamage, lastSeen: new Map([...remembered].map(([id, entry]) => [id, entry.until - 100])) } });
       const checked = forecastWalk(frame, route.slice(0, 4), route.length <= 4);
-      if (checked.loss.status > 0 || checked.loss.upper > player.hp * descentPolicy(lastPersona).risk || checked.after < player.maxHp * (1 - descentPolicy(lastPersona).risk)) return fail("the checked route loses its HP reserve or permits a disabling attack");
+      if (open) {
+        if (checked.loss.status > 0) return fail("a creature near the route can leave the character unable to act");
+        if (checked.loss.upper >= player.hp) return fail("a creature near the route can kill the character on the way");
+        routeExposure = { loss: checked.loss.upper, wakes };
+      } else if (checked.loss.status > 0 || checked.loss.upper > player.hp * descentPolicy(lastPersona).risk || checked.after < player.maxHp * (1 - descentPolicy(lastPersona).risk)) return fail("the checked route loses its HP reserve or permits a disabling attack");
     }
     /* Poison and bleeding cost about a hit point a step, so the walk has to end before the hit points do. */
-    if ((player.status.poisoned > 0 || player.status.cut > 0) && route.length * (player.status.cut > 100 ? 3 : 1) >= player.hp) return fail("poison or bleeding would exhaust HP before the staircase");
+    if ((player.status.poisoned > 0 || player.status.cut > 0) && route.length * (player.status.cut > 100 ? 3 : 1) >= player.hp) return fail("poison or bleeding would exhaust HP before the staircase", "condition");
     return route;
   }
 
@@ -1270,7 +1341,7 @@ export function createJourney(terrain: Terrain, unseenDanger?: (view: AgentView)
   }
 
   function fetchView(view: AgentView): AgentView {
-    if (hungry(view)) return view;
+    if (hungry(view) || isOpen(view)) return view;
     const at = playerSnapshot(view).grid;
     leashed(view, at);
     const current = leashField?.distance(at) ?? 0;
@@ -1296,6 +1367,7 @@ export function createJourney(terrain: Terrain, unseenDanger?: (view: AgentView)
   }
 
   function exitTargets(view: AgentView): Loc[] {
+    if (isOpen(view) && !breederLevel) return upStairs(view);
     if (returningRefresh(view)) return knownDownStairs(view, terrain);
     if (breederLevel && exitTarget !== null) return [exitTarget];
     /* A level marked by breeders takes up or down, whichever is known, since either leaves them behind. Only a character ready for the next depth may descend here. */
@@ -1475,6 +1547,70 @@ export function createJourney(terrain: Terrain, unseenDanger?: (view: AgentView)
     });
   }
 
+  /**
+   * What can be done from here, and what the rules of the game or the state of
+   * the character rule out. Whether an option is wise is priced by the caller.
+   */
+  function openOffers(offers: readonly Offer[], view: AgentView, persona: Persona | null, visited: ReadonlySet<number>, recalling: boolean, chosen: string | RestockPlan | null): { readonly offers: Offer[]; readonly excluded: { readonly goal: Goal; readonly why: string }[]; readonly descent: ReturnType<typeof assessOpenDescent>; readonly leaving: readonly Cost[] } {
+    widened = false;
+    footOffered = false;
+    reassessOffered = false;
+    recallActive = recalling;
+    lastPersona = persona;
+    observe(view);
+    const player = playerSnapshot(view);
+    recallDepth = recalling ? player.depth : -1;
+    if (player.depth > 0 && chosen !== null && returnReason === null) {
+      returnPlan = typeof chosen === "string" ? null : chosen;
+      returnReason = typeof chosen === "string" ? chosen : `purchases: ${chosen.purchases.map((purchase) => purchase.name).join(", ")}`;
+      chosenReturn = true;
+      resolveTown(view);
+    }
+    if (player.depth === 0) {
+      townVisited = visited;
+      town = departure.status(view, terrain, persona, visited);
+    }
+    const descent = assessOpenDescent(view, recalling);
+    if (breederLevel) {
+      const kept = apply(offers, view, persona, visited, recalling, false, null);
+      return { offers: kept, excluded: offers.filter((offer) => !kept.some((other) => other.goal === offer.goal)).map((offer) => ({ goal: offer.goal, why: "the level is filling with breeders, so the exit comes first" })), descent, leaving: [] };
+    }
+    const quiet = !monsterSnapshot(view).some((monster) => monster.visible && !monster.asleep) && !unseenDanger?.(view);
+    const reason = (goal: Goal): string | null => {
+      switch (goal) {
+        case "descend": return descent.why;
+        case "wait": return safeDelay(view, !recalling || player.status.poisoned > 0) ? null : "a creature could reach the character while it waits";
+        case "rest": return recalling && !safeDelay(view) ? "a creature could reach the character while it rests" : null;
+        case "recall_town": return recallWaiting(view) ? "a Word of Recall is already under way" : recallSafe(view) ? null : "the wait before Recall works is not survivable here";
+        case "recall_dungeon": return !recalling && town.ready && tripLight(view, persona) && missingPreparation(view, player.maxDepth, persona).length === 0 ? null : "the level it leads to asks for more preparation";
+        case "leave_level":
+          if (recallWaiting(view) && !stairDanger(view)) return "a Word of Recall is under way";
+          if (!canLeave(view)) return "the limit on going back and forth on stairs holds";
+          if (!quiet) return null;
+          return checkedRoute(view, upStairs(view)) === null ? routeFailure ?? "no checked way to the stairs up" : null;
+        case "explore": return player.depth === 0 || unseenDanger?.(view) || explorationStep(view, true) !== null ? null : "no unexplored ground can be reached";
+        case "fetch": return floorTarget(view, terrain, false, persona) === null ? "no floor item can be reached" : null;
+        default: return null;
+      }
+    };
+    const excluded: { goal: Goal; why: string }[] = [];
+    const kept = offers.filter((offer) => {
+      const why = reason(offer.goal);
+      if (why !== null) excluded.push({ goal: offer.goal, why });
+      return why === null;
+    });
+    if (player.depth > 0 && quiet && !kept.some((offer) => offer.goal === "leave_level") && !excluded.some((row) => row.goal === "leave_level") && upStairs(view).length > 0) {
+      const why = reason("leave_level");
+      if (why !== null) excluded.push({ goal: "leave_level", why });
+      else kept.push({ goal: "leave_level", criteria: "Take the known staircase up. The level it leads to is new and safer, and the way down has to be found again.", risk: 0.02, survival: player.hp });
+    }
+    footOffered = quiet && kept.some((offer) => offer.goal === "leave_level");
+    const refreshes = quietRefreshes.get(player.depth) ?? 0;
+    /* Swapping a quiet level for another gains nothing by itself, so it is dear unless the character is on its way to town. */
+    const leaving: Cost[] = [...turningBack(view, false), ...(!quiet || returnReason !== null || refreshes === 0 ? [] : [{ kind: "quiet levels left", amount: Math.min(1.2, 0.3 * refreshes), note: `the character has already left ${String(refreshes)} quiet level${refreshes === 1 ? "" : "s"} at this depth` }])];
+    return { leaving, offers: kept.map((offer) => offer.goal !== "leave_level" || returnReason === null ? offer : { ...offer, criteria: `${offer.criteria} It is also the way to town, which the character wants for ${returnReason}.` }), excluded, descent };
+  }
+
   function guarded(goal: Goal | null, plan: Plan, initialView?: AgentView): Plan {
     const foot = goal === "leave_level" && footOffered;
     const reassess = goal === "leave_level" && reassessOffered;
@@ -1497,16 +1633,17 @@ export function createJourney(terrain: Terrain, unseenDanger?: (view: AgentView)
       }
       observe(view);
       const player = playerSnapshot(view);
-      if (encounterExit !== null && goal !== null && ["fetch", "pick_up", "tunnel", "descend"].includes(goal)) return refuse("the encounter still needs recovery or an executed exit");
-      if (encounterExit !== null && goal === "explore") {
+      const open = isOpen(view);
+      if (!open && encounterExit !== null && goal !== null && ["fetch", "pick_up", "tunnel", "descend"].includes(goal)) return refuse("the encounter still needs recovery or an executed exit");
+      if (!open && encounterExit !== null && goal === "explore") {
         if (!safeDelay(view) || encounterExit.safeSince === null || view.turn() - encounterExit.safeSince < turnsPerAction(player.speed) * (2 + Math.ceil(4 * riskQuantile(lastPersona)))) return refuse("the encounter separation has not been established");
         return explore({ view, act }, true);
       }
       if (goal === "explore" && (expired || returnReason !== null || departure.finished(view))) return explore({ view, act }, true);
-      if (goal === "descend" && refreshReturn(view)) return act.descend();
+      if (!open && goal === "descend" && refreshReturn(view)) return act.descend();
       if (wide && goal === "explore" || goal === "explore" && searching(view)) return plan.step(view, act);
       if (breederLevel && goal === "explore") return explore({ view, act }, true);
-      if (breederLevel && (goal === "rest" || goal === "descend" || goal !== null && OPTIONAL.has(goal))) return refuse("breeder growth, clearing cost or a fast pack requires the exit route");
+      if (breederLevel && (goal === "rest" || goal === "descend" && !open || goal !== null && OPTIONAL.has(goal))) return refuse("breeder growth, clearing cost or a fast pack requires the exit route");
       if (breederLevel && goal !== null && ["fight", "shoot", "throw_oil", "cast_attack", "aim_wand"].includes(goal)) {
         const target = pickTarget(monsterSnapshot(view), player.grid, { wakeSleepers: true, reach: AUTOFIGHT_REACH });
         if (target === null || goal === "fight" && steps(target.grid, player.grid) > 1) return refuse("the breeder exit permits melee only against an adjacent blocker");
@@ -1532,7 +1669,10 @@ export function createJourney(terrain: Terrain, unseenDanger?: (view: AgentView)
           }
         } else {
           town = departure.status(view, terrain, lastPersona, townVisited);
-          if (returnReason !== null || player.status.poisoned > 0 || !townCanDepart(view, wide)) return refuse("the town departure lacks preparation, light or a safe earning trip");
+          if (open) {
+            const legal = assessOpenDescent(view, recalling);
+            if (legal.why !== null) return refuse(legal.why);
+          } else if (returnReason !== null || player.status.poisoned > 0 || !townCanDepart(view, wide)) return refuse("the town departure lacks preparation, light or a safe earning trip");
         }
         if (player.depth === 0 && (town.earning || wide && !town.ready) && !departure.active()) departure.begin(view, town.target, lastPersona);
       }
@@ -1548,11 +1688,11 @@ export function createJourney(terrain: Terrain, unseenDanger?: (view: AgentView)
         }
         return command.code === "pickup" && !breederLevel && leashed(view, player.grid) && !expired && returnReason === null ? command : null;
       }
-      if (OPTIONAL.has(goal) && goal !== "fetch" && goal !== "pick_up" && (expired || returnReason !== null || departure.finished(view))) return refuse(expired ? "the level exploration budget expired" : returnReason !== null ? `the town return needs ${returnReason}` : "the bounded earning trip finished");
+      if (!open && OPTIONAL.has(goal) && goal !== "fetch" && goal !== "pick_up" && (expired || returnReason !== null || departure.finished(view))) return refuse(expired ? "the level exploration budget expired" : returnReason !== null ? `the town return needs ${returnReason}` : "the bounded earning trip finished");
       if (goal === "fetch") {
         const loot = floorTarget(fetchView(view), terrain, false, lastPersona);
         const food = loot !== null && hungry(view) && /Ration|Food|Waybread|Mushroom/i.test(loot.name) && checkedRoute(view, [loot.at]) !== null;
-        if (loot === null ? !hasFloorObject(view, player.grid) || !leashed(view, player.grid) : !leashed(view, loot.at) && !food) return refuse("no unrefused floor item is reachable inside the current leash");
+        if (loot === null ? !hasFloorObject(view, player.grid) || !open && !leashed(view, player.grid) : !open && !leashed(view, loot.at) && !food) return refuse("no unrefused floor item is reachable inside the current leash");
         /* Engine runs can cross the leash before the next planner observation. */
         const single: AgentView = { ...fetchView(view) };
         delete single.travelPath;
@@ -1564,7 +1704,7 @@ export function createJourney(terrain: Terrain, unseenDanger?: (view: AgentView)
         return command;
       }
       if (goal === "leave_level" && !unseenDanger?.(view) && (breederLevel || foot || !monsterSnapshot(view).some((monster) => monster.visible && !monster.asleep))) {
-        if (encounterExit === null && returnReason === null && !breederLevel && !dangerousFeeling && player.hp >= player.maxHp * descentPolicy(lastPersona).hpShare && safeDelay(view) && explorationStep(view, true) !== null) return refuse("reachable unexplored ground takes priority over a quiet stair refresh");
+        if (!open && encounterExit === null && returnReason === null && !breederLevel && !dangerousFeeling && player.hp >= player.maxHp * descentPolicy(lastPersona).hpShare && safeDelay(view) && explorationStep(view, true) !== null) return refuse("reachable unexplored ground takes priority over a quiet stair refresh");
         const goals = reassess ? upStairs(view) : exitTargets(view);
         const route = checkedRoute(view, goals);
         if (route === null) return refuse("the staircase has no checked executable route");
@@ -1574,7 +1714,7 @@ export function createJourney(terrain: Terrain, unseenDanger?: (view: AgentView)
           if (!stairAllowed(view, !terrain.isUpStair(cell?.feat ?? -1))) return refuse("the connecting staircase is temporarily excluded");
           if (cell !== null && terrain.isUpStair(cell.feat)) {
             if (returnReason === null && !breederLevel && !monsterSnapshot(view).some((monster) => monster.visible && !monster.asleep)) {
-              if ((quietRefreshes.get(player.depth) ?? 0) >= descentPolicy(lastPersona).refreshes) return refuse("the persona's quiet refresh allowance is exhausted");
+              if (!open && (quietRefreshes.get(player.depth) ?? 0) >= descentPolicy(lastPersona).refreshes) return refuse("the persona's quiet refresh allowance is exhausted");
               quietRefreshes.set(player.depth, (quietRefreshes.get(player.depth) ?? 0) + 1);
               refresh = { depth: player.depth, arrived: false };
             }
@@ -1827,7 +1967,7 @@ export function createJourney(terrain: Terrain, unseenDanger?: (view: AgentView)
     return canStair(view, terrain.isDownStair(feat));
   }
 
-  return { setPersona(persona: Persona | null) { lastPersona = persona; }, explorationPressure(view: AgentView, persona: Persona | null, recovering = false) {
+  return { setPersona(persona: Persona | null) { lastPersona = persona; }, setPolicy(next: DecisionPolicy) { policy = next; }, openOffers, assessRoute, explorationPressure(view: AgentView, persona: Persona | null, recovering = false) {
     lastPersona = persona;
     pressure = exploration.observe(view, persona, !recovering && playerSnapshot(view).hp >= playerSnapshot(view).maxHp * descentPolicy(persona).hpShare && safeDelay(view));
     return pressure;

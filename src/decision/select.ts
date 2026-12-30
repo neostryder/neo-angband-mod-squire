@@ -63,8 +63,11 @@ export function influenced(base: Readonly<Record<string, number>>, influences: r
   const ids = Object.keys(start);
   if (ids.length === 0) return {};
   const scores = ids.map((id) => {
-    const shift = influences.reduce((sum, influence) => influence.owner === "code" ? sum + clamp(influence.shifts[id] ?? 0, INFLUENCE_CAP) : sum, 0);
-    return Math.log(start[id]!) + clamp(shift, TOTAL_CAP);
+    const applied = influences.filter((influence) => influence.owner === "code");
+    const shift = applied.reduce((sum, influence) => influence.kind === "order" ? sum : sum + clamp(influence.shifts[id] ?? 0, INFLUENCE_CAP), 0);
+    /* How far an order carries was settled by the character's own devotion, so it is not capped a second time. */
+    const ordered = applied.reduce((sum, influence) => influence.kind === "order" ? sum + clamp(influence.shifts[id] ?? 0, 20) : sum, 0);
+    return Math.log(start[id]!) + clamp(shift, TOTAL_CAP) + ordered;
   });
   const best = Math.max(...scores);
   if (temperature < LAWFUL_TEMPERATURE) {

@@ -13,6 +13,7 @@
 
 import { JEV, selfHosted, type Backend } from "./brain/backend.js";
 import type { ConsentLevel } from "./telemetry/consent.js";
+import { readExperience } from "./learning/experience.js";
 import { DEFAULT_ENDPOINT } from "./telemetry/sender.js";
 import { neutralPersona, normalize, type Persona } from "./persona/persona.js";
 import type { Lineage } from "./learning/lineage.js";
@@ -143,6 +144,7 @@ function lineagesOf(value: unknown): Record<string, Lineage> {
       aims: readAims(l["aims"]),
       killers: readKillers(l["killers"]),
       feelings: readFeelings(l["feelings"]),
+      ...(l["experience"] === undefined ? {} : { experience: readExperience(l["experience"]) }),
       ...readFlourishes(l),
       ...(typeof l["race"] === "string" ? { race: l["race"] } : {}),
       ...(typeof l["cls"] === "string" ? { cls: l["cls"] } : {}),

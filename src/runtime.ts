@@ -10,7 +10,7 @@
 
 import type { AgentCommand, AgentController, AgentView, ControllerKeyAnswer, ControllerKeyPress } from "@rpgm-tools/neo-angband-core";
 import type { Api2Host } from "./api2/host.js";
-import { ask, createBackendClient, JEV, JEV_KEY_VARIABLES, type Backend, type NetLike } from "./brain/backend.js";
+import { ask, createBackendClient, JEV, JEV_KEY_VARIABLES, type AskResult, type Backend, type NetLike } from "./brain/backend.js";
 import { keyReady, type SecretsLike } from "./brain/boot.js";
 import { createBrain, outcomeLine, type Brain, type DecisionRecord, type PlanEnd, type Token } from "./brain/brain.js";
 import type { DecisionContext } from "./brain/context.js";
@@ -36,6 +36,7 @@ import { queueInstruction } from "./orders/input.js";
 import { readInstructions } from "./orders/read.js";
 import type { Instruction } from "./orders/types.js";
 import type { Answer, SystemOneRequest } from "./brain/systemone.js";
+import { learned, mergeExperience, readExperience, type Experience } from "./learning/experience.js";
 import { activePersona, backendFor, backstoryBudget, confidenceFloor, readConfig, stateBudget, writeConfig, type SquireConfig } from "./config.js";
 import { indexedDbStore, type KvStore } from "./memory/kv.js";
 import { createDecisionLog, writeRecord, type LoggedDecision } from "./memory/log.js";
@@ -85,6 +86,8 @@ export interface CharacterData {
   readonly homeStock?: HomeStock;
   /** What the player did since the last hand-back, while it is still useful context. */
   readonly segment?: PlayerSegment | null;
+  /** What this character remembers going badly, with what its family told it at birth. */
+  readonly experience?: readonly Experience[];
 }
 
 const CHARACTER_FORMAT = "neo-angband/squire/character";
@@ -97,6 +100,10 @@ const SEGMENT_CONTEXT_COMMANDS = 100;
 
 /** Where Knight's Lessons row numbers start, far above any decision sequence number. */
 const LESSON_SEQ_BASE = 500_000;
+
+function notAllowed(message: string): AskResult {
+  return { ok: false, latencyMs: 0, failure: { kind: "not-allowed", message, retryable: false } };
+}
 
 function runIdFor(key: string | null | undefined, now: number): string {
   const base = (key ?? "char").replace(/[^A-Za-z0-9_-]/g, "").slice(0, 40) || "char";
@@ -131,6 +138,7 @@ function readCharacter(stored: unknown): CharacterData | null {
     storeMemory: readStoreMemory(data["storeMemory"]),
     homeStock: readHomeStock(data["homeStock"]),
     segment: readSegment(data["segment"]),
+    experience: readExperience(data["experience"]),
   };
 }
 
@@ -285,9 +293,18 @@ export function createRuntime(host: SquireHost, options: { readonly store?: KvSt
       host.log(`Squire could not keep this session's postmortem: ${String(error)}`);
     }
   }
-  const evidence = createEvidence(() => character.runId, { store, now, onSession: reviewed });
+  const evidence = createEvidence(() => character.runId, {
+    store, now, onSession: reviewed,
+    onOutcome: (row) => {
+      const known = character.experience ?? [];
+      const next = learned(known, row, character.persona);
+      if (next !== known) self.saveCharacter({ ...character, experience: next });
+    },
+  });
   const evidenceLoaded = evidence.recover(character.runId).catch(() => null);
   host.onCommandResult?.((code, ok, turn) => evidence.result(code, ok, turn));
+  /** Both planners decide the same way, from the same memories and the character's own random stream. */
+  const decisionPolicy = { policy: "open" as const, seed: () => character.runId, experience: () => character.experience ?? [] };
   /** The brain with its view of the game recorded before it decides anything. */
   function witnessed(inner: Brain): Brain {
     return { ...inner, controller: (view, act) => { evidence.observe(view); return inner.controller(view, act); } };
@@ -318,6 +335,12 @@ export function createRuntime(host: SquireHost, options: { readonly store?: KvSt
   let driver: ErrandDriver | null = null;
   /* Whether the model answered the key check, so the errand menu may ask it for a short list. */
   let modelReady = false;
+  let modelOff = false;
+  /** A request made while playing. A session that may not use a model asks nothing, goal reviews included. */
+  function playSend(request: SystemOneRequest): Promise<AskResult> {
+    if (modelReady) return self.send(request);
+    return Promise.resolve(notAllowed("Squire is playing without a model."));
+  }
   function commandGiven(command: AgentCommand): void {
     ownCommand = { key: commandKey(command), at: Date.now() };
     squirePlayed = true;
@@ -408,7 +431,7 @@ export function createRuntime(host: SquireHost, options: { readonly store?: KvSt
   const journal = createJournal(character.journal, {
     persona: () => character.persona,
     setPersona: (persona) => self.saveCharacter({ ...character, persona }),
-    send: backendFor(config) === null || host.net === undefined ? null : (request) => self.send(request),
+    send: backendFor(config) === null || host.net === undefined ? null : playSend,
     backend: backendFor(config)?.label ?? "none",
     save: (state) => self.saveCharacter({ ...character, journal: state }),
     onChronicle: (line) => {
@@ -421,8 +444,9 @@ export function createRuntime(host: SquireHost, options: { readonly store?: KvSt
   const decisionMemory = createDecisionMemory();
   const strategy = createStrategy({
     stuck: (view) => decisionMemory.facts(view, character.persona ?? activePersona(config)),
+    policy: decisionPolicy.policy,
     backend: () => backendFor(config),
-    send: (request) => self.send(request),
+    send: playSend,
     tally,
     now,
     log: (message) => host.log(message),
@@ -455,7 +479,8 @@ export function createRuntime(host: SquireHost, options: { readonly store?: KvSt
 
   const orders = createOrders({
     backend: () => backendFor(config),
-    send: (request) => self.send(request),
+    /* The player can write an order before Squire starts, so this asks unless the player turned the model off. */
+    send: (request) => modelOff ? Promise.resolve(notAllowed("Squire is playing without a model.")) : self.send(request),
     tally,
     now,
     persona: () => character.persona,
@@ -548,16 +573,13 @@ export function createRuntime(host: SquireHost, options: { readonly store?: KvSt
       };
     },
 
-    send(request) {
+    async send(request) {
       const backend = backendFor(config);
       const net = host.net;
-      if (backend === null || net === undefined) {
-        return Promise.resolve({
-          ok: false as const,
-          latencyMs: 0,
-          failure: { kind: "not-allowed" as const, message: "No model server is set up.", retryable: false },
-        });
-      }
+      if (backend === null || net === undefined) return notAllowed("No model server is set up.");
+      const capped = tally.overCap(backend, now());
+      if (capped !== null) return { ok: false, latencyMs: 0, failure: capped };
+      if (backend.secret !== undefined && !(await net.secrets.has(backend.secret)).present) return notAllowed(`No API key is set for ${backend.label}.`);
       return backendClient.send(net, backend, request);
     },
     tally: () => tally,
@@ -727,6 +749,7 @@ export function createRuntime(host: SquireHost, options: { readonly store?: KvSt
   function playFor(cfg: SquireCfg, terrain: Terrain, errands: () => AgentController): AgentController {
     const backend = backendFor(config);
     const net = host.net;
+    modelOff = !cfg.useModel;
     if (backend === null || net === undefined || !cfg.useModel) {
       if (cfg.useModel && net === undefined) host.log("This game cannot send model requests. Squire chooses from its own offers.");
       return tracked(!cfg.useModel && !cfg.errandCampaign ? errands() : startBrain(backend ?? JEV, cfg, terrain, true) ?? errands(), terrain);
@@ -775,7 +798,7 @@ export function createRuntime(host: SquireHost, options: { readonly store?: KvSt
       const born = heirFrom(config.lineages[heir.lineage], heir.parent, normalize({ ...template, ...(heir.name === undefined ? {} : { name: heir.name }) }), Math.random);
       self.saveConfig({ ...config, pendingHeir: null, ...(born === null ? {} : { lineages: { ...config.lineages, [heir.lineage]: born.lineage } }) });
       if (born !== null) {
-        self.saveCharacter({ ...character, persona: born.persona, lineage: heir.lineage, flourishes: born.lineage.flourishes ?? emptyFlourishes() });
+        self.saveCharacter({ ...character, persona: born.persona, lineage: heir.lineage, flourishes: born.lineage.flourishes ?? emptyFlourishes(), experience: mergeExperience(character.experience ?? [], born.lineage.experience ?? []) });
         orders.adopt(born.lineage.creeds ?? [], lastTurn);
         strategy.inherit(born.lineage.aims ?? []);
         host.log(`Squire's new character carries on the ${heir.lineage.trim() || "Squire"} line`);
@@ -963,7 +986,7 @@ export function createRuntime(host: SquireHost, options: { readonly store?: KvSt
         const backend = backendFor(config);
         if (!modelReady || backend === null) return Promise.resolve(null);
         return rankErrands({
-          send: (request) => self.send(request).then((result) => {
+          send: (request) => playSend(request).then((result) => {
             if (result.ok) tally.record(backend, result.usage, now());
             return result;
           }),
@@ -984,6 +1007,7 @@ export function createRuntime(host: SquireHost, options: { readonly store?: KvSt
       backend: backendFor(config) ?? JEV,
       rulesOnly: !modelReady,
       planner: createGoalPlanner({
+        ...decisionPolicy,
         kills: () => Object.values(character.kills).reduce((sum, count) => sum + count, 0),
         now,
         decisionMemory,
@@ -1005,7 +1029,7 @@ export function createRuntime(host: SquireHost, options: { readonly store?: KvSt
         orders,
       }),
       tally,
-      send: (request) => self.send(request),
+      send: playSend,
       token: () => host.snapshot?.()?.token ?? null,
       now,
       log: host.log,
@@ -1037,6 +1061,7 @@ export function createRuntime(host: SquireHost, options: { readonly store?: KvSt
       backend,
       rulesOnly,
       planner: createGoalPlanner({
+        ...decisionPolicy,
         kills: () => Object.values(character.kills).reduce((sum, count) => sum + count, 0),
         now,
         decisionMemory,
@@ -1063,7 +1088,7 @@ export function createRuntime(host: SquireHost, options: { readonly store?: KvSt
         birthOptions: () => host.options?.get().entries ?? [],
       }),
       tally,
-      send: (request) => self.send(request),
+      send: playSend,
       token: () => host.snapshot?.()?.token ?? null,
       now,
       log: host.log,
@@ -1221,7 +1246,7 @@ export function createRuntime(host: SquireHost, options: { readonly store?: KvSt
       const last = log.records().at(-1);
       const epitaph = epitaphFor(persona, { name: report.name.trim() || persona.name, generation: lineage?.generation ?? 1, cause: report.cause, depth: report.depth, level: report.level, action: last?.choice ?? "unknown" });
       if (epitaph !== null) host.log(epitaph.line);
-      const next = { ...withAncestor(lineage, report.name, report.race, report.cls, died, journal.lessons(), lastView?.monsters() ?? []), deepest: report.maxDepth, turns: report.turn, epitaphs: [...(lineage?.epitaphs ?? []), ...(epitaph === null ? [] : [epitaph])].slice(-12), creeds, ...(passable.length > 0 ? { aims: passable } : {}),
+      const next = { ...withAncestor(lineage, report.name, report.race, report.cls, died, journal.lessons(), lastView?.monsters() ?? []), deepest: report.maxDepth, turns: report.turn, epitaphs: [...(lineage?.epitaphs ?? []), ...(epitaph === null ? [] : [epitaph])].slice(-12), creeds, ...(passable.length > 0 ? { aims: passable } : {}), experience: character.experience ?? [],
         flourishRecord: familyAfterDeath(lineage?.flourishRecord ?? emptyFamilyFlourishes(), character.flourishes ?? emptyFlourishes(), lastView, persona) };
       if (!character.lineage?.trim()) self.saveCharacter({ ...character, lineage: lineageName });
       self.saveConfig({

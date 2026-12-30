@@ -4,9 +4,9 @@
  * The harness in harness.ts describes a small known world by hand. A described world cannot show that a chosen command is one the game accepts or that a staircase leads anywhere, and the DL1 to DL4 tests need both.
  */
 
-import { LOOP_STATUS, installController, runGameLoop, startGame, type AgentSession, type GamePack, type StartedGame } from "@rpgm-tools/neo-angband-core";
+import { LOOP_STATUS, describeObject, installController, runGameLoop, startGame, type AgentSession, type GamePack, type StartedGame } from "@rpgm-tools/neo-angband-core";
 import { loadPackFile, loadPackRecords } from "@rpgm-tools/neo-angband-content/pack";
-import type { AgentController } from "./host-adapter.js";
+import type { AgentController, AgentView } from "./host-adapter.js";
 import { terrainFromRecords, terrainRecords, type Terrain } from "./terrain.js";
 
 let cached: GamePack | null = null;
@@ -38,6 +38,40 @@ export function gamePack(): GamePack {
   return cached;
 }
 
+const PLAIN_READS: ReadonlySet<string> = new Set(["player", "monsters", "inventory", "equipment", "quiver", "messages", "stores", "turn"]);
+
+/** The engine copies the whole known level for each of these, and the live game has them ready before Squire is asked. */
+const KEYED_READS: ReadonlySet<string> = new Set(["projectionPath", "travelPath", "monsterRecall"]);
+
+/** The live game reads the world once per decision, so every reader of one decision gets the same copy here too. */
+function readOnce(view: AgentView): AgentView {
+  const cells = new Map<string, ReturnType<AgentView["cell"]>>();
+  const kept = new Map<PropertyKey, unknown>();
+  const cell: AgentView["cell"] = (x, y) => {
+    const at = `${String(x)},${String(y)}`;
+    if (!cells.has(at)) cells.set(at, view.cell(x, y));
+    return cells.get(at) ?? null;
+  };
+  return new Proxy(view, {
+    get(target, name) {
+      if (name === "cell") return cell;
+      const member = Reflect.get(target, name) as unknown;
+      if (typeof member === "function" && typeof name === "string" && KEYED_READS.has(name)) {
+        return (...args: unknown[]) => {
+          const at = `${name}${JSON.stringify(args)}`;
+          if (!kept.has(at)) kept.set(at, (member as (...all: unknown[]) => unknown).apply(target, args));
+          return kept.get(at);
+        };
+      }
+      if (typeof member !== "function" || typeof name !== "string" || !PLAIN_READS.has(name)) return member;
+      return () => {
+        if (!kept.has(name)) kept.set(name, (member as () => unknown).call(target));
+        return kept.get(name);
+      };
+    },
+  });
+}
+
 export interface EngineRun {
   readonly game: StartedGame;
   readonly session: AgentSession;
@@ -48,7 +82,7 @@ export interface EngineRun {
 
 export function engineRun(options: { readonly seed: number; readonly depth?: number; readonly raceName?: string; readonly className?: string }, controller: AgentController): EngineRun {
   const game = startGame(gamePack(), { seed: options.seed, depth: options.depth ?? 0, raceName: options.raceName ?? "Dunadan", className: options.className ?? "Ranger" });
-  const session = installController(game.state, controller);
+  const session = installController(game.state, (view, act) => controller(readOnce(view), act), { viewDeps: { describe: (obj) => describeObject(game.state, obj) } });
   return {
     game,
     session,
