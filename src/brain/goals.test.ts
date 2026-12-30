@@ -4954,6 +4954,27 @@ describe("early lab survival", () => {
     expect(choice.plan.step(w.view, w.act)).toEqual({ code: "ascend" });
   });
 
+  it.each([true, false])("rechecks a stair escape after a cure when the route remains viable %s", (viable) => {
+    const monster = { grid: { x: 3, y: 1 }, race: "soldier", level: 5, speed: 110 };
+    const w = suppliedWorld({ map: ["########", "#<@....#", "########"], player: { depth: 1, level: 4, maxLevel: 4, hp: 17, maxHp: 32 },
+      monsters: [monster], monsterRecall: () => "It can hit to hurt (1d4).", pack: ["a Potion of Cure Light Wounds"] });
+    const p = planner(w).p;
+    const before = asked(p.ask(w.view));
+    expect(offered(before)).toContain("leave_level");
+    w.setPlayer({ hp: viable ? 22 : 2 });
+    w.setPack([]);
+    w.advance(10);
+    const after = asked(p.ask(w.view));
+    const choice = p.choose(pick("leave_level"), after.context, w.view);
+    if (!("plan" in choice)) throw new Error("expected a plan");
+    if (viable) {
+      expect(offered(after)).toContain("leave_level");
+      expect(choice.plan.step(w.view, w.act)).toEqual({ code: "walk", dir: 4 });
+    } else {
+      expect(choice.plan.label).not.toBe("take the stairs up");
+    }
+  });
+
   it("takes the up stairs underfoot before fighting a fast unique", () => {
     const w = suppliedWorld({ map: ["########", "#<@...>#", "########"], player: { depth: 1, level: 4, maxLevel: 4, hp: 11, maxHp: 32 },
       monsters: [{ grid: { x: 2, y: 1 }, race: "Grip, Farmer Maggot's Dog", level: 2, speed: 120, raceFlags: ["UNIQUE"] }] });

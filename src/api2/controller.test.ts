@@ -88,6 +88,13 @@ describe("the decision tick", () => {
     expect(r.submitted.at(-1)).toMatchObject({ command: { code: "shop-buy", args: { quantity: 8 } } });
     await tick(r.mod, input({ phase: "store" }));
     expect(r.submitted.at(-1)).toMatchObject({ command: { code: "shop-exit" } });
+
+    Object.assign(r.mod.act, { submit: (_token: unknown, intent: unknown) => { r.submitted.push(intent); return ok(null); } });
+    await tick(r.mod, input({ phase: "store" }));
+    await tick(r.mod, input({ phase: "store", prompt: { kind: "quantity", promptId: 9, label: "How many?", min: 1, max: 6, defaultValue: 1 } }));
+    expect(r.answered).toEqual([6]);
+    await tick(r.mod, input({ phase: "play", prompt: { kind: "quantity", promptId: 10, label: "How many?", min: 1, max: 15, defaultValue: 1 } }));
+    expect(r.answered).toEqual([6, 1]);
   });
 
   it("answers an open prompt and decides nothing", async () => {

@@ -2,7 +2,7 @@
 
 import type { AgentView, ItemView } from "../host-adapter.js";
 import type { Plan } from "../brain/brain.js";
-import { readPack } from "../brain/pack.js";
+import { carriedStacks, readPack } from "../brain/pack.js";
 import { PACK_LIMIT } from "../brain/items.js";
 import { key, type Loc } from "../grid.js";
 import { flowFrom, stepDown } from "../flow.js";
@@ -133,7 +133,10 @@ export function townTripPlan(terrain: Terrain, persona: Persona | null, visited:
   let searchSteps = 0;
   let purchaseId = 0;
   let pendingPurchase: { id: string; trip: string | null; name: string; quantity: number; price: number; have: number; gold: number } | null = null;
-  const count = (view: AgentView, name: string) => [...view.inventory(), ...(view.quiver?.() ?? [])].reduce((sum, item) => sum + (wareName(shownName(item) ?? "") === wareName(name) ? item.number : 0), 0);
+  const count = (view: AgentView, name: string) => {
+    const purchasedName = wareName(name.replace(/\s+\{unseen\}$/iu, ""));
+    return carriedStacks(view).reduce((sum, item) => sum + (wareName(shownName(item) ?? "") === purchasedName ? item.number : 0), 0);
+  };
   function observePurchase(view: AgentView): void {
     if (pendingPurchase === null) return;
     const before = pendingPurchase;
@@ -343,9 +346,7 @@ function shownMatch(item: { readonly name?: string | null }, wanted: string): bo
 
 /** Pack and quiver lines plus gold, so a refused trade is visible on the next step. */
 function packSnapshot(view: AgentView): string {
-  /* Ammo taken from the home lands in the quiver, which the pack list leaves out. */
-  const quiver = (view as { quiver?: () => ItemView[] }).quiver?.() ?? [];
-  const pack = [...view.inventory(), ...quiver].map((item) => `${String(item.handle)}:${shownName(item) ?? ""}:${String(item.number)}`).join(",");
+  const pack = carriedStacks(view).map((item) => `${String(item.handle)}:${shownName(item) ?? ""}:${String(item.number)}`).sort().join(",");
   return `${String(view.player().gold)}|${pack}`;
 }
 

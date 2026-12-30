@@ -258,15 +258,44 @@ export function forecastFight(frame: TacticalFrame, target: MonsterView, attack:
   const high = stationaryTtk(scenarioHp, distribution.law);
   const energy = (attack.energy ?? 100) / 100;
   const actions = approach + mean * energy;
-  const horizon = Math.min(4, Math.max(energy, approach + high * energy));
+  const walking = Number.isFinite(actions) ? approach : 0;
+  const combatBudget = Math.max(energy, 4 - walking);
+  const combatHorizon = route === null ? 4 : Math.min(combatBudget, Math.max(energy, high * energy));
+  const meanCombatHorizon = route === null ? 4 : Math.min(combatBudget, Math.max(energy, mean * energy));
+  const horizon = walking + combatHorizon;
+  const monsters = frame.context.facts?.monsters ?? view.monsters().filter((m) => m.visible);
   /* Attacking wakes the target, so its sleeping state cannot discount retaliation. */
-  const facts = { ...frame.context.facts, monsters: [...(frame.context.facts?.monsters ?? view.monsters().filter((m) => m.visible)).filter((m) => m.id !== target.id), { ...target, asleep: false }] };
+  const remaining = monsters.filter((m) => m.id !== target.id);
+  const awake = [...remaining, { ...target, asleep: false }];
+  const facts = { ...frame.context.facts, monsters: awake };
   const one = target.asleep ? forecastExposure(view, view.player().grid, 1, frame.context.terrain, facts) : frame.one;
   const two = target.asleep || !frame.context.facts?.monsters?.some((m) => m.id === target.id) ? forecastExposure(view, view.player().grid, 2, frame.context.terrain, facts) : frame.two;
-  const contact = route?.at(-1) ?? at;
-  let loss = forecastExposure(view, contact, horizon, terrain, facts);
-  const meanHorizon = Math.min(4, Math.max(energy, approach + mean * energy));
-  if (meanHorizon !== horizon) loss = { ...loss, mean: forecastExposure(view, contact, meanHorizon, terrain, facts).mean };
+  let contact = walking === 0 ? route?.at(-1) ?? at : at;
+  let approachView = view;
+  const exposures: ExposureForecast[] = [];
+  for (const next of walking === 0 ? [] : route ?? []) {
+    if (terrain !== undefined && isClosedDoor(view, terrain, next)) {
+      const { projectionPath: _projectionPath, ...opened } = approachView;
+      approachView = { ...opened, cell: (x, y) => {
+        const cell = opened.cell(x, y);
+        return cell !== null && x === next.x && y === next.y ? { ...cell, passable: true } : cell;
+      } };
+      exposures.push(forecastExposure(approachView, contact, 1, terrain, pursuitFacts(frame, monsters, exposures.length)));
+    }
+    exposures.push(forecastExposure(approachView, next, 1, terrain, pursuitFacts(frame, monsters, exposures.length)));
+    contact = next;
+  }
+  const pursuing = walking === 0 ? facts : pursuitFacts(frame, awake, walking);
+  const contactFacts = walking > 0 && target.asleep && target.visible
+    ? { ...pursuing, monsters: [...pursuing.monsters!.filter((m) => m.id !== target.id), { ...target, asleep: false }] }
+    : pursuing;
+  let loss = forecastExposure(approachView, contact, combatHorizon, terrain, contactFacts);
+  if (meanCombatHorizon !== combatHorizon) loss = { ...loss, mean: forecastExposure(approachView, contact, meanCombatHorizon, terrain, contactFacts).mean };
+  for (const exposure of exposures) {
+    loss = { mean: loss.mean + exposure.mean, upper: loss.upper + exposure.upper,
+      worst: loss.worst === null || exposure.worst === null ? null : loss.worst + exposure.worst,
+      status: Math.max(loss.status, exposure.status), unknown: [...new Set([...loss.unknown, ...exposure.unknown])] };
+  }
   /* A hit clears this whole HP scenario; uncertainty about the population maximum remains in the forecast. */
   if (approach === 0 && attack.minimum !== null && attack.minimum >= hp.high && attack.failure < 1) {
     const rest = forecastExposure(view, view.player().grid, Math.max(energy, Math.min(4, actions)), frame.context.terrain,
@@ -274,15 +303,16 @@ export function forecastFight(frame: TacticalFrame, target: MonsterView, attack:
     loss = { ...loss, mean: rest.mean + Math.max(0, one.mean - rest.mean) * attack.failure / (1 - attack.failure) };
   }
   const tail = Number.isFinite(high) ? Math.max(0, approach + high * energy - horizon) : Infinity;
-  const terminal = tail === 0 || two.mean === 0 ? 0 : two.mean / 2 * tail;
-  const meanTail = Number.isFinite(mean) ? Math.max(0, approach + mean * energy - meanHorizon) : Infinity;
-  const meanTerminal = meanTail === 0 || two.mean === 0 ? 0 : two.mean / 2 * meanTail;
+  const meanTail = Number.isFinite(mean) ? Math.max(0, approach + mean * energy - walking - meanCombatHorizon) : Infinity;
+  const tailRate = tail === 0 && meanTail === 0 ? 0 : walking === 0 ? two.mean / 2
+    : forecastExposure(approachView, contact, 2, terrain, contactFacts).mean / 2;
+  const terminal = tail === 0 || tailRate === 0 ? 0 : tailRate * tail;
+  const meanTerminal = meanTail === 0 || tailRate === 0 ? 0 : tailRate * meanTail;
   const upper = loss.upper + terminal * 1.5;
   const limit = resourceLimit(view, attack);
   const unknown = [...new Set([...loss.unknown, ...(route === null ? ["approach-route"] : []), ...(hp.exact ? [] : [hp.prior ? "hp-prior" : "hp-spread"]), ...(attack.accuracyKnown ? [] : ["accuracy"]), ...(distribution.approximate ? ["damage-law"] : []), ...(attack.kind !== "fight" && view.projectionPath === undefined ? ["projection"] : []), ...(attack.kind === "cast_attack" ? ["spell-hit-save"] : []), ...(attack.kind === "aim_wand" && attack.source !== null && !/\(\d+ charges?\)/i.test(attack.source.name) ? ["device-charges"] : []), ...(tail > 0 ? ["terminal-tail"] : [])])];
   const reserve = Math.max(2, view.player().maxHp * 0.1);
-  const remaining = (frame.context.facts?.monsters ?? view.monsters().filter((m) => m.visible)).filter((m) => m.id !== target.id);
-  const escape = forecastExposure(view, contact, 2, terrain, pursuitFacts(frame, remaining, Math.min(4, Number.isFinite(actions) ? actions : 4)));
+  const escape = forecastExposure(approachView, contact, 2, terrain, pursuitFacts(frame, remaining, Math.min(4, Number.isFinite(actions) ? actions : 4)));
   const untreated = view.player().status.poisoned > 0 && poisonCures(view) === 0;
   const poisonTail = untreated ? Math.max(0, view.player().status.poisoned - horizon) : 0;
   const player = view.player();

@@ -76,6 +76,8 @@ Fixed.
 - [Visible] **Inherited superstitions now apply to a whole item class.** If an ancestor dies or loses a quarter of its maximum hit points right after using an unknown scroll, potion, wand, rod, staff, or mushroom, the heir is slow to try unknown items of that class. The heir gets over it once it learns a kind in the class without using one, and the persona decides how strongly it holds on.
 
 ### Fixed
+- [Visible] [Balance] Squire now buys the amount it planned, up to the store's maximum, and counts bought scrolls and potions even when the shop's label says {unseen}.
+- [Visible] [Balance] Squire now counts an ammunition stack shown in both the pack and quiver once, and includes damage it can take while approaching a fight.
 - [Visible] [Compatibility] **Squire's panel now appears under mod API 2.** The panel docks on the right and opens on Setup, where you can pick Squire's model and set a Jev API key. The consent screen lists one more permission, ui:region.create.
 - [Visible] **Squire now plays characters started from its title row, roll-on heirs, and Ctrl-Z characters on Neo Angband 1.23.0-beta.4 and later.** These builds ask the player's consent before a mod may drive the game, and Squire never asked, so the new character stood in town and Ctrl-Z did not offer Squire. Squire now asks for the keyboard permission and for live engine access, which it uses only to read the autoplayer mark on the save that Ctrl-Z needs. If a permission is missing, Squire says so in the game log.
 - [Visible] Squire reuses bounded creature reach maps, damage forecasts and map scans within each game snapshot so route planning no longer repeats whole-floor threat searches for each grid.

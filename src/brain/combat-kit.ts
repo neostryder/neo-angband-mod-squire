@@ -10,7 +10,7 @@
 import type { AgentView, ItemView, MonsterView } from "../host-adapter.js";
 import { shownName } from "../town/needs.js";
 import { bestBallAim, clearShot, hitProbability, incomingDamage, type ThreatFacts } from "./threat-model.js";
-import { readPack, type PackItem, type CastableSpell } from "./pack.js";
+import { carriedStacks, readPack, type PackItem, type CastableSpell } from "./pack.js";
 import { steps } from "../grid.js";
 import type { Terrain } from "../terrain.js";
 import { failBand, targetShare } from "./bands.js";
@@ -205,8 +205,7 @@ export function attackAllowed(view: AgentView, target: MonsterView, outcome: Att
 }
 
 function oilCount(view: AgentView): number {
-  const quiver = (view as { quiver?: () => ItemView[] }).quiver?.() ?? [];
-  return [...view.inventory(), ...quiver].reduce((sum, item) => sum + (/\bFlasks? of Oil\b/i.test(shownName(item) ?? "") ? item.number : 0), 0);
+  return carriedStacks(view).reduce((sum, item) => sum + (/\bFlasks? of Oil\b/i.test(shownName(item) ?? "") ? item.number : 0), 0);
 }
 
 export function attackOptions(view: AgentView, target: MonsterView, kind: AttackKind, context: AttackContext = {}): AttackOutcome[] {

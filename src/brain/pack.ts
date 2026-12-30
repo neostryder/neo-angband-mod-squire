@@ -286,6 +286,15 @@ export function canRead(view: AgentView): boolean {
   return player.light > 0 || here?.glow === true || player.classFlags.includes("UNLIGHT");
 }
 
+export function carriedStacks(view: AgentView): ItemView[] {
+  const seen = new Set<number>();
+  return [...view.inventory(), ...(view.quiver?.() ?? [])].filter((item) => {
+    if (seen.has(item.handle)) return false;
+    seen.add(item.handle);
+    return true;
+  });
+}
+
 /** Read the pack and the spell list. */
 export function readPack(view: AgentView): Pack {
   const reading = canRead(view);
@@ -299,10 +308,7 @@ export function readPack(view: AgentView): Pack {
   const ammo: PackItem[] = [];
   const food: PackItem[] = [];
 
-  /* Missiles and throwing items live in the quiver, which the pack list leaves
-   * out. Games from before the quiver read have no way to show it. */
-  const quiver = (view as { quiver?: () => ItemView[] }).quiver?.() ?? [];
-  for (const item of [...view.inventory(), ...quiver]) {
+  for (const item of carriedStacks(view)) {
     const name = shownName(item);
     if (name === null) continue;
     const entry = (power: number): PackItem => ({ handle: item.handle, name, power });

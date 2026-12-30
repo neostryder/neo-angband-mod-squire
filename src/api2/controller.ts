@@ -42,6 +42,7 @@ export function createTick(bridge: Bridge, decide: AgentController): Tick {
   let refusals = 0;
   let announced = false;
   let pendingTrade: AgentCommand | null = null;
+  let pendingPurchaseQuantity: number | undefined;
   let refusedTrade = false;
   const bounded = async <T,>(call: Promise<T>, label: string): Promise<T> => {
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -53,10 +54,16 @@ export function createTick(bridge: Bridge, decide: AgentController): Tick {
   };
   const tick: Tick = async (mod, input) => {
     bridge.setInput(input);
+    const purchaseQuantity = pendingPurchaseQuantity;
+    pendingPurchaseQuantity = undefined;
     if (input.prompt !== null) {
-      const answer = promptAnswer(input.prompt);
-      const result = await bounded(mod.act.answer(input.prompt.promptId, answer), "prompt answer");
-      if (!result.ok) mod.meta.log(`Squire's answer to a ${input.prompt.kind} prompt was refused: ${result.message}`);
+      const { prompt } = input;
+      const isPurchase = input.phase === "store" && prompt.kind === "quantity" && purchaseQuantity !== undefined;
+      const answer = isPurchase
+        ? purchaseQuantity < prompt.min ? { action: "cancel" } as const : Math.min(purchaseQuantity, prompt.max)
+        : promptAnswer(prompt);
+      const result = await bounded(mod.act.answer(prompt.promptId, answer), "prompt answer");
+      if (!result.ok) mod.meta.log(`Squire's answer to a ${prompt.kind} prompt was refused: ${result.message}`);
       return;
     }
     if (input.phase !== "play" && input.phase !== "store") return;
@@ -104,6 +111,8 @@ export function createTick(bridge: Bridge, decide: AgentController): Tick {
     bridge.host?.recordCommandResult?.(submitted.code, sent.ok, view.turn());
     if (sent.ok) {
       refusals = 0;
+      const quantity = submitted.args?.["quantity"];
+      if (submitted.code === "shop-buy" && typeof quantity === "number") pendingPurchaseQuantity = quantity;
       return;
     }
     refusals += 1;

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { world } from "../harness.js";
+import { meleeApproach } from "../travel.js";
 import { attackOptions, attackOutcome, healingAmount, healingPotion, healingStatus, targetHp } from "./combat-kit.js";
 import { readPack } from "./pack.js";
 import { forecastExposure } from "./threat-model.js";
@@ -35,6 +36,15 @@ it("keeps known melee damage during approach without claiming an immediate kill"
   expect(attack.damage).toBeGreaterThan(0);
   expect(attack.kill).toBe(false);
   expect(forecastFight(tacticalFrame(w.view, { terrain: w.terrain }), target, attack).actions).toBeGreaterThan(3);
+});
+
+it("rejects an approach when the attack cannot deal damage", () => {
+  const w = world({ map: ROOM, player: { blows: 100 }, monsters: [{ grid: { x: 6, y: 2 }, hp: 2, maxHp: 2, raceFlags: ["NEVER_BLOW"] }] });
+  const target = w.view.monsters()[0]!;
+  const attack = { ...attackOutcome(w.view, target, "fight"), damage: 0 };
+  const forecast = forecastFight(tacticalFrame(w.view, { terrain: w.terrain }), target, attack);
+  expect(forecast.commands.mean).toBe(Infinity);
+  expect(forecast.viable).toBe(false);
 });
 
 it("charges the walk around a wall before a training attack", () => {
@@ -140,6 +150,51 @@ it("charges destination retaliation when approaching a stationary melee target",
   const fight = forecastFight(frame, target, attackOptions(w.view, target, "fight")[0]!);
   expect(fight.loss.upper).toBeGreaterThan(0);
   expect(fight.viable).toBe(false);
+});
+
+it("prices an exposed corridor step on the way to sheltered melee contact", () => {
+  const w = world({ map: ["########", "#@.....#", "###.####", "########"],
+    player: { depth: 5, hp: 12, maxHp: 12, blows: 100 }, worn: ["a Dagger (1d4) (+0,+0)"],
+    monsters: [{ id: 1, grid: { x: 6, y: 1 }, hp: 1, maxHp: 1, raceFlags: ["NEVER_MOVE", "NEVER_BLOW"] },
+      { id: 2, raceIndex: 2, grid: { x: 3, y: 2 }, raceFlags: ["NEVER_MOVE"] }],
+    monsterRecall: (race) => race === 2 ? "It does not deign to chase intruders. It can hit to hurt (4d6)." : null });
+  const [target] = w.view.monsters();
+  const frame = tacticalFrame(w.view, { terrain: w.terrain });
+  const route = meleeApproach(w.view, w.terrain, target!.grid, 20)!;
+  expect(route).toEqual([{ x: 2, y: 1 }, { x: 3, y: 1 }, { x: 4, y: 1 }, { x: 5, y: 1 }]);
+  const walk = forecastWalk(frame, route);
+  expect(forecastExposure(w.view, route[1]!, 1, w.terrain, frame.context.facts).upper).toBeGreaterThan(0);
+  expect(forecastExposure(w.view, route[3]!, 4, w.terrain, frame.context.facts).upper).toBe(0);
+  expect(walk.loss.upper).toBeGreaterThan(12);
+  const fight = forecastFight(frame, target!, attackOptions(w.view, target!, "fight")[0]!);
+  expect(fight).toMatchObject({ approach: 4, viable: false, loss: { mean: walk.loss.mean, upper: walk.loss.upper } });
+
+  w.moveTo(route[3]!);
+  const direct = forecastFight(tacticalFrame(w.view, { terrain: w.terrain }), target!, attackOptions(w.view, target!, "fight")[0]!);
+  expect(direct).toMatchObject({ approach: 0, viable: true, loss: { mean: 0, upper: 0 } });
+
+  w.moveTo({ x: 1, y: 1 });
+  w.setMonsters([target!]);
+  const safe = forecastFight(tacticalFrame(w.view, { terrain: w.terrain }), target!, attackOptions(w.view, target!, "fight")[0]!);
+  expect(safe).toMatchObject({ approach: 4, viable: true, loss: { mean: 0, upper: 0 } });
+});
+
+it("charges opening a door from the square before it", () => {
+  const fight = (door: string) => {
+    const w = world({ map: ["#######", `#@${door}...#`, "#.#####", "#######"],
+      player: { depth: 5, blows: 100 }, worn: ["a Dagger (1d4) (+0,+0)"],
+      monsters: [{ id: 1, grid: { x: 5, y: 1 }, hp: 1, maxHp: 1, raceFlags: ["NEVER_MOVE", "NEVER_BLOW"] },
+        { id: 2, raceIndex: 2, grid: { x: 1, y: 2 }, raceFlags: ["NEVER_MOVE"] }],
+      monsterRecall: (race) => race === 2 ? "It can hit to hurt (1d6)." : null });
+    const target = w.view.monsters()[0]!;
+    const frame = tacticalFrame(w.view, { terrain: w.terrain });
+    return { opening: frame.one, forecast: forecastFight(frame, target, attackOptions(w.view, target, "fight")[0]!) };
+  };
+  const open = fight("/");
+  const closed = fight("+");
+  expect(open.opening.upper).toBeGreaterThan(0);
+  expect(closed.forecast.approach).toBe(open.forecast.approach + 1);
+  expect(closed.forecast.loss.upper).toBe(open.forecast.loss.upper + open.opening.upper);
 });
 
 describe("poison treatment contracts", () => {

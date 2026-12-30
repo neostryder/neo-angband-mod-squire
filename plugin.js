@@ -1974,6 +1974,14 @@ function canRead(view) {
   const here = view.cell(player.grid.x, player.grid.y);
   return player.light > 0 || here?.glow === true || player.classFlags.includes("UNLIGHT");
 }
+function carriedStacks(view) {
+  const seen = /* @__PURE__ */ new Set();
+  return [...view.inventory(), ...view.quiver?.() ?? []].filter((item) => {
+    if (seen.has(item.handle)) return false;
+    seen.add(item.handle);
+    return true;
+  });
+}
 function readPack(view) {
   const reading = canRead(view);
   const heal = [];
@@ -1985,8 +1993,7 @@ function readPack(view) {
   const attackWand = [];
   const ammo = [];
   const food = [];
-  const quiver = view.quiver?.() ?? [];
-  for (const item of [...view.inventory(), ...quiver]) {
+  for (const item of carriedStacks(view)) {
     const name = shownName(item);
     if (name === null) continue;
     const entry = (power) => ({ handle: item.handle, name, power });
@@ -2866,8 +2873,7 @@ function attackAllowed(view, target, outcome, context = {}) {
   return true;
 }
 function oilCount(view) {
-  const quiver = view.quiver?.() ?? [];
-  return [...view.inventory(), ...quiver].reduce((sum, item) => sum + (/\bFlasks? of Oil\b/i.test(shownName2(item) ?? "") ? item.number : 0), 0);
+  return carriedStacks(view).reduce((sum, item) => sum + (/\bFlasks? of Oil\b/i.test(shownName2(item) ?? "") ? item.number : 0), 0);
 }
 function attackOptions(view, target, kind, context = {}) {
   const pack = readPack(view);
@@ -3652,7 +3658,7 @@ function supplies(view) {
 function inventoryFacts(view, kills = null) {
   const player = view.player();
   const pack = readPack(view);
-  const items = [...view.inventory(), ...view.quiver?.() ?? []];
+  const items = carriedStacks(view);
   const count2 = (sources) => {
     const handles = new Set(sources.map((source) => source.handle));
     return items.reduce((sum, item) => sum + (handles.has(item.handle) ? item.number : 0), 0);
@@ -4132,7 +4138,7 @@ function scale(base, slider, minimum) {
   return Math.max(minimum, Math.round(base * (0.5 + slider / 100)));
 }
 function supplyNeeds(view, pack, persona, darkLesson = false) {
-  const items = [...view.inventory(), ...view.quiver?.() ?? []];
+  const items = carriedStacks(view);
   const worn = view.equipment().map((item) => item === null ? null : shownName2(item));
   const lantern = worn.some((name) => name !== null && /\bLantern\b/i.test(name));
   const launcher = worn.find((name) => name !== null && /\b(Sling|Short Bow|Long Bow|Light Crossbow|Heavy Crossbow)\b/i.test(name)) ?? null;
@@ -4672,14 +4678,45 @@ function forecastFight(frame, target, attack) {
   const high = stationaryTtk(scenarioHp, distribution.law);
   const energy = (attack.energy ?? 100) / 100;
   const actions = approach + mean2 * energy;
-  const horizon = Math.min(4, Math.max(energy, approach + high * energy));
-  const facts = { ...frame.context.facts, monsters: [...(frame.context.facts?.monsters ?? view.monsters().filter((m) => m.visible)).filter((m) => m.id !== target.id), { ...target, asleep: false }] };
+  const walking = Number.isFinite(actions) ? approach : 0;
+  const combatBudget = Math.max(energy, 4 - walking);
+  const combatHorizon = route === null ? 4 : Math.min(combatBudget, Math.max(energy, high * energy));
+  const meanCombatHorizon = route === null ? 4 : Math.min(combatBudget, Math.max(energy, mean2 * energy));
+  const horizon = walking + combatHorizon;
+  const monsters = frame.context.facts?.monsters ?? view.monsters().filter((m) => m.visible);
+  const remaining = monsters.filter((m) => m.id !== target.id);
+  const awake2 = [...remaining, { ...target, asleep: false }];
+  const facts = { ...frame.context.facts, monsters: awake2 };
   const one = target.asleep ? forecastExposure(view, view.player().grid, 1, frame.context.terrain, facts) : frame.one;
   const two = target.asleep || !frame.context.facts?.monsters?.some((m) => m.id === target.id) ? forecastExposure(view, view.player().grid, 2, frame.context.terrain, facts) : frame.two;
-  const contact = route?.at(-1) ?? at;
-  let loss = forecastExposure(view, contact, horizon, terrain, facts);
-  const meanHorizon = Math.min(4, Math.max(energy, approach + mean2 * energy));
-  if (meanHorizon !== horizon) loss = { ...loss, mean: forecastExposure(view, contact, meanHorizon, terrain, facts).mean };
+  let contact = walking === 0 ? route?.at(-1) ?? at : at;
+  let approachView = view;
+  const exposures = [];
+  for (const next of walking === 0 ? [] : route ?? []) {
+    if (terrain !== void 0 && isClosedDoor(view, terrain, next)) {
+      const { projectionPath: _projectionPath, ...opened } = approachView;
+      approachView = { ...opened, cell: (x, y) => {
+        const cell2 = opened.cell(x, y);
+        return cell2 !== null && x === next.x && y === next.y ? { ...cell2, passable: true } : cell2;
+      } };
+      exposures.push(forecastExposure(approachView, contact, 1, terrain, pursuitFacts2(frame, monsters, exposures.length)));
+    }
+    exposures.push(forecastExposure(approachView, next, 1, terrain, pursuitFacts2(frame, monsters, exposures.length)));
+    contact = next;
+  }
+  const pursuing = walking === 0 ? facts : pursuitFacts2(frame, awake2, walking);
+  const contactFacts = walking > 0 && target.asleep && target.visible ? { ...pursuing, monsters: [...pursuing.monsters.filter((m) => m.id !== target.id), { ...target, asleep: false }] } : pursuing;
+  let loss = forecastExposure(approachView, contact, combatHorizon, terrain, contactFacts);
+  if (meanCombatHorizon !== combatHorizon) loss = { ...loss, mean: forecastExposure(approachView, contact, meanCombatHorizon, terrain, contactFacts).mean };
+  for (const exposure2 of exposures) {
+    loss = {
+      mean: loss.mean + exposure2.mean,
+      upper: loss.upper + exposure2.upper,
+      worst: loss.worst === null || exposure2.worst === null ? null : loss.worst + exposure2.worst,
+      status: Math.max(loss.status, exposure2.status),
+      unknown: [.../* @__PURE__ */ new Set([...loss.unknown, ...exposure2.unknown])]
+    };
+  }
   if (approach === 0 && attack.minimum !== null && attack.minimum >= hp.high && attack.failure < 1) {
     const rest = forecastExposure(
       view,
@@ -4691,15 +4728,15 @@ function forecastFight(frame, target, attack) {
     loss = { ...loss, mean: rest.mean + Math.max(0, one.mean - rest.mean) * attack.failure / (1 - attack.failure) };
   }
   const tail = Number.isFinite(high) ? Math.max(0, approach + high * energy - horizon) : Infinity;
-  const terminal = tail === 0 || two.mean === 0 ? 0 : two.mean / 2 * tail;
-  const meanTail = Number.isFinite(mean2) ? Math.max(0, approach + mean2 * energy - meanHorizon) : Infinity;
-  const meanTerminal = meanTail === 0 || two.mean === 0 ? 0 : two.mean / 2 * meanTail;
+  const meanTail = Number.isFinite(mean2) ? Math.max(0, approach + mean2 * energy - walking - meanCombatHorizon) : Infinity;
+  const tailRate = tail === 0 && meanTail === 0 ? 0 : walking === 0 ? two.mean / 2 : forecastExposure(approachView, contact, 2, terrain, contactFacts).mean / 2;
+  const terminal = tail === 0 || tailRate === 0 ? 0 : tailRate * tail;
+  const meanTerminal = meanTail === 0 || tailRate === 0 ? 0 : tailRate * meanTail;
   const upper = loss.upper + terminal * 1.5;
   const limit = resourceLimit(view, attack);
   const unknown = [.../* @__PURE__ */ new Set([...loss.unknown, ...route === null ? ["approach-route"] : [], ...hp.exact ? [] : [hp.prior ? "hp-prior" : "hp-spread"], ...attack.accuracyKnown ? [] : ["accuracy"], ...distribution.approximate ? ["damage-law"] : [], ...attack.kind !== "fight" && view.projectionPath === void 0 ? ["projection"] : [], ...attack.kind === "cast_attack" ? ["spell-hit-save"] : [], ...attack.kind === "aim_wand" && attack.source !== null && !/\(\d+ charges?\)/i.test(attack.source.name) ? ["device-charges"] : [], ...tail > 0 ? ["terminal-tail"] : []])];
   const reserve = Math.max(2, view.player().maxHp * 0.1);
-  const remaining = (frame.context.facts?.monsters ?? view.monsters().filter((m) => m.visible)).filter((m) => m.id !== target.id);
-  const escape = forecastExposure(view, contact, 2, terrain, pursuitFacts2(frame, remaining, Math.min(4, Number.isFinite(actions) ? actions : 4)));
+  const escape = forecastExposure(approachView, contact, 2, terrain, pursuitFacts2(frame, remaining, Math.min(4, Number.isFinite(actions) ? actions : 4)));
   const untreated = view.player().status.poisoned > 0 && poisonCures(view) === 0;
   const poisonTail = untreated ? Math.max(0, view.player().status.poisoned - horizon) : 0;
   const player = view.player();
@@ -7226,7 +7263,10 @@ function townTripPlan(terrain, persona, visited = /* @__PURE__ */ new Set(), log
   let searchSteps = 0;
   let purchaseId = 0;
   let pendingPurchase = null;
-  const count2 = (view, name) => [...view.inventory(), ...view.quiver?.() ?? []].reduce((sum, item) => sum + (wareName(shownName2(item) ?? "") === wareName(name) ? item.number : 0), 0);
+  const count2 = (view, name) => {
+    const purchasedName = wareName(name.replace(/\s+\{unseen\}$/iu, ""));
+    return carriedStacks(view).reduce((sum, item) => sum + (wareName(shownName2(item) ?? "") === purchasedName ? item.number : 0), 0);
+  };
   function observePurchase(view) {
     if (pendingPurchase === null) return;
     const before = pendingPurchase;
@@ -7427,8 +7467,7 @@ function shownMatch(item, wanted3) {
   return typeof item.name === "string" && item.name.toLowerCase().includes(wanted3.toLowerCase());
 }
 function packSnapshot(view) {
-  const quiver = view.quiver?.() ?? [];
-  const pack = [...view.inventory(), ...quiver].map((item) => `${String(item.handle)}:${shownName2(item) ?? ""}:${String(item.number)}`).join(",");
+  const pack = carriedStacks(view).map((item) => `${String(item.handle)}:${shownName2(item) ?? ""}:${String(item.number)}`).sort().join(",");
   return `${String(view.player().gold)}|${pack}`;
 }
 function recallPlan(item) {
@@ -22978,6 +23017,7 @@ function createTick(bridge2, decide) {
   let refusals = 0;
   let announced = false;
   let pendingTrade = null;
+  let pendingPurchaseQuantity;
   let refusedTrade = false;
   const bounded2 = async (call, label) => {
     let timer;
@@ -22991,10 +23031,14 @@ function createTick(bridge2, decide) {
   };
   const tick = async (mod, input) => {
     bridge2.setInput(input);
+    const purchaseQuantity = pendingPurchaseQuantity;
+    pendingPurchaseQuantity = void 0;
     if (input.prompt !== null) {
-      const answer2 = promptAnswer(input.prompt);
-      const result = await bounded2(mod.act.answer(input.prompt.promptId, answer2), "prompt answer");
-      if (!result.ok) mod.meta.log(`Squire's answer to a ${input.prompt.kind} prompt was refused: ${result.message}`);
+      const { prompt } = input;
+      const isPurchase = input.phase === "store" && prompt.kind === "quantity" && purchaseQuantity !== void 0;
+      const answer2 = isPurchase ? purchaseQuantity < prompt.min ? { action: "cancel" } : Math.min(purchaseQuantity, prompt.max) : promptAnswer(prompt);
+      const result = await bounded2(mod.act.answer(prompt.promptId, answer2), "prompt answer");
+      if (!result.ok) mod.meta.log(`Squire's answer to a ${prompt.kind} prompt was refused: ${result.message}`);
       return;
     }
     if (input.phase !== "play" && input.phase !== "store") return;
@@ -23042,6 +23086,8 @@ function createTick(bridge2, decide) {
     bridge2.host?.recordCommandResult?.(submitted.code, sent.ok, view.turn());
     if (sent.ok) {
       refusals = 0;
+      const quantity = submitted.args?.["quantity"];
+      if (submitted.code === "shop-buy" && typeof quantity === "number") pendingPurchaseQuantity = quantity;
       return;
     }
     refusals += 1;

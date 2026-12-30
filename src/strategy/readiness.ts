@@ -1,7 +1,7 @@
 /** Preparation uses reported abilities and named supplies, never unidentified item effects. */
 
 import type { AgentView, ItemView } from "../host-adapter.js";
-import { canRead, detectionSources, hungry, readPack } from "../brain/pack.js";
+import { canRead, carriedStacks, detectionSources, hungry, readPack } from "../brain/pack.js";
 import { poisonCures, shownName, supplyName, supplyNeeds, type SupplyNeed } from "../town/needs.js";
 import { TV } from "../gear/compare.js";
 import type { Persona } from "../persona/persona.js";
@@ -103,7 +103,7 @@ export function supplies(view: AgentView): Supplies {
 export function inventoryFacts(view: AgentView, kills: number | null = null) {
   const player = view.player();
   const pack = readPack(view);
-  const items = [...view.inventory(), ...(view.quiver?.() ?? [])];
+  const items = carriedStacks(view);
   const count = (sources: readonly { readonly handle: number }[]) => {
     const handles = new Set(sources.map((source) => source.handle));
     return items.reduce((sum, item) => sum + (handles.has(item.handle) ? item.number : 0), 0);

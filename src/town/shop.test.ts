@@ -8,6 +8,7 @@ import { supplyNeeds, type SupplyNeed } from "./needs.js";
 import { mightBeSpecial, saleFits, sellList, shoppingList, storesFor } from "./shop.js";
 import { TV } from "../gear/compare.js";
 import { basketNeeds } from "./departure.js";
+import { inventoryFacts } from "../strategy/readiness.js";
 
 function ware(name: string, index: number, price: number, number: number): StoreItemView {
   return { ...itemNamed(name, 0), index, price, number } as StoreItemView;
@@ -42,6 +43,23 @@ describe("shop choices", () => {
     expect(shoppingList(needs, store, 17, defaultPersona())).toEqual([
       { index: 0, quantity: 1, kind: "ammo", name: "40 Arrows (1d4) (+0,+0)" },
     ]);
+  });
+
+  it.each([
+    { handles: [], have: 6, stacks: [15] },
+    { handles: [15], have: 6, stacks: [15] },
+    { handles: [15, 16], have: 12, stacks: [15, 16] },
+  ])("counts carried arrows with quiver handles $handles", ({ handles, have, stacks }) => {
+    const w = world({ map: ["@"], player: { depth: 0 }, worn: ["a Short Bow"] });
+    const arrows = (handle: number) => ({ ...itemNamed("6 Arrows", handle), itemKey: `gear:${String(handle)}` });
+    const view = { ...w.view, inventory: () => [arrows(15)], quiver: () => handles.map(arrows) };
+    const pack = readPack(view);
+    const needs = supplyNeeds(view, pack, defaultPersona()).filter((need) => need.kind === "ammo");
+    const store = { ...alchemy([ware("40 Arrows", 0, 2, 40)]), featName: "General Store" };
+    expect(needs).toMatchObject([{ want: 20, have }]);
+    expect(pack.ammo.map((item) => item.handle)).toEqual(stacks);
+    expect(inventoryFacts(view).offense.missiles).toBe(have);
+    expect(shoppingList(needs, store, 40, defaultPersona())).toMatchObject([{ quantity: 20 - have }]);
   });
 
   it("follows the real general and alchemy stock categories", () => {

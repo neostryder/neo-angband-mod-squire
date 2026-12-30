@@ -1,7 +1,7 @@
 /** Supplies for the next descent, counted only from names shown in the pack. */
 
 import type { AgentView, ItemView } from "../host-adapter.js";
-import { attackSpellsOutOfMana, hungry, type Pack } from "../brain/pack.js";
+import { attackSpellsOutOfMana, carriedStacks, hungry, type Pack } from "../brain/pack.js";
 import type { Persona } from "../persona/persona.js";
 import { descentPolicy, lightBudget, supplies } from "../strategy/readiness.js";
 
@@ -70,7 +70,7 @@ function scale(base: number, slider: number, minimum: number): number {
 
 /** Targets change with level, equipped light and launcher, and persona habits. */
 export function supplyNeeds(view: AgentView, pack: Pack, persona: Persona | null, darkLesson = false): SupplyNeed[] {
-  const items = [...view.inventory(), ...(view.quiver?.() ?? [])];
+  const items = carriedStacks(view);
   const worn = view.equipment().map((item) => item === null ? null : shownName(item));
   const lantern = worn.some((name) => name !== null && /\bLantern\b/i.test(name));
   const launcher = worn.find((name) => name !== null && /\b(Sling|Short Bow|Long Bow|Light Crossbow|Heavy Crossbow)\b/i.test(name)) ?? null;

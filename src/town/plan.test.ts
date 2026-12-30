@@ -16,7 +16,7 @@ import { createJourney } from "../strategy/journey.js";
 it.each([true, false])("records the observed purchase quantity and town return with acceptance %s", (accepted) => {
   const pack = ["5 Rations of Food", "2 Wooden Torches (5000 turns)"];
   const store: StoreView = { feat: FEAT.ALCHEMY, featName: "Alchemy Shop", isHome: false, owner: { name: "Mauser", purse: 10000 },
-    stock: [{ ...itemNamed("a Potion of Cure Light Wounds", 0), index: 0, price: 20, number: 5 }] };
+    stock: [{ ...itemNamed("5 Potions of Cure Light Wounds {unseen}", 0), index: 0, price: 20, number: 5 }] };
   const w = world({ map: ["######", "#@A.>#", "######"], player: { cls: "Warrior", depth: 0, gold: 40 }, pack, worn: ["a Wooden Torch (5000 turns)"], stores: [store] });
   const lines: string[] = [];
   const log = (line: string) => lines.push(line);
@@ -28,7 +28,10 @@ it.each([true, false])("records the observed purchase quantity and town return w
     { character: 0, trip: journey.townTripId, purchased: journey.purchased });
   w.moveTo({ x: 2, y: 1 });
   expect(plan.step(w.view, w.act)).toMatchObject({ code: "shop-buy", args: { quantity: 2 } });
-  if (accepted) applyTownCommand(w, pack, 40, [store]);
+  if (accepted) {
+    w.setPack([...pack, "2 Potions of Cure Light Wounds"]);
+    w.setPlayer({ gold: 0 });
+  }
   plan.end?.(w.view);
   w.setPlayer({ depth: 1 });
   journey.apply([], w.view, persona, new Set(), false);
@@ -38,6 +41,27 @@ it.each([true, false])("records the observed purchase quantity and town return w
   expect(returned).toMatchObject({ id: trip, zeroBenefit: !accepted, spent: accepted ? 40 : 0 });
   expect(returned.purchases).toHaveLength(accepted ? 1 : 0);
   expect(lines.filter((line) => line.startsWith("{")).every((line) => line.length <= 1800)).toBe(true);
+});
+
+it.each(["single", "mirrored", "distinct"])("records a partial arrow purchase with %s stack exposure", (exposure) => {
+  const store: StoreView = { feat: FEAT.GENERAL, featName: "General Store", isHome: false, owner: { name: "Bilbo", purse: 5000 }, stock: [
+    { ...itemNamed("40 Arrows", 0), index: 0, price: 2 },
+  ] };
+  const w = suppliedWorld({ map: ["#####", "#@G.#", "#####"], player: { depth: 0, gold: 8 }, worn: ["a Short Bow"], stores: [store] });
+  const reserves = w.view.inventory();
+  let arrows = itemNamed("6 Arrows", 15);
+  let extra: typeof arrows[] = [];
+  Object.assign(w.view, { inventory: () => [...reserves, arrows], quiver: () => [...(exposure === "single" ? [] : [{ ...arrows }]), ...extra] });
+  const lines: string[] = [];
+  const plan = townTripPlan(w.terrain, defaultPersona(), new Set(), (line) => lines.push(line));
+  w.moveTo({ x: 2, y: 1 });
+  expect(plan.step(w.view, w.act)).toMatchObject({ code: "shop-buy", args: { quantity: 4 } });
+  if (exposure === "distinct") extra = [itemNamed("2 Arrows", 16)];
+  else arrows = itemNamed("8 Arrows", 15);
+  w.setPlayer({ gold: 4 });
+  plan.end?.(w.view);
+  const records = lines.filter((line) => line.startsWith("{")).map((line) => JSON.parse(line));
+  expect(records.find((record) => record.event === "town-purchase")).toMatchObject({ requested: 4, quantity: 2, spent: 4 });
 });
 
 /** A stack's identity, so a second purchase of the same ware adds to it. */
@@ -453,15 +477,16 @@ describe("refused sales", () => {
     expect(w.issued.some((command) => command.code === "shop-sell")).toBe(false);
   });
 
-  it("marks a store done when a purchase changes neither pack nor gold", () => {
+  it.each([false, true])("marks a store done after a refused purchase with mirrored arrows %s", (mirrored) => {
     const store: StoreView = { feat: FEAT.ALCHEMY, featName: "Alchemy Shop", isHome: false, owner: { name: "Mauser", purse: 10000 }, stock: [
       { ...itemNamed("a Potion of Cure Light Wounds", 0), index: 0, price: 20, number: 10 },
     ] };
-    const w = world({ map: ["#####", "#@.A#", "#####"], player: { cls: "Warrior", level: 1, depth: 0, gold: 100 }, pack: ["a Wooden Torch (5000 turns)"], worn: ["a Wooden Torch (5000 turns)"], stores: [store] });
+    const w = world({ map: ["#####", "#@.A#", "#####"], player: { cls: "Warrior", level: 1, depth: 0, gold: 100 }, pack: ["a Wooden Torch (5000 turns)", "6 Arrows"], worn: ["a Wooden Torch (5000 turns)"], stores: [store] });
     const plan = townTripPlan(w.terrain, defaultPersona());
     expect(plan.step(w.view, w.act)).toEqual({ code: "walk", dir: 6 });
     w.moveTo({ x: 3, y: 1 });
     expect(plan.step(w.view, w.act)).toMatchObject({ code: "shop-buy" });
+    if (mirrored) Object.assign(w.view, { quiver: () => w.view.inventory().filter((item) => item.handle === 2) });
     expect(plan.step(w.view, w.act)).toEqual({ code: "shop-exit" });
     expect(plan.step(w.view, w.act)).toBeNull();
   });
