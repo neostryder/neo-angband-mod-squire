@@ -3,12 +3,16 @@ import type { AgentView, StoreView } from "@rpgm-tools/neo-angband-core";
 import { FEAT, itemNamed, suppliedWorld, world } from "../harness.js";
 import { defaultCfg } from "../settings.js";
 import { newProgress } from "../progress.js";
+import { readPack } from "../brain/pack.js";
 import { createGoalPlanner, type Goal, type Offer } from "../brain/goals.js";
 import { candidateAims } from "./aims.js";
+import { restockPlan } from "./judgment.js";
 import { createJourney, fastPackOverwhelms } from "./journey.js";
 import { invalidateHazards } from "../map.js";
 import { stuckThresholds } from "../brain/decision-memory.js";
 import { archetype, defaultPersona } from "../persona/persona.js";
+import { offensiveShortfall } from "./readiness.js";
+import { supplyNeeds } from "../town/needs.js";
 
 const ROOM = ["########", "#<@...>#", "########"];
 const RESERVES = ["3 Potions of Cure Light Wounds", "3 Scrolls of Phase Door", "5 Rations of Food", "2 Wooden Torches"];
@@ -2447,4 +2451,149 @@ it("scales fast pack departure with appetite and ignores a lone or slower creatu
   w.setPlayer({ speed: 110 });
   w.setMonsters([{ grid: { x: 3, y: 1 }, race: "cave spider", speed: 115, level: 2 }]);
   expect(fastPackOverwhelms(w.view, defaultPersona())).toBe(false);
+});
+
+const RANGER_KIT = ["8 Potions of Cure Light Wounds", "8 Scrolls of Phase Door", "8 Rations of Food", "4 Wooden Torches (5000 turns)", "4 Potions of Neutralize Poison"];
+const RANGER_CORRIDOR = [
+  "#########",
+  "#,,.....#",
+  "#<@.*..G#",
+  "#......>#",
+  "#########",
+];
+
+function shelfWare(name: string, index: number, price: number, number: number) {
+  return { ...itemNamed(name, 0), index, price, number };
+}
+
+function generalShelf(): StoreView {
+  return {
+    feat: FEAT.GENERAL,
+    featName: "General Store",
+    isHome: false,
+    owner: { name: "keeper", purse: 3000 },
+    stock: [shelfWare("5 Rations of Food", 0, 3, 5), shelfWare("12 Bolts (1d5)", 1, 2, 12)],
+  } as StoreView;
+}
+
+function loggedEvent(lines: readonly string[], event: string): Record<string, unknown> {
+  const parts = lines.filter((line) => line.startsWith("{")).flatMap((line) => {
+    const row = JSON.parse(line) as Record<string, unknown>;
+    return row.event === event ? [row] : [];
+  });
+  const combined: Record<string, unknown> = {};
+  for (const part of parts) {
+    for (const [key, value] of Object.entries(part)) {
+      if (["part", "field", "row", "offset", "json"].includes(key)) continue;
+      const previous = combined[key];
+      combined[key] = Array.isArray(value) && Array.isArray(previous) ? [...previous, ...value] : value;
+    }
+  }
+  return combined;
+}
+
+function removedAction(row: Record<string, unknown>, action: string): unknown {
+  const candidates = row.candidates;
+  if (!Array.isArray(candidates)) return undefined;
+  const match = candidates.find((candidate) => Array.isArray(candidate) && candidate[0] === action);
+  return Array.isArray(match) ? match[2] : undefined;
+}
+
+function rangerResupply(floorName: string) {
+  const lines: string[] = [];
+  const w = suppliedWorld({
+    map: RANGER_CORRIDOR,
+    player: { cls: "Ranger", depth: 0, maxDepth: 3, level: 4, maxLevel: 4, hp: 40, maxHp: 40, gold: 8 },
+    worn: ["a Short Bow", "a Wooden Torch (5000 turns)"],
+    pack: RANGER_KIT,
+    floor: [{ x: 2, y: 3, name: "a Ration of Food" }, { x: 4, y: 2, name: floorName }],
+    stores: [generalShelf()],
+  });
+  const planner = createGoalPlanner({
+    cfg: defaultCfg(),
+    terrain: w.terrain,
+    persona: defaultPersona(),
+    log: (line) => lines.push(line),
+    reflex: true,
+    chaos: false,
+    rng: () => 0.5,
+    now: () => 0,
+  });
+  w.moveTo({ x: 7, y: 2 });
+  planner.rules!(w.view, "Squire plays by its own rules.");
+  w.moveTo({ x: 2, y: 2 });
+  w.setPlayer({ depth: 3, maxDepth: 3 });
+  w.setStores([]);
+  w.advance(20);
+  lines.length = 0;
+  const decision = planner.rules!(w.view, "Squire plays by its own rules.");
+  const command = "plan" in decision ? decision.plan.step(w.view, w.act) : null;
+  return { w, lines, command };
+}
+
+describe("shallow ranger ammunition", () => {
+  it("prices launcher ammunition from the price floor when no shop has been seen", () => {
+    const w = suppliedWorld({
+      map: ["#####", "#.@.#", "#####"],
+      player: { cls: "Ranger", depth: 3, maxDepth: 3, level: 4, maxLevel: 4, hp: 40, maxHp: 40, gold: 8 },
+      worn: ["a Short Bow", "a Wooden Torch (5000 turns)"],
+      pack: RANGER_KIT,
+    });
+    const plan = restockPlan(w.view, defaultPersona());
+    expect(plan.purchases.some((purchase) => purchase.kind === "ammo" && purchase.price === 1)).toBe(true);
+  });
+
+  it("walks to checked arrows when the seen shelf cannot fund the launcher", () => {
+    const { w, lines, command } = rangerResupply("12 Arrows (1d4)");
+    const persona = defaultPersona();
+    const short = supplyNeeds(w.view, readPack(w.view), persona).filter((need) => need.have < need.want && need.kind !== "recall");
+    expect(short.map((need) => need.kind)).toEqual(["ammo"]);
+    expect(offensiveShortfall(w.view, persona)?.kind).toBe("ammo");
+    const descent = loggedEvent(lines, "descent-decision");
+    const town = loggedEvent(lines, "town-decision");
+    expect(descent.routeChecked).toBe(true);
+    expect(descent.allowed).toBe(false);
+    expect(removedAction(descent, "descend")).toBe("offensive-stock");
+    expect(removedAction(descent, "resupply")).toBe("no-valuable-purchase-route");
+    expect(town.reason).toBe("offensive stock");
+    expect(town.actionable).toBe(false);
+    expect(town.restockValue).toBe(0);
+    expect(removedAction(town, "resupply")).toBe("no-affordable-unmet-purchases");
+    expect(command, lines.filter((line) => line.startsWith("goal:")).join(" | ")).toEqual({ code: "walk", dir: 6 });
+    expect(lines.some((line) => line.startsWith("goal: fetch"))).toBe(true);
+    w.setPack([...RANGER_KIT, "12 Arrows (1d4)"]);
+    expect(offensiveShortfall(w.view, persona)).toBeNull();
+  });
+
+  it("keeps the stair closed when the shelf and the floor have no launcher ammunition", () => {
+    const { w, lines, command } = rangerResupply("12 Bolts (1d5)");
+    const persona = defaultPersona();
+    expect(offensiveShortfall(w.view, persona)?.kind).toBe("ammo");
+    const descent = loggedEvent(lines, "descent-decision");
+    const town = loggedEvent(lines, "town-decision");
+    expect(descent.routeChecked).toBe(true);
+    expect(descent.allowed).toBe(false);
+    expect(removedAction(descent, "descend")).toBe("offensive-stock");
+    expect(removedAction(descent, "resupply")).toBe("no-valuable-purchase-route");
+    expect(town.actionable).toBe(false);
+    expect(town.restockValue).toBe(0);
+    expect(removedAction(town, "resupply")).toBe("no-affordable-unmet-purchases");
+    expect(command, lines.filter((line) => line.startsWith("goal:")).join(" | ")).toEqual({ code: "walk", dir: 8 });
+    expect(lines.some((line) => line.startsWith("goal: fetch") || line.startsWith("goal: descend"))).toBe(false);
+  });
+
+  it("counts compatible pebbles and shots toward the sling reserve", () => {
+    const w = suppliedWorld({
+      map: RANGER_CORRIDOR,
+      player: { cls: "Ranger", depth: 3, maxDepth: 3, level: 4 },
+      worn: ["a Sling (x2) (+0,+0)", "a Wooden Torch (5000 turns)"],
+      pack: ["8 Rounded Pebbles (1d2)", "8 Mithril Shots (2d4)", "20 Arrows (1d4)"],
+    });
+    const persona = defaultPersona();
+    const need = supplyNeeds(w.view, readPack(w.view), persona).find((entry) => entry.kind === "ammo");
+    expect(need).toMatchObject({ name: "Iron Shot", have: 16 });
+    expect(offensiveShortfall(w.view, persona)).toBeNull();
+    w.setPack(["20 Arrows (1d4)"]);
+    expect(offensiveShortfall(w.view, persona)).toMatchObject({ kind: "ammo", have: 0 });
+  });
 });

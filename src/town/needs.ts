@@ -1,7 +1,7 @@
 /** Supplies for the next descent, counted only from names shown in the pack. */
 
 import type { AgentView, ItemView } from "../host-adapter.js";
-import { attackSpellsOutOfMana, carriedStacks, hungry, type Pack } from "../brain/pack.js";
+import { attackSpellsOutOfMana, carriedStacks, firesMissile, hungry, type Pack } from "../brain/pack.js";
 import type { Persona } from "../persona/persona.js";
 import { descentPolicy, lightBudget, supplies } from "../strategy/readiness.js";
 
@@ -49,7 +49,7 @@ export function supplyName(kind: SupplyKind, level: number, lantern: boolean, la
     case "oil": return "Flask of Oil";
     case "food": return "Ration of Food";
     case "light": return lantern ? "Flask of Oil" : "Wooden Torch";
-    case "ammo": return launcher === "Sling" ? "Iron Shot" : launcher?.includes("Crossbow") ? "Bolt" : "Arrow";
+    case "ammo": return /\bSling\b/i.test(launcher ?? "") ? "Iron Shot" : /\bCrossbow\b/i.test(launcher ?? "") ? "Bolt" : "Arrow";
   }
 }
 
@@ -84,7 +84,10 @@ export function supplyNeeds(view: AgentView, pack: Pack, persona: Persona | null
   const caster = ["Mage", "Necromancer", "Priest", "Druid"].includes(view.player().cls);
   const make = (kind: SupplyKind, want: number, extra: Pick<SupplyNeed, "hungry" | "essential"> = {}): SupplyNeed => {
     const name = kind === "healing" && destination >= 10 ? "Cure Critical Wounds" : supplyName(kind, level, lantern, launcher);
-    return { kind, want, have: count(items, name), name, ...extra };
+    const have = kind === "ammo" && launcher !== null
+      ? items.reduce((sum, item) => sum + (firesMissile(launcher, shownName(item) ?? "") ? item.number : 0), 0)
+      : count(items, name);
+    return { kind, want, have, name, ...extra };
   };
   const healingBase = view.player().cls === "Warrior" ? 6 : pack.healSpell.length > 0 ? 3 : 5;
   const healing = opening ? Math.max(1, Math.round(3 * (0.5 + (healAt + (persona?.sliders.selfpreservation ?? 55)) / 200))) :

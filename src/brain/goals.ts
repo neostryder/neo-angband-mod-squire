@@ -62,7 +62,7 @@ import type { Aim } from "../strategy/aims.js";
 import type { StoreMemory } from "../town/memory.js";
 import { activationUse, attackDescription, attackOptions, breatherInSight, buffUse, targetHp, deviceHealUse, healingAmount, healingStatus, healingPotion, healingSpell, resistUse, type AttackContext, type AttackOutcome, type CombatUse } from "./combat-kit.js";
 import { rubbleDirection, trapDirection } from "./hazards.js";
-import { floorTarget, junkInPack, packFull, stillWorthIt } from "./items.js";
+import { floorTarget, junkInPack, launcherResupply, packFull, stillWorthIt } from "./items.js";
 import { arrivalFeeling, badLevelFeeling, lootOnlyFeeling } from "./level-feel.js";
 import { fearedBand, feelingBelief, feelingLog, feelingToward, nudgeGrudges, type Feeling } from "../learning/grudges.js";
 import { priceGoal, type GoalGateMode, type RegretRecord } from "./regret.js";
@@ -1686,8 +1686,6 @@ export function offersFor(s: Situation, cfg: SquireCfg, terrain: Terrain, person
     const resist = resistUse(view);
     if (resist !== null) add("resist", `Use ${resist.name} before the ${breather.race} breathes${breather.element === null ? "" : ` ${breather.element}`}.`, exposure(s) * 0.6);
   }
-  /* Floor loot. While saving for an aim only gold and sellable loot count, and
-   * a full pack is emptied of junk rather than left to stall on a pickup. */
   const full = packFull(view);
   if (!bleeding && !full) {
     const loot = floorTarget(lootView, terrain, saving, persona);
@@ -3640,6 +3638,17 @@ function createCharacterPlanner(options: GoalPlannerOptions, character: number, 
       if (attack !== undefined && target !== null) {
         hunting = { id: target.id, race: target.race, depth: player.depth };
         return { goal: attack.goal, why: "safe experience in sight" };
+      }
+    }
+    const ammunition = hungry(s.view) ? null : launcherResupply(s.view, persona);
+    if (ammunition !== null) {
+      const loot = floorTarget(journey.fetchView(lootView(s.view)), terrain, false, persona);
+      if (loot !== null && ammunition(loot.name) && offers.some((offer) => offer.goal === "fetch") && journey.checkedRoute(s.view, [loot.at]) !== null) {
+        return { goal: "fetch", why: "Recover matching ammunition" };
+      }
+      const standing = s.view.player().grid;
+      if (offers.some((offer) => offer.goal === "pick_up") && s.view.floorItems(standing.x, standing.y).some((item) => ammunition(shownName(item) ?? ""))) {
+        return { goal: "pick_up", why: "Recover matching ammunition" };
       }
     }
     const only = offers.length === 1 ? offers[0] : undefined;

@@ -295,6 +295,20 @@ export function carriedStacks(view: AgentView): ItemView[] {
   });
 }
 
+const MISSILE_NAME = /\b(Iron Shots?|Pebbles?|Arrows?|Seeker Arrows?|Bolts?|Seeker Bolts?|Mithril Shots?)\b/i;
+
+function launcherKind(name: string): RegExp | null {
+  if (/\bSling\b/i.test(name)) return /\b(Shots?|Pebbles?)\b/i;
+  if (/\bCrossbow\b/i.test(name)) return /\bBolts?\b/i;
+  if (/\bBow\b/i.test(name)) return /\bArrows?\b/i;
+  return null;
+}
+
+export function firesMissile(launcherName: string, itemName: string): boolean {
+  const kind = launcherKind(launcherName);
+  return kind !== null && MISSILE_NAME.test(itemName) && kind.test(itemName);
+}
+
 /** Read the pack and the spell list. */
 export function readPack(view: AgentView): Pack {
   const reading = canRead(view);
@@ -325,7 +339,7 @@ export function readPack(view: AgentView): Pack {
       const scroll = /\bScrolls?\b/i.test(name);
       if (scroll ? reading : !empty(name) && item.timeout === 0 && !/\bcharging\b/i.test(name)) teleportOther.push(entry(scroll ? 2 : 1));
     } else if (/\bFlasks? of Oil\b/i.test(name)) oil.push(entry(1));
-    else if (/\b(Iron Shots?|Pebbles?|Arrows?|Seeker Arrows?|Bolts?|Seeker Bolts?|Mithril Shots?)\b/i.test(name)) {
+    else if (MISSILE_NAME.test(name)) {
       ammo.push(entry(1));
     } else if (/\b(Rations? of Food|Slime Molds?|Elvish Waybread|Hard Biscuits?|Honey-cakes?|Flasks? of Whisky|Apples?|Strips? of Venison)\b/i.test(name)) {
       food.push(entry(1));
@@ -341,9 +355,7 @@ export function readPack(view: AgentView): Pack {
   for (const item of view.equipment()) {
     const name = item === null ? null : shownName(item);
     if (name === null || firesKind !== null) continue;
-    if (/\bSling\b/i.test(name)) firesKind = /\b(Shots?|Pebbles?)\b/i;
-    else if (/\bCrossbow\b/i.test(name)) firesKind = /\bBolts?\b/i;
-    else if (/\bBow\b/i.test(name)) firesKind = /\bArrows?\b/i;
+    firesKind = launcherKind(name);
   }
   const launcher = firesKind !== null;
   const kind = firesKind;

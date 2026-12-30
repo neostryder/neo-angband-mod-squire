@@ -1982,6 +1982,17 @@ function carriedStacks(view) {
     return true;
   });
 }
+var MISSILE_NAME = /\b(Iron Shots?|Pebbles?|Arrows?|Seeker Arrows?|Bolts?|Seeker Bolts?|Mithril Shots?)\b/i;
+function launcherKind(name) {
+  if (/\bSling\b/i.test(name)) return /\b(Shots?|Pebbles?)\b/i;
+  if (/\bCrossbow\b/i.test(name)) return /\bBolts?\b/i;
+  if (/\bBow\b/i.test(name)) return /\bArrows?\b/i;
+  return null;
+}
+function firesMissile(launcherName, itemName2) {
+  const kind = launcherKind(launcherName);
+  return kind !== null && MISSILE_NAME.test(itemName2) && kind.test(itemName2);
+}
 function readPack(view) {
   const reading = canRead(view);
   const heal = [];
@@ -2009,7 +2020,7 @@ function readPack(view) {
       const scroll = /\bScrolls?\b/i.test(name);
       if (scroll ? reading : !empty(name) && item.timeout === 0 && !/\bcharging\b/i.test(name)) teleportOther.push(entry(scroll ? 2 : 1));
     } else if (/\bFlasks? of Oil\b/i.test(name)) oil.push(entry(1));
-    else if (/\b(Iron Shots?|Pebbles?|Arrows?|Seeker Arrows?|Bolts?|Seeker Bolts?|Mithril Shots?)\b/i.test(name)) {
+    else if (MISSILE_NAME.test(name)) {
       ammo.push(entry(1));
     } else if (/\b(Rations? of Food|Slime Molds?|Elvish Waybread|Hard Biscuits?|Honey-cakes?|Flasks? of Whisky|Apples?|Strips? of Venison)\b/i.test(name)) {
       food.push(entry(1));
@@ -2022,9 +2033,7 @@ function readPack(view) {
   for (const item of view.equipment()) {
     const name = item === null ? null : shownName(item);
     if (name === null || firesKind !== null) continue;
-    if (/\bSling\b/i.test(name)) firesKind = /\b(Shots?|Pebbles?)\b/i;
-    else if (/\bCrossbow\b/i.test(name)) firesKind = /\bBolts?\b/i;
-    else if (/\bBow\b/i.test(name)) firesKind = /\bArrows?\b/i;
+    firesKind = launcherKind(name);
   }
   const launcher = firesKind !== null;
   const kind = firesKind;
@@ -4123,7 +4132,7 @@ function supplyName(kind, level, lantern, launcher) {
     case "light":
       return lantern ? "Flask of Oil" : "Wooden Torch";
     case "ammo":
-      return launcher === "Sling" ? "Iron Shot" : launcher?.includes("Crossbow") ? "Bolt" : "Arrow";
+      return /\bSling\b/i.test(launcher ?? "") ? "Iron Shot" : /\bCrossbow\b/i.test(launcher ?? "") ? "Bolt" : "Arrow";
   }
 }
 function count(items, needle) {
@@ -4152,7 +4161,8 @@ function supplyNeeds(view, pack, persona, darkLesson = false) {
   const caster = ["Mage", "Necromancer", "Priest", "Druid"].includes(view.player().cls);
   const make = (kind, want, extra = {}) => {
     const name = kind === "healing" && destination >= 10 ? "Cure Critical Wounds" : supplyName(kind, level, lantern, launcher);
-    return { kind, want, have: count(items, name), name, ...extra };
+    const have = kind === "ammo" && launcher !== null ? items.reduce((sum, item) => sum + (firesMissile(launcher, shownName2(item) ?? "") ? item.number : 0), 0) : count(items, name);
+    return { kind, want, have, name, ...extra };
   };
   const healingBase = view.player().cls === "Warrior" ? 6 : pack.healSpell.length > 0 ? 3 : 5;
   const healing = opening ? Math.max(1, Math.round(3 * (0.5 + (healAt + (persona?.sliders.selfpreservation ?? 55)) / 200))) : Math.max(2, scale(healingBase, consumables, 2) + Math.max(0, Math.round((healAt - 50) / 25)));
@@ -5844,31 +5854,39 @@ function unknownFlavour(tval, name) {
   if (!FLAVOURED.includes(tval)) return false;
   return tval === TV_MAGIC2.SCROLL ? /\btitled\b/i.test(name) : !/\bof\b/i.test(name);
 }
-function judge(view, at, item, strict = false) {
+function launcherResupply(view, persona) {
+  const { depth: depth2 } = view.player();
+  if (depth2 === 0 || depth2 >= 10 || offensiveShortfall(view, persona)?.kind !== "ammo") return null;
+  const worn = view.equipment().map((item) => item === null ? null : shownName2(item));
+  return (name) => worn.some((launcher) => launcher !== null && firesMissile(launcher, name));
+}
+function judge(view, at, item, strict = false, ammunition = null) {
   const name = shownName2(item) ?? item.label;
   const unknown = strict && unknownFlavour(item.tval, name);
   const value = unknown ? null : itemValue(view, at, item);
   const gold = item.tval === TV_GOLD;
-  const useful = !unknown && USEFUL.some((pattern) => pattern.test(name));
+  const critical = !unknown && (ammunition?.(name) ?? false);
+  const useful = critical || !unknown && USEFUL.some((pattern) => pattern.test(name));
   const sellable = !unknown && !useful && (mightBeSpecial(name) || value !== null && value >= LOOT_VALUE);
-  return { gold, sellable, useful, value, name, unknown, money: false, sensed: false };
+  return { gold, sellable, useful, value, name, unknown, money: false, sensed: false, critical };
 }
-function judgeKnown(view, entry) {
+function judgeKnown(view, entry, ammunition = null) {
   const look = entry.visibility === "seen" ? view.inspectKnownFloorItem?.(entry.ref) : void 0;
   if (look?.status === "stale") return null;
   if (entry.sensed) {
-    return { gold: false, sellable: false, useful: false, value: null, name: entry.money ? "unseen treasure" : "an unseen object", unknown: true, money: entry.money, sensed: true };
+    return { gold: false, sellable: false, useful: false, value: null, name: entry.money ? "unseen treasure" : "an unseen object", unknown: true, money: entry.money, sensed: true, critical: false };
   }
   const name = entry.item.name;
   const unknown = unknownFlavour(entry.item.tval, name);
   const value = unknown || look?.status !== "seen" ? null : valueIn(look.inspection.text);
   const gold = entry.item.tval === TV_GOLD;
-  const useful = !unknown && USEFUL.some((pattern) => pattern.test(name));
+  const critical = !unknown && (ammunition?.(name) ?? false);
+  const useful = critical || !unknown && USEFUL.some((pattern) => pattern.test(name));
   const sellable = !unknown && !useful && (mightBeSpecial(name) || value !== null && value >= LOOT_VALUE);
-  return { gold, sellable, useful, value, name, unknown, money: false, sensed: false };
+  return { gold, sellable, useful, value, name, unknown, money: false, sensed: false, critical };
 }
 function wanted(verdict, saving) {
-  return verdict.gold || verdict.sellable || !saving && verdict.useful;
+  return verdict.gold || verdict.sellable || verdict.critical || !saving && verdict.useful;
 }
 function looksAt(verdict, saving, persona, away) {
   return verdict.unknown && (!saving || verdict.money) && away <= lookReach(persona, verdict.money);
@@ -5883,7 +5901,10 @@ function floorTarget(view, terrain, saving, persona = null) {
   const remembered3 = typeof memory.knownFloorItems === "function";
   let best = null;
   const foodUrgent = hungry(view);
+  const ammunition = launcherResupply(view, persona);
   const isFood = (name) => /Ration|Food|Waybread|Mushroom/i.test(name);
+  let bestTier = Infinity;
+  let bestAway = Infinity;
   for (let y = 0; y < bounds.height; y++) {
     for (let x = 0; x < bounds.width; x++) {
       const cell2 = view.cell(x, y);
@@ -5891,22 +5912,27 @@ function floorTarget(view, terrain, saving, persona = null) {
       const here = { x, y };
       if (here.x === at.x && here.y === at.y) continue;
       if (!Number.isFinite(field.distance(here))) continue;
-      const verdicts = remembered3 ? (memory.knownFloorItems?.(x, y) ?? []).map((entry) => judgeKnown(memory, entry)).filter((verdict) => verdict !== null) : view.floorItems(x, y).map((item) => judge(view, here, item));
+      const verdicts = remembered3 ? (memory.knownFloorItems?.(x, y) ?? []).map((entry) => judgeKnown(memory, entry, ammunition)).filter((verdict) => verdict !== null) : view.floorItems(x, y).map((item) => judge(view, here, item, false, ammunition));
       const away = steps(at, here);
       for (const verdict of verdicts) {
         const fetch = wanted(verdict, saving);
         const look = !fetch && remembered3 && looksAt(verdict, saving, persona, away);
         if (!fetch && !look) continue;
-        if (best === null || foodUrgent && isFood(verdict.name) && !isFood(best.name) || (!foodUrgent || isFood(verdict.name) === isFood(best.name)) && away < best.away) best = {
-          at: here,
-          name: verdict.name,
-          away,
-          gold: verdict.gold,
-          sellable: verdict.sellable,
-          useful: verdict.useful,
-          value: verdict.value,
-          ...remembered3 ? { known: true, look, sensed: verdict.sensed } : {}
-        };
+        const tier = foodUrgent && isFood(verdict.name) ? 0 : verdict.critical ? 1 : 2;
+        if (tier < bestTier || tier === bestTier && away < bestAway) {
+          bestTier = tier;
+          bestAway = away;
+          best = {
+            at: here,
+            name: verdict.name,
+            away,
+            gold: verdict.gold,
+            sellable: verdict.sellable,
+            useful: verdict.useful,
+            value: verdict.value,
+            ...remembered3 ? { known: true, look, sensed: verdict.sensed } : {}
+          };
+        }
       }
     }
   }
@@ -5914,16 +5940,17 @@ function floorTarget(view, terrain, saving, persona = null) {
 }
 function stillWorthIt(view, loot, saving, persona) {
   if (loot.known !== true) return true;
+  const ammunition = launcherResupply(view, persona);
   const keep = (verdict) => wanted(verdict, saving) || looksAt(verdict, saving, persona, 1);
   const here = view.player().grid;
   if (here.x === loot.at.x && here.y === loot.at.y) {
-    return view.floorItems(here.x, here.y).some((item) => keep(judge(view, here, item, true)));
+    return view.floorItems(here.x, here.y).some((item) => keep(judge(view, here, item, true, ammunition)));
   }
   const memory = view;
   const entries = memory.knownFloorItems?.(loot.at.x, loot.at.y) ?? [];
   const same3 = loot.sensed === true ? entries : entries.filter((entry) => !entry.sensed && entry.item.name === loot.name);
   return same3.some((entry) => {
-    const verdict = judgeKnown(memory, entry);
+    const verdict = judgeKnown(memory, entry, ammunition);
     return verdict !== null && (entry.visibility === "remembered" || keep(verdict));
   });
 }
@@ -13470,6 +13497,17 @@ function createCharacterPlanner(options, character, records) {
       if (attack !== void 0 && target !== null) {
         hunting = { id: target.id, race: target.race, depth: player.depth };
         return { goal: attack.goal, why: "safe experience in sight" };
+      }
+    }
+    const ammunition = hungry(s.view) ? null : launcherResupply(s.view, persona);
+    if (ammunition !== null) {
+      const loot = floorTarget(journey.fetchView(lootView(s.view)), terrain, false, persona);
+      if (loot !== null && ammunition(loot.name) && offers.some((offer) => offer.goal === "fetch") && journey.checkedRoute(s.view, [loot.at]) !== null) {
+        return { goal: "fetch", why: "Recover matching ammunition" };
+      }
+      const standing = s.view.player().grid;
+      if (offers.some((offer) => offer.goal === "pick_up") && s.view.floorItems(standing.x, standing.y).some((item) => ammunition(shownName2(item) ?? ""))) {
+        return { goal: "pick_up", why: "Recover matching ammunition" };
       }
     }
     const only = offers.length === 1 ? offers[0] : void 0;
