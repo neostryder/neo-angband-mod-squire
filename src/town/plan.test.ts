@@ -183,6 +183,29 @@ describe("town trip", () => {
     expect(gold).toBe(2);
   });
 
+  it.each([
+    { gold: 14, flasks: 4, left: 2 },
+    { gold: 17, flasks: 5, left: 2 },
+    { gold: 26, flasks: 2, left: 5 },
+  ])("keeps back only gold the next shop could use, so $gold gold buys $flasks flasks", ({ gold: purse, flasks, left }) => {
+    const ware = (name: string, index: number, price: number): StoreItemView => ({ ...itemNamed(name, 0), index, price, number: 40 } as StoreItemView);
+    const stores: StoreView[] = [
+      { feat: FEAT.GENERAL, featName: "General Store", isHome: false, owner: { name: "Bilbo", purse: 5000 }, stock: [ware("a Flask of Oil", 0, 3)] },
+      { feat: FEAT.ALCHEMY, featName: "Alchemy Shop", isHome: false, owner: { name: "Mauser", purse: 10000 }, stock: [ware("a Potion of Cure Light Wounds", 0, 20), ware("a Scroll of Phase Door", 1, 15)] },
+    ];
+    const pantry = ["5 Rations of Food", "2 Wooden Torches (5000 turns)"];
+    const w = world({ map: ["########", "#@.G.A.#", "########"], player: { cls: "Warrior", level: 3, maxLevel: 3, depth: 0, maxDepth: 4, hp: 44, maxHp: 44, gold: purse }, pack: pantry, worn: ["a Wooden Torch (5000 turns)"], stores });
+    const plan = townTripPlan(w.terrain, defaultPersona());
+    let pack = pantry;
+    let gold = purse;
+    for (let step = 0; step < 40; step += 1) {
+      if (plan.step(w.view, w.act) === null) break;
+      ({ pack, gold } = applyTownCommand(w, pack, gold, stores));
+    }
+    expect(w.view.inventory().filter((item) => /Flasks? of Oil/.test(item.name ?? "")).reduce((sum, item) => sum + item.number, 0)).toBe(flasks);
+    expect(gold).toBe(left);
+  });
+
   it("fills readiness from both stores with 300 gold and one ration before gear or savings", () => {
     const ware = (name: string, index: number, price: number): StoreItemView => ({ ...itemNamed(name, 0), index, price, number: 40 } as StoreItemView);
     const stores: StoreView[] = [

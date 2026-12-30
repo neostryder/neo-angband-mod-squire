@@ -207,7 +207,7 @@ export function createJourney(terrain: Terrain, unseenDanger?: (view: AgentView)
   let arrivalStair: { depth: number; from: number; grid: string; turn: number } | null = null;
   let crossed: { from: number; to: number } | null = null;
   const flips: number[] = [];
-  const turnedBack: number[] = [];
+  const turnedBack: { readonly turn: number; readonly down: boolean }[] = [];
   let encounterExit: { depth: number; turn: number; safeSince: number | null; failedRetreat: boolean } | null = null;
   let escapeStep: { goal: Goal; turn: number; hp: number; depth: number } | null = null;
 
@@ -259,7 +259,8 @@ export function createJourney(terrain: Terrain, unseenDanger?: (view: AgentView)
   function turningBack(view: AgentView, down: boolean): Cost[] {
     const player = playerSnapshot(view);
     if (crossed?.from !== player.depth + (down ? 1 : -1) || crossed.to !== player.depth) return [];
-    const recent = turnedBack.filter((turn) => view.turn() >= turn && view.turn() - turn <= TURNING_BACK_WINDOW).length;
+    /* Going down again after a retreat takes the trip up where it stopped, so it is no reason against the next one. */
+    const recent = turnedBack.filter((back) => !(down && back.down) && view.turn() >= back.turn && view.turn() - back.turn <= TURNING_BACK_WINDOW).length;
     return recent === 0 ? [] : [{ kind: "back and forth", amount: Math.min(1.2, 0.3 * recent), note: `the character has turned back on these stairs ${String(recent)} time${recent === 1 ? "" : "s"} lately` }];
   }
 
@@ -846,7 +847,7 @@ export function createJourney(terrain: Terrain, unseenDanger?: (view: AgentView)
     }
     if (pendingStair !== null && pendingStair.depth !== player.depth) {
       if (player.depth === pendingStair.depth + (pendingStair.down ? 1 : -1)) {
-        if (crossed?.from === player.depth && crossed.to === pendingStair.depth) { flips.push(now()); turnedBack.push(view.turn()); if (turnedBack.length > 10) turnedBack.shift(); }
+        if (crossed?.from === player.depth && crossed.to === pendingStair.depth) { flips.push(now()); turnedBack.push({ turn: view.turn(), down: pendingStair.down }); if (turnedBack.length > 10) turnedBack.shift(); }
         crossed = { from: pendingStair.depth, to: player.depth };
         arrivalStair = { depth: player.depth, from: pendingStair.depth, grid: key(player.grid), turn };
       }

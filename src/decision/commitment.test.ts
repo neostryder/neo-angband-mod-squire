@@ -44,12 +44,12 @@ describe("a choice still in force", () => {
 
 describe("turning back on a staircase", () => {
   /** Cross between levels 1 and 2 on staircases underfoot, then ask about going down once more. */
-  function crossed(persona: Persona, policy: "open" | "legacy") {
+  function crossed(persona: Persona, policy: "open" | "legacy", crossings = 12) {
     const w = suppliedWorld({ map: ["#####", "#<@>#", "#####"], player: { cls: "Ranger", depth: 1, maxDepth: 2, level: 6, maxLevel: 6, hp: 40, maxHp: 40 }, worn: ["a Long Bow (x3) (+0,+0)"], quiver: ["40 Arrows"] });
     const journey = createJourney(w.terrain, undefined, undefined, () => 0);
     journey.setPolicy(policy);
     journey.setPersona(persona);
-    for (let n = 0; n < 12; n++) {
+    for (let n = 0; n < crossings; n++) {
       const down = w.view.player().depth === 1;
       w.moveTo({ x: down ? 3 : 1, y: 1 });
       w.advance(10);
@@ -72,6 +72,24 @@ describe("turning back on a staircase", () => {
       expect(row.offers.map((offer) => offer.goal)).toContain("descend");
       expect(row.descent.costs.find((cost) => cost.kind === "back and forth")?.amount).toBeCloseTo(1.2);
       expect(row.descent.costs).toEqual(rows[0]!.descent.costs);
+    }
+  });
+
+  it("counts each retreat once, and not the trip down that follows it", () => {
+    for (const [crossings, retreats] of [[2, 1], [4, 2], [6, 3]] as const) {
+      const { journey, view } = crossed(defaultPersona(), "open", crossings);
+      const { descent } = journey.openOffers([{ goal: "descend", criteria: "", risk: 0 }], view, defaultPersona(), new Set(), false, null);
+      const cost = descent.costs.find((row) => row.kind === "back and forth");
+      expect(cost?.amount, `${String(retreats)} retreats`).toBeCloseTo(0.3 * retreats);
+      expect(cost?.note).toContain(`${String(retreats)} time${retreats === 1 ? "" : "s"} lately`);
+    }
+  });
+
+  it("still charges going up again for every crossing, so a retreat gets no cheaper", () => {
+    for (const [crossings, amount] of [[3, 0.6], [5, 1.2]] as const) {
+      const { journey, view } = crossed(defaultPersona(), "open", crossings);
+      const { leaving } = journey.openOffers([{ goal: "leave_level", criteria: "", risk: 0 }], view, defaultPersona(), new Set(), false, null);
+      expect(leaving.find((row) => row.kind === "back and forth")?.amount).toBeCloseTo(amount);
     }
   });
 });

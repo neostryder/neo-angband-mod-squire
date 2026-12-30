@@ -242,19 +242,20 @@ export function townTripPlan(terrain: Terrain, persona: Persona | null, visited:
         const needs = basketNeeds(view, supplyNeeds(view, pack, persona, flourishes().darkLesson), persona);
         const starterPending = needs.some((need) => need.essential && need.have < need.want);
         const otherShops = shopEntrances(view, terrain).filter((shop) => shop.feat !== cell.feat && !visited.has(shop.feat));
-        const openingReserve = view.player().level <= 5 && view.player().maxDepth < 5 ? needs.reduce((sum, need) => {
+        const firstCurrent = needs.filter((need) => need.essential && need.have === 0 && storesFor(need.kind).includes(store.featName)).reduce((sum, need) => {
+          const price = Math.min(...store.stock.filter((item) => item.number > 0 && item.price !== undefined && item.price > 0 && matchesSupplyName(shownName(item) ?? "", need.name)).map((item) => item.price!));
+          return sum + (Number.isFinite(price) ? price : 0);
+        }, 0);
+        const spare = Math.max(0, view.player().gold - firstCurrent);
+        const held = view.player().level <= 5 && view.player().maxDepth < 5 ? needs.reduce((sum, need) => {
           const shop = otherShops.find((entrance) => storesFor(need.kind).includes(entrance.name));
           if (shop === undefined || need.have >= need.want) return sum;
           const memory = current?.storeMemory?.find((entry) => entry.feat === shop.feat && stockConfidence(entry, view.turn()) > 0);
           const price = memory === undefined ? PRICE_FLOOR[need.kind] : Math.min(...memory.stock.filter((item) => item.count > 0 && matchesSupplyName(item.name, need.name)).map((item) => item.price));
           const quantity = need.kind === "healing" || need.kind === "phase" ? Math.max(0, 1 - need.have) : need.essential ? need.want - need.have : 0;
-          return sum + (Number.isFinite(price) ? quantity * price : 0);
+          /* Gold the next shop could not turn into even one more ware is worth more spent here. */
+          return sum + (Number.isFinite(price) && price > 0 ? Math.min(quantity, Math.floor((spare - sum) / price)) * price : 0);
         }, 0) : 0;
-        const firstCurrent = needs.filter((need) => need.essential && need.have === 0 && storesFor(need.kind).includes(store.featName)).reduce((sum, need) => {
-          const price = Math.min(...store.stock.filter((item) => item.number > 0 && item.price !== undefined && item.price > 0 && matchesSupplyName(shownName(item) ?? "", need.name)).map((item) => item.price!));
-          return sum + (Number.isFinite(price) ? price : 0);
-        }, 0);
-        const held = Math.min(openingReserve, Math.max(0, view.player().gold - firstCurrent));
         const list = shoppingList(needs, store, Math.max(0, view.player().gold - held), persona, order);
         const purchase = list[0];
         /* With the supplies settled, the gold on hand can fund the top aim, unless the persona chose to keep it. */

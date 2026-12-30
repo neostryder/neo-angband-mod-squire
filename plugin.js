@@ -8008,11 +8008,11 @@ function townTripPlan(terrain, persona, visited = /* @__PURE__ */ new Set(), log
           }
           const packFull2 = view.inventory().length >= PACK_LIMIT - 1;
           const spares = homeSpares(view, persona, flourishes().darkLesson);
-          const spare = spares.find((entry) => !homeTried.has(`leave:${String(entry.handle)}`));
-          if (spare !== void 0) {
-            homeTried.add(`leave:${String(spare.handle)}`);
-            log(`home: storing ${spare.name} at home to ${packFull2 ? "make room" : "shed excess"}`);
-            return trade(act.shopSell(spare.handle, spare.quantity));
+          const spare2 = spares.find((entry) => !homeTried.has(`leave:${String(entry.handle)}`));
+          if (spare2 !== void 0) {
+            homeTried.add(`leave:${String(spare2.handle)}`);
+            log(`home: storing ${spare2.name} at home to ${packFull2 ? "make room" : "shed excess"}`);
+            return trade(act.shopSell(spare2.handle, spare2.quantity));
           }
           visited.add(cell2.feat);
           log("home: nothing to take or leave");
@@ -8031,19 +8031,19 @@ function townTripPlan(terrain, persona, visited = /* @__PURE__ */ new Set(), log
         const needs = basketNeeds(view, supplyNeeds(view, pack, persona, flourishes().darkLesson), persona);
         const starterPending = needs.some((need) => need.essential && need.have < need.want);
         const otherShops = shopEntrances(view, terrain).filter((shop) => shop.feat !== cell2.feat && !visited.has(shop.feat));
-        const openingReserve = view.player().level <= 5 && view.player().maxDepth < 5 ? needs.reduce((sum, need) => {
+        const firstCurrent = needs.filter((need) => need.essential && need.have === 0 && storesFor(need.kind).includes(store.featName)).reduce((sum, need) => {
+          const price = Math.min(...store.stock.filter((item) => item.number > 0 && item.price !== void 0 && item.price > 0 && matchesSupplyName(shownName2(item) ?? "", need.name)).map((item) => item.price));
+          return sum + (Number.isFinite(price) ? price : 0);
+        }, 0);
+        const spare = Math.max(0, view.player().gold - firstCurrent);
+        const held2 = view.player().level <= 5 && view.player().maxDepth < 5 ? needs.reduce((sum, need) => {
           const shop = otherShops.find((entrance) => storesFor(need.kind).includes(entrance.name));
           if (shop === void 0 || need.have >= need.want) return sum;
           const memory = current2?.storeMemory?.find((entry) => entry.feat === shop.feat && stockConfidence(entry, view.turn()) > 0);
           const price = memory === void 0 ? PRICE_FLOOR[need.kind] : Math.min(...memory.stock.filter((item) => item.count > 0 && matchesSupplyName(item.name, need.name)).map((item) => item.price));
           const quantity = need.kind === "healing" || need.kind === "phase" ? Math.max(0, 1 - need.have) : need.essential ? need.want - need.have : 0;
-          return sum + (Number.isFinite(price) ? quantity * price : 0);
+          return sum + (Number.isFinite(price) && price > 0 ? Math.min(quantity, Math.floor((spare - sum) / price)) * price : 0);
         }, 0) : 0;
-        const firstCurrent = needs.filter((need) => need.essential && need.have === 0 && storesFor(need.kind).includes(store.featName)).reduce((sum, need) => {
-          const price = Math.min(...store.stock.filter((item) => item.number > 0 && item.price !== void 0 && item.price > 0 && matchesSupplyName(shownName2(item) ?? "", need.name)).map((item) => item.price));
-          return sum + (Number.isFinite(price) ? price : 0);
-        }, 0);
-        const held2 = Math.min(openingReserve, Math.max(0, view.player().gold - firstCurrent));
         const list = shoppingList(needs, store, Math.max(0, view.player().gold - held2), persona, order);
         const purchase = list[0];
         const saving = order !== null && order.includes("save") && order.indexOf("save") < (order.includes("gear") ? order.indexOf("gear") : order.length);
@@ -9417,7 +9417,7 @@ function createJourney(terrain, unseenDanger, levelsPersist = () => false, now =
   function turningBack(view, down) {
     const player = playerSnapshot(view);
     if (crossed?.from !== player.depth + (down ? 1 : -1) || crossed.to !== player.depth) return [];
-    const recent = turnedBack.filter((turn) => view.turn() >= turn && view.turn() - turn <= TURNING_BACK_WINDOW).length;
+    const recent = turnedBack.filter((back) => !(down && back.down) && view.turn() >= back.turn && view.turn() - back.turn <= TURNING_BACK_WINDOW).length;
     return recent === 0 ? [] : [{ kind: "back and forth", amount: Math.min(1.2, 0.3 * recent), note: `the character has turned back on these stairs ${String(recent)} time${recent === 1 ? "" : "s"} lately` }];
   }
   function stairCommand(view, command) {
@@ -10006,7 +10006,7 @@ function createJourney(terrain, unseenDanger, levelsPersist = () => false, now =
       if (player.depth === pendingStair.depth + (pendingStair.down ? 1 : -1)) {
         if (crossed?.from === player.depth && crossed.to === pendingStair.depth) {
           flips.push(now());
-          turnedBack.push(view.turn());
+          turnedBack.push({ turn: view.turn(), down: pendingStair.down });
           if (turnedBack.length > 10) turnedBack.shift();
         }
         crossed = { from: pendingStair.depth, to: player.depth };
