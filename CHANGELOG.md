@@ -78,6 +78,7 @@ Fixed.
 - [Visible] **Inherited superstitions now apply to a whole item class.** If an ancestor dies or loses a quarter of its maximum hit points right after using an unknown scroll, potion, wand, rod, staff, or mushroom, the heir is slow to try unknown items of that class. The heir gets over it once it learns a kind in the class without using one, and the persona decides how strongly it holds on.
 
 ### Fixed
+- [Visible] [Balance] A confused Squire standing on an up stair in the dungeon now takes it when a monster is awake beside it and a cure would still leave it in danger. If the cure looks good enough, the Squire uses that first.
 - [Visible] [Balance] Squire now buys the amount it planned, up to the store's maximum, and counts bought scrolls and potions even when the shop's label says {unseen}.
 - [Visible] [Balance] Squire now counts an ammunition stack shown in both the pack and quiver once, and includes damage it can take while approaching a fight.
 - [Visible] [Compatibility] **Squire's panel now appears under mod API 2.** The panel docks on the right and opens on Setup, where you can pick Squire's model and set a Jev API key. The consent screen lists one more permission, ui:region.create.

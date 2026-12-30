@@ -13372,6 +13372,9 @@ function createCharacterPlanner(options, character, records) {
       if (offers.some((offer) => offer.goal === "leave_level" && (offer.survival ?? 0) > 0) && journey.exitWay(s.view) !== null) return { goal: "leave_level", why: "follow the checked population exit" };
       if (journey.searching(s.view) && offers.some((offer) => offer.goal === "explore") && journey.canExplore(s.view, true)) return { goal: "explore", why: "walk the population exit search before clearing replacements" };
     }
+    if (s.view.player().status.confused > 0 && offers.some((offer) => offer.goal === "heal" && offer.forecast?.viable === true)) return { goal: "heal", why: "cure confusion before attempting a safe step" };
+    const here = s.view.player().grid;
+    if (s.view.player().status.confused > 0 && s.view.player().depth > 0 && !poisonEmergency(s.view) && terrain.isUpStair(s.view.cell(here.x, here.y)?.feat ?? -1) && s.awake.some((monster) => steps(monster.grid, here) <= 1) && offers.some((offer) => offer.goal === "leave_level" && (offer.survival ?? 0) > 0)) return { goal: "leave_level", why: "take the up staircase underfoot before another confused turn in contact" };
     if (s.view.player().status.confused > 0 && offers.some((offer) => offer.goal === "retreat" && offer.uncertain === true) && !offers.some((offer) => offer.goal === "heal" && offer.forecast?.viable === true)) return { goal: "retreat", why: "try to leave losing contact while confused" };
     if (s.view.player().status.confused > 0 && offers.some((offer) => offer.goal === "heal" && (offer.survival ?? 0) > 0)) return { goal: "heal", why: "cure confusion before attempting a safe step" };
     if (offers.some((offer) => offer.goal === "step_aside") && disablingStep(s, terrain) !== null) return { goal: "step_aside", why: "leave the creature's reach immediately" };

@@ -5459,6 +5459,52 @@ describe("confusing mushroom contact", () => {
     expect(q.context.offers.find((offer) => offer.goal === "retreat")).toMatchObject({ uncertain: true, forecast: { viable: false, unknown: expect.arrayContaining(["confusion"]) } });
     expect(q.plan.step(w.view, w.act)?.code).toBe("walk");
   });
+
+  it("takes the up stair underfoot instead of a cure that leaves confusion", () => {
+    const w = world({ map: ["######", "#<m@.#", "######"],
+      player: { cls: "Ranger", depth: 3, level: 1, maxLevel: 1, hp: 12, maxHp: 16, status: { confused: 8 } },
+      pack: ["3 Potions of Cure Light Wounds", "3 Scrolls of Phase Door"],
+      monsters: [{ grid: { x: 2, y: 1 }, race: "grey mushroom patch", level: 1, raceFlags: ["NEVER_MOVE"] }],
+      monsterRecall: () => "It can touch to confuse (1d2)." });
+    w.moveTo({ x: 1, y: 1 });
+    Object.assign(w.view, { apiVersion: "2.0.0" });
+    const p = createGoalPlanner({ cfg: defaultCfg(), terrain: w.terrain, persona: defaultPersona(), log: () => {}, chaos: false });
+    const q = reflexed(p.rules!(w.view, "confused on stairs"));
+    expect(offered(q)).not.toContain("phase");
+    expect(q.context.offers.find((offer) => offer.goal === "heal")).toMatchObject({ forecast: { viable: false } });
+    expect(q.answers["goal"]).toMatchObject({ choice: "leave_level" });
+    expect(q.plan.step(w.view, w.act)?.code).toBe("ascend");
+  });
+
+  it("drinks a cure that clears confusion before the stair underfoot", () => {
+    const w = world({ map: ["######", "#<m@.#", "######"],
+      player: { cls: "Ranger", depth: 3, level: 1, maxLevel: 1, hp: 12, maxHp: 16, status: { confused: 8 } },
+      pack: ["a Potion of Cure Serious Wounds", "3 Scrolls of Phase Door"],
+      monsters: [{ grid: { x: 2, y: 1 }, race: "grey mushroom patch", level: 1, raceFlags: ["NEVER_MOVE"] }],
+      monsterRecall: () => "It can touch to confuse (1d2)." });
+    w.moveTo({ x: 1, y: 1 });
+    Object.assign(w.view, { apiVersion: "2.0.0" });
+    const p = createGoalPlanner({ cfg: defaultCfg(), terrain: w.terrain, persona: defaultPersona(), log: () => {}, chaos: false });
+    const q = reflexed(p.rules!(w.view, "clearing cure on stairs"));
+    expect(offered(q)).not.toContain("phase");
+    expect(q.context.offers.find((offer) => offer.goal === "heal")).toMatchObject({ forecast: { viable: true } });
+    expect(q.answers["goal"]).toMatchObject({ choice: "heal" });
+    expect(q.plan.step(w.view, w.act)?.code).toBe("quaff");
+  });
+
+  it("does not take stairs for confusion with nothing awake", () => {
+    const w = world({ map: ["######", "#<@..#", "######"],
+      player: { cls: "Ranger", depth: 3, level: 1, maxLevel: 1, hp: 16, maxHp: 16, status: { confused: 8 } },
+      pack: ["3 Potions of Cure Light Wounds", "3 Scrolls of Phase Door"] });
+    Object.assign(w.view, { apiVersion: "2.0.0" });
+    const p = createGoalPlanner({ cfg: defaultCfg(), terrain: w.terrain, persona: defaultPersona(), log: () => {}, chaos: false });
+    const q = reflexed(p.rules!(w.view, "quiet confusion"));
+    const command = q.plan.step(w.view, w.act);
+    expect(offered(q)).not.toContain("phase");
+    expect((q.answers["goal"] as { choice: string }).choice).not.toBe("leave_level");
+    expect(command?.code).not.toBe("ascend");
+    expect(command?.code).not.toBe("read");
+  });
 });
 
 
