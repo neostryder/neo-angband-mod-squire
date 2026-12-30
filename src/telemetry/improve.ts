@@ -8,10 +8,16 @@
  */
 
 import type { ConsentLevel } from "./consent.js";
-import type { Batch } from "./batch.js";
+import type { Batch, TelemetryDecision } from "./batch.js";
+
+/** The parts of a batch a proposal is made from. A whole batch fits, and what it adds is never read. */
+export type ReviewedRun = Pick<Batch, "level" | "install_id" | "run_id" | "seq" | "sent_at" | "mod_version"> & {
+  readonly summary: { readonly outcome: Pick<Batch["summary"]["outcome"], "ended" | "won" | "cause_of_death"> };
+  readonly decisions?: readonly Pick<TelemetryDecision, "t" | "question" | "choice">[];
+};
 
 export interface ReviewedBatch {
-  readonly batch: Batch;
+  readonly batch: ReviewedRun;
   /** What the player had agreed to when the batch was made. */
   readonly consent: ConsentLevel;
   /** Whether the player had granted the network permission the batch went out under. */
@@ -48,10 +54,18 @@ const WINDOW = 5;
 /** How much more often than usual a choice must come before a death to be worth a look. */
 const MARGIN = 0.1;
 
+const RANK: Readonly<Record<ConsentLevel, number>> = { off: 0, summary: 1, decisions: 2, full: 3 };
+
+/** Two installs can share a run ID, because it is kept in a save and a save can be copied. */
+const runOf = (batch: ReviewedRun): string => JSON.stringify([batch.install_id, batch.run_id]);
+
+const byText = (a: string, b: string): number => a < b ? -1 : a > b ? 1 : 0;
+
 function refusal(entry: ReviewedBatch, modVersion: string): string | null {
   const { batch } = entry;
   if (entry.consent === "off" || !entry.granted) return "the player had not agreed to send it";
   if (entry.consent === "summary" || batch.decisions === undefined) return "it has no decisions";
+  if (RANK[entry.consent] < RANK[batch.level]) return "it holds more than the player agreed to send";
   if (entry.reviewedBy === null) return "nobody has reviewed it";
   if (batch.mod_version !== modVersion) return "it came from another version";
   return null;
@@ -60,15 +74,26 @@ function refusal(entry: ReviewedBatch, modVersion: string): string | null {
 export function proposeImprovements(entries: readonly ReviewedBatch[], modVersion: string): Findings {
   const refused = new Map<string, number>();
   const runs = new Map<string, { install: string; died: boolean; decisions: { turn: number; choice: string }[] }>();
+  const refuse = (why: string): void => { refused.set(why, (refused.get(why) ?? 0) + 1); };
+  const usable = entries.flatMap((entry) => {
+    const why = refusal(entry, modVersion);
+    if (why === null) return [entry.batch];
+    refuse(why);
+    return [];
+  });
+  /* Every export holds its run from the start, so a later one replaces an earlier one and the two are never added together. */
+  const latest = new Map<string, number>();
+  for (const batch of usable) latest.set(runOf(batch), Math.max(latest.get(runOf(batch)) ?? -Infinity, Date.parse(batch.sent_at)));
+  /* The files can come in any order. Copies that disagree are settled by their text, so the answer does not depend on it. */
+  const ordered = usable.map((batch) => ({ batch, text: JSON.stringify([batch.decisions, batch.summary.outcome]) })).sort((a, b) => a.batch.seq - b.batch.seq || byText(a.text, b.text));
   const seen = new Set<string>();
   let used = 0;
-  for (const entry of entries) {
-    const why = refusal(entry, modVersion) ?? (seen.has(`${entry.batch.run_id}:${String(entry.batch.seq)}`) ? "it is a copy" : null);
-    if (why !== null) { refused.set(why, (refused.get(why) ?? 0) + 1); continue; }
-    const { batch } = entry;
-    seen.add(`${batch.run_id}:${String(batch.seq)}`);
+  for (const { batch } of ordered) {
+    const id = runOf(batch);
+    if (Date.parse(batch.sent_at) < latest.get(id)!) { refuse("a later export of the same run replaces it"); continue; }
+    if (seen.has(`${id}:${String(batch.seq)}`)) { refuse("it is a copy"); continue; }
+    seen.add(`${id}:${String(batch.seq)}`);
     used += 1;
-    const id = `${batch.install_id}:${batch.run_id}`;
     const run = runs.get(id) ?? { install: batch.install_id, died: false, decisions: [] };
     run.died ||= batch.summary.outcome.ended && !batch.summary.outcome.won && batch.summary.outcome.cause_of_death !== null;
     run.decisions.push(...(batch.decisions ?? []).filter((row) => row.question === "goal").map((row) => ({ turn: row.t, choice: row.choice })));
@@ -96,6 +121,6 @@ export function proposeImprovements(entries: readonly ReviewedBatch[], modVersio
     .map(([choice, row]): Proposal => ({
       v: 1, modVersion, choice, installs: row.installs.size, runs: row.runs, times: row.times, fatalShare: row.fatal / row.times, fatalShareOverall: overall, needsReview: true,
       summary: `${choice} was one of the last ${String(WINDOW)} decisions before a death ${String(Math.round(row.fatal / row.times * 100))}% of the time, against ${String(Math.round(overall * 100))}% for every choice, over ${String(row.installs.size)} players. That is a link and does not show a cause. Replay it on fixed situations before changing its price.`,
-    })).sort((a, b) => b.fatalShare - a.fatalShare);
-  return { used, refused: [...refused].map(([why, count]) => ({ why, count })), proposals };
+    })).sort((a, b) => b.fatalShare - a.fatalShare || byText(a.choice, b.choice));
+  return { used, refused: [...refused].map(([why, count]) => ({ why, count })).sort((a, b) => byText(a.why, b.why)), proposals };
 }

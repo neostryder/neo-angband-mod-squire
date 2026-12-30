@@ -30,6 +30,7 @@
     "capabilities": "neo-angband-mod-check --first-party",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
+    "propose": "node --permission --allow-fs-read=* tools/propose.mjs",
     "verify": "pnpm typecheck && pnpm test && pnpm check && pnpm capabilities"
   },
   "devDependencies": {

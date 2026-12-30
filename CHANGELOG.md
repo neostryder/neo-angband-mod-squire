@@ -57,6 +57,7 @@ Fixed.
 - [Visible] **New setting: Let the persona colour errands.** It is off by default, so an errand from the menu runs the plain way, with no quirks, grudges or Law to Chaos. With it on, the persona changes how an errand is done, such as a wary one keeping a step away from creatures or a bold one holding on past the retreat line, but never whether it is done.
 - [Visible] **Squire hears what the player did with the keyboard.** When it takes over again, its model is told which levels the character went through and what it fought, killed and used, ahead of Squire's other outcomes, for the next 100 commands.
 - [Visible] **Squire identifies unknown runes on its worn gear with Identify Rune.** It reads the scroll or casts the spell when an unknown rune leaves the character unprepared for what its persona plans next. It skips this while blind, without a scroll or spell, or short of mana, and it drops a try the game refuses.
+- [Internal] **`pnpm propose` turns shared runs into suggestions for a maintainer.** It reads files of runs that players agreed to share and a person has checked, prints what might deserve a second look, and can't send or save anything. Two installs that share a copied save count as two.
 
 ### Changed
 
