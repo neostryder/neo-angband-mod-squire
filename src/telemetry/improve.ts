@@ -7,11 +7,13 @@
  * to review, and an accepted change ships as an ordinary new version.
  */
 
+import type { Goal } from "../brain/goals.js";
+import { goalLabel } from "../knight.js";
 import type { ConsentLevel } from "./consent.js";
 import type { Batch, TelemetryDecision } from "./batch.js";
 
-/** The parts of a batch a proposal is made from. A whole batch fits, and what it adds is never read. */
-export type ReviewedRun = Pick<Batch, "level" | "install_id" | "run_id" | "seq" | "sent_at" | "mod_version"> & {
+/** The parts of a batch a proposal is made from. A whole batch fits. Of what it adds, only whether a part is there is looked at. */
+export type ReviewedRun = Pick<Batch, "level" | "install_id" | "run_id" | "seq" | "sent_at" | "mod_version"> & Partial<Pick<Batch, "extra" | "backstory" | "backstory_consent">> & {
   readonly summary: { readonly outcome: Pick<Batch["summary"]["outcome"], "ended" | "won" | "cause_of_death"> };
   readonly decisions?: readonly Pick<TelemetryDecision, "t" | "question" | "choice">[];
 };
@@ -61,13 +63,30 @@ const runOf = (batch: ReviewedRun): string => JSON.stringify([batch.install_id, 
 
 const byText = (a: string, b: string): number => a < b ? -1 : a > b ? 1 : 0;
 
+type Parts = { readonly [Name in "level" | "decisions" | "extra" | "backstory" | "backstory_consent"]?: unknown };
+
+/** The first part of a batch that buildBatches never exports at the batch's level, or null when every part belongs. */
+export function misplacedPart(batch: Parts): { readonly part: string; readonly problem: string } | null {
+  if (batch.decisions !== undefined && batch.level !== "decisions" && batch.level !== "full") return { part: "decisions", problem: "is there at a level that exports none" };
+  const extra = (["extra", "backstory", "backstory_consent"] as const).find((part) => batch[part] !== undefined);
+  if (extra !== undefined && batch.level !== "full") return { part: extra, problem: "is there at a level that exports none" };
+  if (batch.backstory !== undefined && batch.backstory_consent !== true) return { part: "backstory", problem: "is there without its own consent" };
+  return null;
+}
+
+/** A model may also answer that no option fits, and the log keeps that answer as the choice. */
+const isGoal = (choice: string): boolean => choice === "none_of_these" || typeof goalLabel(choice as Goal) === "string";
+
+/* The entries come from a file, so each check asks for the value that allows use. A missing or strange value then refuses. */
 function refusal(entry: ReviewedBatch, modVersion: string): string | null {
   const { batch } = entry;
-  if (entry.consent === "off" || !entry.granted) return "the player had not agreed to send it";
-  if (entry.consent === "summary" || batch.decisions === undefined) return "it has no decisions";
-  if (RANK[entry.consent] < RANK[batch.level]) return "it holds more than the player agreed to send";
-  if (entry.reviewedBy === null) return "nobody has reviewed it";
+  if (!(RANK[entry.consent] >= RANK.summary) || entry.granted !== true) return "the player had not agreed to send it";
+  if (misplacedPart(batch) !== null) return "it holds a part that its level or consent does not allow";
+  if (!(RANK[entry.consent] >= RANK[batch.level])) return "it holds more than the player agreed to send";
+  if (batch.decisions === undefined) return "it has no decisions";
+  if (typeof entry.reviewedBy !== "string" || entry.reviewedBy.trim() === "") return "nobody has reviewed it";
   if (batch.mod_version !== modVersion) return "it came from another version";
+  if (batch.decisions.some((row) => row.question === "goal" && !isGoal(row.choice))) return "it names a goal Squire does not have";
   return null;
 }
 

@@ -8,7 +8,7 @@
  */
 
 import type { ConsentLevel } from "./consent.js";
-import type { ReviewedBatch } from "./improve.js";
+import { misplacedPart, type ReviewedBatch } from "./improve.js";
 
 export const REVIEWED_FORMAT = "squire/reviewed-runs";
 export const REVIEWED_VERSION = 1;
@@ -25,9 +25,8 @@ type Fields = Readonly<Record<string, unknown>>;
 
 function fields(value: unknown, at: string, known: readonly string[]): Fields {
   if (value === null || typeof value !== "object" || Array.isArray(value)) fail(at, "is not an object");
-  const extra = Object.keys(value).find((name) => !known.includes(name));
-  /* A field name is somebody else's text too, so only a plain one is repeated. */
-  if (extra !== undefined) fail(at, `has a field this version does not know${/^[A-Za-z_]{1,40}$/.test(extra) ? `: ${extra}` : ""}`);
+  /* A field name is somebody else's text too, so it is not repeated. */
+  if (Object.keys(value).some((name) => !known.includes(name))) fail(at, "has a field this version does not know");
   return value as Fields;
 }
 
@@ -61,7 +60,8 @@ function entryOf(value: unknown, at: string): ReviewedBatch {
   if (batch["schema"] !== 1) fail(`${where}.schema`, "is not 1");
   const level = levelOf(batch, "level", where);
   if (level === "off") fail(`${where}.level`, "is off, and nothing is exported at that level");
-  if (batch["backstory"] !== undefined && batch["backstory_consent"] !== true) fail(`${where}.backstory`, "is there without its own consent");
+  const misplaced = misplacedPart(batch);
+  if (misplaced !== null) fail(`${where}.${misplaced.part}`, misplaced.problem);
   const sentAt = text(batch, "sent_at", where);
   if (!Number.isFinite(Date.parse(sentAt))) fail(`${where}.sent_at`, "is not a date");
   const summary = fields(batch["summary"], `${where}.summary`, ["persona", "outcome", "top_kills", "tokens", "calibration"]);
@@ -74,7 +74,7 @@ function entryOf(value: unknown, at: string): ReviewedBatch {
     const decision = fields(row, here, ["t", "kind", "question", "choice", "confidence", "probs", "outcome"]);
     const question = text(decision, "question", here);
     const choice = text(decision, "choice", here);
-    /* This is the one piece of a run that is printed, so it has to be the name of a choice and nothing else. */
+    /* Prose here means the file is not what it claims to be. A plain name Squire does not have refuses only its own batch, in improve.ts, because another version may have had that goal. */
     if (question === "goal" && !/^[a-z_]{1,40}$/.test(choice)) fail(`${here}.choice`, "is not the name of a goal");
     return { t: count(decision, "t", here), question, choice };
   });

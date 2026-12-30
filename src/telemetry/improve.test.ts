@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
-import type { Batch, TelemetryDecision } from "./batch.js";
+import type { LoggedDecision } from "../memory/log.js";
+import { buildBatches, type Batch, type TelemetryDecision } from "./batch.js";
+import type { ConsentLevel } from "./consent.js";
 import { MIN_INSTALLS, proposeImprovements, type ReviewedBatch } from "./improve.js";
 
 const VERSION = "9.9.9";
@@ -58,6 +60,46 @@ describe("proposing shared changes", () => {
   it("refuses a batch that holds more than was agreed to", () => {
     const more = many(MIN_INSTALLS).map((one) => ({ ...one, batch: { ...one.batch, level: "full" as const } }));
     expect(proposeImprovements(more, VERSION)).toMatchObject({ used: 0, proposals: [], refused: [{ why: "it holds more than the player agreed to send", count: MIN_INSTALLS }] });
+  });
+
+  const built = (level: ConsentLevel): ReviewedBatch[] => many(MIN_INSTALLS).map((one, install) => {
+    const { summary } = one.batch as Batch;
+    const logged = one.batch.decisions!.map((row) => ({ turn: row.t, plan: "x", question: row.question, choice: row.choice, confidence: null, probs: null, outcome: null }) as LoggedDecision);
+    const [batch] = buildBatches({ installId: `made-up-${String(install)}`, runId: "run", seq: 0, sentAt: "2026-01-01T00:00:00Z", modVersion: VERSION, gameVersion: "test", summary, decisions: logged, extra: { made: "up" }, backstory: "made up", backstoryConsent: true }, level);
+    return { ...one, batch: batch!, consent: "full" };
+  });
+
+  it.each(["decisions", "full"] as const)("uses what the exporter builds at the %s level", (level) => {
+    expect(proposeImprovements(built(level), VERSION)).toMatchObject({ used: MIN_INSTALLS, refused: [], proposals: [{ choice: "fight" }] });
+  });
+
+  it("finds no decisions in what the exporter builds at the summary level", () => {
+    expect(proposeImprovements(built("summary"), VERSION)).toEqual({ used: 0, refused: [{ why: "it has no decisions", count: MIN_INSTALLS }], proposals: [] });
+  });
+
+  const misplaced = "it holds a part that its level or consent does not allow";
+  const unagreed = "the player had not agreed to send it";
+  it.each<[string, { readonly batch?: object; readonly entry?: object }, string]>([
+    ["decisions at the summary level", { batch: { level: "summary" } }, misplaced],
+    ["decisions at no known level", { batch: { level: "constructor" } }, misplaced],
+    ["an extra log at the decisions level", { batch: { extra: {} } }, misplaced],
+    ["a backstory at the decisions level", { batch: { backstory: "x", backstory_consent: true } }, misplaced],
+    ["a backstory without its own consent", { batch: { level: "full", backstory: "x" }, entry: { consent: "full" } }, misplaced],
+    ["decisions the player agreed only to summarize", { entry: { consent: "summary" } }, "it holds more than the player agreed to send"],
+    ["a consent that is no level", { entry: { consent: "constructor" } }, unagreed],
+    ["a grant that is not true", { entry: { granted: "no" } }, unagreed],
+    ["a grant that is missing", { entry: { granted: undefined } }, unagreed],
+    ["a review that is missing", { entry: { reviewedBy: undefined } }, "nobody has reviewed it"],
+    ["a blank reviewer", { entry: { reviewedBy: " " } }, "nobody has reviewed it"],
+    ["a goal Squire does not have", { batch: { decisions: decisions(["fight", "made_up_goal"]) } }, "it names a goal Squire does not have"],
+    ["a goal named like a built-in property", { batch: { decisions: decisions(["constructor"]) } }, "it names a goal Squire does not have"],
+  ])("refuses %s", (_name, over, why) => {
+    const entries = many(MIN_INSTALLS).map((one) => ({ ...one, ...over.entry, batch: { ...one.batch, ...over.batch } }) as ReviewedBatch);
+    expect(proposeImprovements(entries, VERSION)).toEqual({ used: 0, refused: [{ why, count: MIN_INSTALLS }], proposals: [] });
+  });
+
+  it("keeps a run in which the model found no option fitting", () => {
+    expect(proposeImprovements(many(1, { choices: ["none_of_these", "fight"] }), VERSION)).toMatchObject({ used: 1, refused: [] });
   });
 
   it("gives the same answer in any order, even when copies disagree", () => {
