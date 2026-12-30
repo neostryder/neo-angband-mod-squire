@@ -21,6 +21,7 @@
 import type { Api2InputState, Api2Subscription, KnownItem, KnownMonster, KnownPlayer, KnownStoreItem, KnownWorldData, LoadoutSimulation as KnownLoadoutSimulation, ModApi2 } from "@rpgm-tools/neo-angband-mod-sdk";
 import type { CellView, GameConstants, StoreItemView } from "@rpgm-tools/neo-angband-core";
 import type { AgentView, BlowRules, ItemView, LoadoutSimulation, MonsterView, PlayerView, StoreView } from "./host-adapter.js";
+import type { FinalView } from "./decision/evidence.js";
 import { TV } from "./gear/compare.js";
 import { recordFlags, terrainFromRecords, terrainRecords as readTerrainRecords, type Terrain, type TerrainRecord } from "./terrain.js";
 
@@ -419,6 +420,16 @@ export async function viewWorld(api: Api2Reads, reads: WorldReads = {}): Promise
   };
   reads.capture?.(known, { items: [...items], recalls: [...recalls], spells: [...spells], projections: [...projections], baseline });
   return view;
+}
+
+/** The character and the creatures it sees right now, read apart from the decisions so their messages and prepared reads stay theirs. Null when the game shows no character or turn. */
+export async function viewFinal(api: Pick<ModApi2, "view">): Promise<FinalView | null> {
+  const known: KnownWorldData | null = await valueOf(api.view.world());
+  if (known === null || known.player === null || known.turn === null) return null;
+  const { turn } = known;
+  const player = playerView(known.player, new Map());
+  const monsters = (known.monsters ?? []).map((monster) => monsterView(monster, monster.averageHp ?? undefined));
+  return { turn: () => turn, player: () => player, monsters: () => monsters };
 }
 
 /** The current input wait, for `view.input()`. */

@@ -407,6 +407,28 @@ describe("viewWorld under API 2", () => {
     expect(read).toHaveBeenCalledTimes(2);
   });
 
+  it("reads the last moment on its own, leaving the world and messages kept for decisions alone", async () => {
+    const w = scene();
+    let known = knownFrom(w);
+    const fake = fakeApi({ world: known, records: records() });
+    const { api } = fake;
+    const events = { ...api.events, on: (name: string, listener: never) => name === "message" ? api.events.on(name, listener) : ok({ id: name }) };
+    const mod = { ...api, events, meta: { log: () => {}, settings: () => ok({}) }, store: { prefs: { get: () => ok(null) }, character: { get: () => ok(null) } }, view: { ...api.view, world: () => ok(known),
+      character: () => ok({ key: "hero" }), options: () => ok({ birth: {} }), player: () => ok({ autoplayed: true }) } } as unknown as ModApi2;
+    const bridge = createBridge(mod);
+    await bridge.prime();
+    const kept = bridge.host.viewNow();
+    w.advance(10);
+    w.setPlayer({ hp: 7, depth: 4 });
+    w.setMonsters([{ grid: { x: 3, y: 2 }, race: "jackal", asleep: false }]);
+    known = knownFrom(w);
+    fake.emit("You enter a maze of down staircases.");
+    const final = (await bridge.host.readFinal!())!;
+    expect([final.turn(), final.player().hp, final.player().depth, final.monsters().map((m) => [m.race, m.asleep])]).toEqual([11, 7, 4, [["jackal", false]]]);
+    expect(bridge.host.viewNow()).toBe(kept);
+    expect((await bridge.readWorld())?.messages()).toEqual(["You enter a maze of down staircases."]);
+  });
+
   it("refreshes gold and inventory after a timeless trade under the same token", async () => {
     const w = scene();
     let known = knownFrom(w);

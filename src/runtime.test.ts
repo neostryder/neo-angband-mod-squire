@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { RunReport, AgentCommand } from "@rpgm-tools/neo-angband-core";
+import type { AgentView } from "./host-adapter.js";
+import type { FinalView } from "./decision/evidence.js";
 import { suppliedWorld, world } from "./harness.js";
 import { createRuntime, messagesOnce, type SquireHost } from "./runtime.js";
 import { indexedDbStore, memoryStore, type KvStore } from "./memory/kv.js";
@@ -150,5 +152,142 @@ describe("session reviews", () => {
     ended!({ outcome: "death", cause: "a jackal", key: "Hero", name: "Hero", race: "Human", cls: "Warrior", level: 5, maxLevel: 5, maxDepth: 1, depth: 1, gold: 0, turn: w.view.turn(), score: 0, scored: false, endedAt: 1, history: [], messages: [], belongings: [], sheet: null, birth: { name: "Hero", race: "Human", cls: "Warrior", stats: [10, 10, 10, 10, 10] } });
     await rt.close("quit", "The game let go of its mods.");
     expect((await rt.postmortems()).map((report) => [report.end, report.reason])).toEqual([["death", "a jackal"]]);
+  });
+
+  /** A copy of the described world as it stands, the way the game hands over one reading. */
+  function reading(w: ReturnType<typeof corridor>): Pick<AgentView, "turn" | "player" | "monsters"> {
+    const [turn, player, monsters] = [w.view.turn(), w.view.player(), w.view.monsters()];
+    return { turn: () => turn, player: () => player, monsters: () => monsters };
+  }
+  /** The same reading as a whole view, which stays as it was while the world moves on. */
+  function frozen(w: ReturnType<typeof corridor>): AgentView { return { ...w.view, ...reading(w) }; }
+
+  const died = (w: ReturnType<typeof corridor>, over: Partial<RunReport> = {}): RunReport => ({ outcome: "death", cause: "a jackal", key: "Hero", name: "Hero", race: "Human", cls: "Warrior", level: 5, maxLevel: 5, maxDepth: 1, depth: 1, gold: 100, turn: w.view.turn(), score: 0, scored: false, endedAt: 1, history: [], messages: [], belongings: [], sheet: null, birth: { name: "Hero", race: "Human", cls: "Warrior", stats: [10, 10, 10, 10, 10] }, ...over });
+
+  /** A runtime that has sent one command from turn 1, over a world the test then moves on by hand. */
+  async function afterOneCommand(host: Partial<SquireHost> = {}) {
+    const w = corridor();
+    const rt = createRuntime({ log: () => {}, ...host }, { store: memoryStore() });
+    const seen = { ...w, view: frozen(w) };
+    await play(rt, seen);
+    const sent = w.issued.length;
+    return { w, rt, sent };
+  }
+
+  it("covers a last command that took the character down a level", async () => {
+    let w: ReturnType<typeof corridor> | null = null;
+    const run = await afterOneCommand({ readFinal: () => Promise.resolve(reading(w!)) });
+    w = run.w;
+    w.advance(10);
+    w.setPlayer({ depth: 2, maxDepth: 2 });
+    w.setMonsters([]);
+    await run.rt.close("quit", "The goal was reached.");
+    const [report] = await run.rt.postmortems();
+    expect(report).toMatchObject({ end: "quit", span: { turns: 10, from: 1, to: 2, deepest: 2 }, counts: { decisions: 1, commands: 1 } });
+    expect(report!.reviews[0]!.commands).toMatchObject([{ observed: { turns: 10, depth: 1, moved: true } }]);
+    expect(report!.reviews[0]!.outcome).toMatchObject({ turns: 10, depth: 1, died: false });
+    expect(run.w.issued).toHaveLength(run.sent);
+  });
+
+  it("takes the last look from a caller that has one, and does not read the game again", async () => {
+    const readFinal = vi.fn(() => Promise.resolve(null));
+    const { w, rt } = await afterOneCommand({ readFinal });
+    w.advance(10);
+    w.setPlayer({ depth: 2 });
+    await rt.close("quit", "The goal was reached.", reading(w));
+    expect((await rt.postmortems())[0]!.span).toMatchObject({ turns: 10, to: 2, deepest: 2 });
+    expect(readFinal).not.toHaveBeenCalled();
+  });
+
+  it("closes with what it had seen when the game can no longer be read", async () => {
+    const { w, rt } = await afterOneCommand({ readFinal: () => Promise.resolve(null) });
+    w.advance(10);
+    await rt.close("quit", "The game let go of its mods.");
+    const [report] = await rt.postmortems();
+    expect(report).toMatchObject({ end: "quit", span: { turns: 0 }, counts: { commands: 1 } });
+    expect(report!.reviews[0]!.commands[0]).not.toHaveProperty("observed");
+  });
+
+  it("covers a lethal last command, even when the game closes while it is being read", async () => {
+    let ended: ((report: RunReport) => void) | undefined;
+    let answer: ((view: FinalView | null) => void) | undefined;
+    const { w, rt, sent } = await afterOneCommand({ character: { key: () => "Hero", onRunEnd: (listener) => { ended = listener; } }, readFinal: () => new Promise((resolve) => { answer = resolve; }) });
+    w.advance(10);
+    w.setPlayer({ hp: -3, dead: true });
+    ended!(died(w));
+    const closing = rt.close("quit", "The game let go of its mods.");
+    answer!(reading(w));
+    await closing;
+    const all = await rt.postmortems();
+    expect(all).toHaveLength(1);
+    expect(all[0]).toMatchObject({ end: "death", reason: "a jackal", span: { turns: 10, to: 1 } });
+    expect(all[0]!.reviews[0]!.outcome).toMatchObject({ turns: 10, hp: -103, died: true });
+    expect(w.issued).toHaveLength(sent);
+  });
+
+  it.each([
+    ["cannot be read", () => null],
+    ["already shows another moment", (w: ReturnType<typeof corridor>) => { const other = reading(w); return { ...other, turn: () => other.turn() + 500, player: () => ({ ...other.player(), hp: 77 }) }; }],
+  ])("takes a death's turn and level from the run report when the game %s, and says the hit points were not seen", async (_name, look) => {
+    let ended: ((report: RunReport) => void) | undefined;
+    let world: ReturnType<typeof corridor> | null = null;
+    const { w, rt } = await afterOneCommand({ character: { key: () => "Hero", onRunEnd: (listener) => { ended = listener; } }, readFinal: () => Promise.resolve(look(world!)) });
+    world = w;
+    w.advance(10);
+    ended!(died(w, { depth: 2, maxDepth: 2, gold: 140 }));
+    const [report] = await rt.postmortems();
+    expect(report).toMatchObject({ end: "death", span: { turns: 10, from: 1, to: 2, deepest: 2 } });
+    expect(report!.reviews[0]!.outcome).toMatchObject({ turns: 10, depth: 1, gold: 40, hp: 0, hpUnseen: true, died: true });
+    expect(report!.lines.join(" ")).toContain("the last hit points were not seen");
+    expect(report!.lines.join(" ")).not.toContain("hit points changed by 0");
+  });
+
+  describe("when the player takes the keyboard", () => {
+    async function handBack(change: (w: ReturnType<typeof corridor>) => void) {
+      let gave: ((final: Promise<FinalView | null>) => void) | undefined;
+      const run = await afterOneCommand({ onHandBack: (listener) => { gave = listener; } });
+      change(run.w);
+      gave!(Promise.resolve(reading(run.w)));
+      await settle();
+      return run;
+    }
+
+    it("covers Squire's last command and leaves out the player's first", async () => {
+      const { w, rt, sent } = await handBack((world) => { world.advance(10); world.setPlayer({ hp: 91 }); });
+      expect(w.issued).toHaveLength(sent);
+      w.advance(50);
+      w.setPlayer({ hp: 40, depth: 2 });
+      rt.observe(w.view);
+      rt.recordCommand({ code: "descend" }, w.view);
+      const [report] = await rt.postmortems();
+      expect(report).toMatchObject({ end: "handed back", span: { turns: 10, to: 1, deepest: 1 } });
+      expect(report!.reviews[0]!.outcome).toMatchObject({ turns: 10, hp: -9, depth: 0 });
+    });
+
+    it("records that nothing changed when nothing did", async () => {
+      const { w, rt } = await handBack(() => {});
+      w.advance(50);
+      rt.observe(w.view);
+      rt.recordCommand({ code: "hold" }, w.view);
+      const [report] = await rt.postmortems();
+      expect(report).toMatchObject({ end: "handed back", span: { turns: 0 }, counts: { commands: 1, noEffect: 1 } });
+      expect(report!.reviews[0]!.commands).toMatchObject([{ observed: { turns: 0, hp: 0, depth: 0, moved: false } }]);
+    });
+
+    it("ends the session at the hand-back when the game closes, or the character dies, before the hand-back was noted", async () => {
+      const { w, rt } = await handBack((world) => { world.advance(10); });
+      w.advance(50);
+      await rt.close("quit", "The game let go of its mods.", reading(w));
+      expect((await rt.postmortems())[0]).toMatchObject({ end: "handed back", span: { turns: 10 } });
+    });
+
+    it("goes on with the same session when Squire is handed the keyboard again at once", async () => {
+      const { w, rt } = await handBack((world) => { world.advance(10); });
+      const before = rt.session()!.id;
+      const controller = rt.controllerFor(defaultCfg(), w.terrain, () => () => null);
+      await settle();
+      controller(w.view, w.act);
+      expect(rt.session()).toMatchObject({ id: before, end: null });
+    });
   });
 });

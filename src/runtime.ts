@@ -57,14 +57,14 @@ import { defaultPersona } from "./persona/persona.js";
 import { createSender } from "./telemetry/sender.js";
 import { createRows, countRows, exportRows, goalSeqCounter, rowId } from "./laya/rows.js";
 import { createShadow } from "./laya/shadow.js";
-import { createEvidence, keepReport, reports, type Session, type SessionEnd } from "./decision/evidence.js";
+import { createEvidence, keepReport, reports, runEnding, type FinalView, type Session, type SessionEnd } from "./decision/evidence.js";
 import { postmortem, type Postmortem } from "./decision/postmortem.js";
 import { unknownFlavour } from "./brain/items.js";
 import { turnEnergy } from "./energy.js";
 import type { Apprentice } from "./knight.js";
 
 /** The host members Squire's runtime uses: the bridge's, all optional so a test can build a host by hand. */
-export type SquireHost = Pick<Api2Host, "log"> & Partial<Pick<Api2Host, "prefs" | "characterStore" | "controller" | "saves" | "character" | "net" | "snapshot" | "options" | "birthChoices" | "controllerArmed" | "ui" | "flags" | "onCommandResult">>;
+export type SquireHost = Pick<Api2Host, "log"> & Partial<Pick<Api2Host, "prefs" | "characterStore" | "controller" | "saves" | "character" | "net" | "snapshot" | "options" | "birthChoices" | "controllerArmed" | "ui" | "flags" | "onCommandResult" | "readFinal" | "onHandBack">>;
 
 /** The host's run report. */
 export type RunReportLike = RunReport;
@@ -100,6 +100,9 @@ const SEGMENT_CONTEXT_COMMANDS = 100;
 
 /** Where Knight's Lessons row numbers start, far above any decision sequence number. */
 const LESSON_SEQ_BASE = 500_000;
+
+/** Why a session ended when the player took the keyboard. */
+const PLAYER_TOOK_OVER = "the player took the keyboard";
 
 function notAllowed(message: string): AskResult {
   return { ok: false, latencyMs: 0, failure: { kind: "not-allowed", message, retryable: false } };
@@ -220,8 +223,8 @@ export interface Runtime {
   session(): Session | null;
   /** The reviews of finished sessions on this browser profile. Local only. */
   postmortems(): Promise<readonly Postmortem[]>;
-  /** End the running session because the mod is going away. */
-  close(why: SessionEnd, reason: string): Promise<void>;
+  /** End the running session because the mod is going away. `final` is the game after the last command, or null when it can't be read. Left out, the host is asked. */
+  close(why: SessionEnd, reason: string, final?: FinalView | null): Promise<void>;
 }
 
 /**
@@ -326,10 +329,31 @@ export function createRuntime(host: SquireHost, options: { readonly store?: KvSt
   let keyboardWithPlayer = false;
   /* Whether Squire has held the keyboard since the last hand-back, whether or not it has sent a command yet. */
   let squireHeld = false;
+  /* Whether the session has had its look at the moment the player took the keyboard. What the player does next is not Squire's. */
+  let handedOver = false;
+  /* The ending of a run that waits for the game's last reading. */
+  let ending: Promise<void> | null = null;
   /** Squire's controller was called, so Squire holds the keyboard. */
   function holding(): void {
     squireHeld = true;
     keyboardWithPlayer = false;
+    handedOver = false;
+  }
+  /** Whether Squire has played since the last hand-back that was noted. */
+  function unnoted(): boolean { return (squirePlayed || squireHeld) && !keyboardWithPlayer; }
+  host.onHandBack?.((final) => {
+    if (!unnoted()) return;
+    void final.then((view) => {
+      if (view === null || view.player().dead || !unnoted()) return;
+      evidence.observe(view);
+      handedOver = true;
+      void evidence.flush();
+    }, () => {});
+  });
+  /** End the session. One the player already took over ended there, whatever came after. */
+  function endSession(why: SessionEnd, reason: string, view: FinalView | null): void {
+    if (handedOver) evidence.end("handed back", PLAYER_TOOK_OVER, null);
+    else evidence.end(why, reason, view);
   }
   /* Squire's commands since it took the keyboard back, which ages the player's segment out of its context. */
   let commandsSinceResume = 0;
@@ -360,7 +384,7 @@ export function createRuntime(host: SquireHost, options: { readonly store?: KvSt
     keyboardWithPlayer = true;
     squireHeld = false;
     brain?.drop(`The keyboard went back to the player (${source}).`);
-    evidence.end("handed back", source, view);
+    endSession("handed back", source, view);
     host.log(`Squire gave the keyboard back: ${source}`);
     if (view !== null) self.saveCharacter({ ...character, segment: startSegment(view) });
   }
@@ -666,11 +690,11 @@ export function createRuntime(host: SquireHost, options: { readonly store?: KvSt
     flourishLines: () => flourishLines(character.flourishes ?? emptyFlourishes(), character.persona),
     recordCommand(command, view) {
       if (squirePlayed) playerPlayed = true;
-      /* The player's first command after Squire played is how an Escape shows:
-       * the host gives the keyboard back without telling the mod. */
-      if ((squirePlayed || squireHeld) && !keyboardWithPlayer) {
-        if (driver !== null) driver.handBack("the player took the keyboard");
-        else handedBack("the player took the keyboard", lastView ?? view);
+      /* The player's first command after Squire played is what notes an Escape,
+       * since a host may give the keyboard back without telling the mod. */
+      if (unnoted()) {
+        if (driver !== null) driver.handBack(PLAYER_TOOK_OVER);
+        else handedBack(PLAYER_TOOK_OVER, lastView ?? view);
       }
       const segment = character.segment;
       if (segment !== null && segment !== undefined && segment.open) self.saveCharacter({ ...character, segment: noteCommand(segment, command, view) });
@@ -742,8 +766,13 @@ export function createRuntime(host: SquireHost, options: { readonly store?: KvSt
     decisions: () => logLoaded.then(() => log.records()),
     net: () => host.net ?? null,
     session: () => evidence.session(),
-    async postmortems() { await evidenceLoaded; await evidence.flush(); return (await reports(store)) as Postmortem[]; },
-    async close(why, reason) { evidence.end(why, reason); await evidence.flush(); },
+    async postmortems() { await evidenceLoaded; if (ending !== null) await ending; await evidence.flush(); return (await reports(store)) as Postmortem[]; },
+    async close(why, reason, final) {
+      if (ending !== null) await ending;
+      const read = final === undefined && !handedOver && evidence.session() !== null ? host.readFinal : undefined;
+      endSession(why, reason, read === undefined ? final ?? null : await read());
+      await evidence.flush();
+    },
   };
 
   /** The controller Squire plays with when no errand is running: model play, its own rules, or a fixed errand. */
@@ -1190,6 +1219,14 @@ export function createRuntime(host: SquireHost, options: { readonly store?: KvSt
     void finishRun(report);
   });
 
+  /** End the session at the run's last moment. The report comes before any controller call could show it. */
+  function endRun(report: RunReportLike): Promise<void> | null {
+    const before = lastView;
+    const finish = (seen: FinalView | null): void => endSession(report.outcome === "death" ? "death" : report.outcome === "winner" ? "victory" : "quit", report.cause, runEnding(report, seen, before));
+    if (host.readFinal === undefined || handedOver || evidence.session() === null) { finish(null); return null; }
+    return host.readFinal().then(finish, () => finish(null));
+  }
+
   async function finishRun(report: RunReportLike): Promise<void> {
     const identity = host.character?.key() ?? null;
     const signature = JSON.stringify([report.key ?? character.runId, report.turn, report.endedAt, report.outcome]);
@@ -1207,13 +1244,14 @@ export function createRuntime(host: SquireHost, options: { readonly store?: KvSt
     finishedRuns.add(signature);
     writeRecord(host.log, { event: "character-end", id: signature, key: report.key ?? identity, turn: report.turn, depth: report.depth, outcome: report.outcome });
     if (report.outcome === "death") brain?.death?.(lastView ?? undefined);
-    evidence.end(report.outcome === "death" ? "death" : report.outcome === "winner" ? "victory" : "quit", report.cause, lastView);
+    ending = endRun(report);
     const passable = passableAims(strategy.ranked());
     strategy.reset();
     const creeds = orders.creeds();
     orders.reset();
     channel.reset();
     persistSpend();
+    if (ending !== null) await ending;
     const blamed = report.outcome === "death" ? await journal.died(log.records(), report.cause, lastView) : null;
     await log.flush();
     if (identity !== null && host.character?.key() !== identity) return;

@@ -20472,6 +20472,15 @@ var SESSION_IDLE_MS = 10 * 6e4;
 var OPEN_PREFIX = "squire/session/";
 var OPEN_KEY = (id) => `${OPEN_PREFIX}${id}`;
 var REPORT_PREFIX = "squire/postmortem/";
+function runEnding(report, seen, before) {
+  if (seen !== null && seen.turn() === report.turn && seen.player().depth === report.depth) return seen;
+  if (before === null) return null;
+  const player = before.player();
+  const dead = report.outcome === "death";
+  const current2 = before.turn() === report.turn && player.depth === report.depth && player.dead === dead;
+  const after = { ...player, depth: report.depth, gold: report.gold, dead, winner: player.winner || report.outcome === "winner" };
+  return { turn: () => report.turn, player: () => after, monsters: () => before.monsters(), hpUnseen: !current2 };
+}
 function look(view) {
   const p = view.player();
   const awake2 = view.monsters().filter((m) => m.visible && !m.asleep);
@@ -20481,6 +20490,7 @@ function look(view) {
     depth: p.depth,
     hp: p.hp,
     maxHp: p.maxHp,
+    hpUnseen: view.hpUnseen === true,
     gold: p.gold,
     exp: p.exp,
     at: `${String(p.grid.x)},${String(p.grid.y)}`,
@@ -20491,10 +20501,10 @@ function look(view) {
   };
 }
 function between(a, b) {
-  return { turns: b.turn - a.turn, hp: b.hp - a.hp, depth: b.depth - a.depth, gold: b.gold - a.gold, exp: b.exp - a.exp, moved: a.at !== b.at || a.depth !== b.depth };
+  return { turns: b.turn - a.turn, hp: b.hp - a.hp, depth: b.depth - a.depth, gold: b.gold - a.gold, exp: b.exp - a.exp, moved: a.at !== b.at || a.depth !== b.depth, ...b.hpUnseen ? { hpUnseen: true } : {} };
 }
 function noEffect(seen) {
-  return seen.turns === 0 && seen.hp === 0 && seen.depth === 0 && seen.gold === 0 && seen.exp === 0 && !seen.moved;
+  return seen.hpUnseen !== true && seen.turns === 0 && seen.hp === 0 && seen.depth === 0 && seen.gold === 0 && seen.exp === 0 && !seen.moved;
 }
 function pinned2(sight) {
   const kinds = [...new Set(sight.near)];
@@ -20813,7 +20823,7 @@ var ENDINGS = {
 };
 function told(row2) {
   const out = row2.outcome;
-  const result = out === null ? "The outcome was not seen." : `It lasted ${plural(row2.commandCount, "command")} and ${plural(Math.max(0, out.turns), "game turn")}; hit points changed by ${String(out.hp)}${out.depth === 0 ? "" : ` and the level by ${String(out.depth)}`}.`;
+  const result = out === null ? "The outcome was not seen." : `It lasted ${plural(row2.commandCount, "command")} and ${plural(Math.max(0, out.turns), "game turn")}; ${out.hpUnseen === true ? `${out.depth === 0 ? "" : `the level changed by ${String(out.depth)}; `}the last hit points were not seen` : `hit points changed by ${String(out.hp)}${out.depth === 0 ? "" : ` and the level by ${String(out.depth)}`}`}.`;
   const blame = out === null || out.hp >= 0 ? "" : out.cause === null ? " What caused the loss is unknown." : ` The ${out.cause} was the only creature that could have caused the loss.`;
   const why = row2.answer !== null ? `The model answered ${row2.answer.choice} (${percent(row2.answer.probabilities[row2.answer.choice] ?? row2.answer.confidence)})` : "Squire chose by its own rules";
   const odds = row2.pick !== null && row2.probabilities?.[row2.pick] !== void 0 ? `, and ${row2.pick} was taken at ${percent(row2.probabilities[row2.pick])}` : `, and ${row2.pick ?? "a recovery"} was taken`;
@@ -20849,6 +20859,7 @@ var CHARACTER_FORMAT = "neo-angband/squire/character";
 var MOD_VERSION = "0.2.0";
 var SEGMENT_CONTEXT_COMMANDS = 100;
 var LESSON_SEQ_BASE = 5e5;
+var PLAYER_TOOK_OVER = "the player took the keyboard";
 function notAllowed(message) {
   return { ok: false, latencyMs: 0, failure: { kind: "not-allowed", message, retryable: false } };
 }
@@ -20960,9 +20971,29 @@ function createRuntime(host, options = {}) {
   let playerPlayed = false;
   let keyboardWithPlayer = false;
   let squireHeld = false;
+  let handedOver = false;
+  let ending = null;
   function holding() {
     squireHeld = true;
     keyboardWithPlayer = false;
+    handedOver = false;
+  }
+  function unnoted() {
+    return (squirePlayed || squireHeld) && !keyboardWithPlayer;
+  }
+  host.onHandBack?.((final) => {
+    if (!unnoted()) return;
+    void final.then((view) => {
+      if (view === null || view.player().dead || !unnoted()) return;
+      evidence.observe(view);
+      handedOver = true;
+      void evidence.flush();
+    }, () => {
+    });
+  });
+  function endSession(why, reason, view) {
+    if (handedOver) evidence.end("handed back", PLAYER_TOOK_OVER, null);
+    else evidence.end(why, reason, view);
   }
   let commandsSinceResume = 0;
   let driver = null;
@@ -20984,7 +21015,7 @@ function createRuntime(host, options = {}) {
     keyboardWithPlayer = true;
     squireHeld = false;
     brain?.drop(`The keyboard went back to the player (${source}).`);
-    evidence.end("handed back", source, view);
+    endSession("handed back", source, view);
     host.log(`Squire gave the keyboard back: ${source}`);
     if (view !== null) self.saveCharacter({ ...character, segment: startSegment(view) });
   }
@@ -21277,9 +21308,9 @@ function createRuntime(host, options = {}) {
     flourishLines: () => flourishLines(character.flourishes ?? emptyFlourishes(), character.persona),
     recordCommand(command, view) {
       if (squirePlayed) playerPlayed = true;
-      if ((squirePlayed || squireHeld) && !keyboardWithPlayer) {
-        if (driver !== null) driver.handBack("the player took the keyboard");
-        else handedBack("the player took the keyboard", lastView ?? view);
+      if (unnoted()) {
+        if (driver !== null) driver.handBack(PLAYER_TOOK_OVER);
+        else handedBack(PLAYER_TOOK_OVER, lastView ?? view);
       }
       const segment = character.segment;
       if (segment !== null && segment !== void 0 && segment.open) self.saveCharacter({ ...character, segment: noteCommand(segment, command, view) });
@@ -21364,11 +21395,14 @@ function createRuntime(host, options = {}) {
     session: () => evidence.session(),
     async postmortems() {
       await evidenceLoaded;
+      if (ending !== null) await ending;
       await evidence.flush();
       return await reports(store);
     },
-    async close(why, reason) {
-      evidence.end(why, reason);
+    async close(why, reason, final) {
+      if (ending !== null) await ending;
+      const read = final === void 0 && !handedOver && evidence.session() !== null ? host.readFinal : void 0;
+      endSession(why, reason, read === void 0 ? final ?? null : await read());
       await evidence.flush();
     }
   };
@@ -21781,6 +21815,15 @@ function createRuntime(host, options = {}) {
   host.character?.onRunEnd?.((report) => {
     void finishRun(report);
   });
+  function endRun(report) {
+    const before = lastView;
+    const finish = (seen) => endSession(report.outcome === "death" ? "death" : report.outcome === "winner" ? "victory" : "quit", report.cause, runEnding(report, seen, before));
+    if (host.readFinal === void 0 || handedOver || evidence.session() === null) {
+      finish(null);
+      return null;
+    }
+    return host.readFinal().then(finish, () => finish(null));
+  }
   async function finishRun(report) {
     const identity3 = host.character?.key() ?? null;
     const signature = JSON.stringify([report.key ?? character.runId, report.turn, report.endedAt, report.outcome]);
@@ -21797,13 +21840,14 @@ function createRuntime(host, options = {}) {
     finishedRuns.add(signature);
     writeRecord(host.log, { event: "character-end", id: signature, key: report.key ?? identity3, turn: report.turn, depth: report.depth, outcome: report.outcome });
     if (report.outcome === "death") brain?.death?.(lastView ?? void 0);
-    evidence.end(report.outcome === "death" ? "death" : report.outcome === "winner" ? "victory" : "quit", report.cause, lastView);
+    ending = endRun(report);
     const passable = passableAims(strategy.ranked());
     strategy.reset();
     const creeds = orders.creeds();
     orders.reset();
     channel.reset();
     persistSpend();
+    if (ending !== null) await ending;
     const blamed = report.outcome === "death" ? await journal.died(log.records(), report.cause, lastView) : null;
     await log.flush();
     if (identity3 !== null && host.character?.key() !== identity3) return;
@@ -24082,6 +24126,14 @@ async function viewWorld(api, reads = {}) {
   reads.capture?.(known, { items: [...items], recalls: [...recalls], spells: [...spells], projections: [...projections], baseline: baseline2 });
   return view;
 }
+async function viewFinal(api) {
+  const known = await valueOf(api.view.world());
+  if (known === null || known.player === null || known.turn === null) return null;
+  const { turn } = known;
+  const player = playerView(known.player, /* @__PURE__ */ new Map());
+  const monsters = (known.monsters ?? []).map((monster) => monsterView(monster, monster.averageHp ?? void 0));
+  return { turn: () => turn, player: () => player, monsters: () => monsters };
+}
 
 // src/api2/net.ts
 var PLACEHOLDER = /^(.*)\{secret:([^}]+)\}$/s;
@@ -24158,6 +24210,7 @@ function netFromApi2(net) {
 }
 
 // src/api2/host.ts
+var FINAL_READ_MS = 1e3;
 var unit7 = () => void 0;
 function createBridge(mod) {
   const log = (message) => mod.meta.log(message);
@@ -24177,6 +24230,7 @@ function createBridge(mod) {
   const capture = createEncounterCapture();
   let combatEvents = [];
   const stops = [];
+  const handBackListeners = [];
   const resultListeners = [];
   let contentRecords = /* @__PURE__ */ new Map();
   const content = { ...mod.content, records(file) {
@@ -24241,6 +24295,18 @@ function createBridge(mod) {
     }
     return read === null ? null : world;
   };
+  const readFinal = async () => {
+    let timer;
+    try {
+      return await Promise.race([viewFinal(mod), new Promise((resolve) => {
+        timer = setTimeout(() => resolve(null), FINAL_READ_MS);
+      })]);
+    } catch {
+      return null;
+    } finally {
+      clearTimeout(timer);
+    }
+  };
   const host = {
     log,
     flags: mod.meta.flags,
@@ -24293,6 +24359,10 @@ function createBridge(mod) {
       on: ((name, listener) => subscribe(name, listener))
     },
     viewNow: () => world,
+    readFinal,
+    onHandBack: (listener) => {
+      handBackListeners.push(listener);
+    },
     encounterFrames: () => capture.frames(),
     recordCommandResult: (code, ok, turnAtSubmit) => {
       worldDirty = true;
@@ -24327,7 +24397,11 @@ function createBridge(mod) {
       feed = await watchMessages(mod);
       stops.push(() => feed?.stop() ?? Promise.resolve());
       subscribe("driver-changed", (event) => {
+        const gaveBack = driver?.kind === "controller" && event.kind === "player";
         driver = event;
+        if (!gaveBack || handBackListeners.length === 0) return;
+        const final = readFinal();
+        for (const listener of handBackListeners) listener(final);
       });
       subscribe("player-command", (value) => {
         worldDirty = true;
@@ -24605,9 +24679,10 @@ var definition = {
     running = void 0;
     const held2 = bridge;
     bridge = void 0;
+    const final = held2?.host.readFinal?.();
     void done2?.then(async (r) => {
       r?.detach();
-      await r?.rt.close("quit", "The game let go of its mods.");
+      await r?.rt.close("quit", "The game let go of its mods.", await final);
     }).then(() => held2?.dispose());
   },
   /* Offer to play only when this character was handed to an autoplayer before, was armed from Squire's title row, or is the roll-on heir the birth presenter marked. */

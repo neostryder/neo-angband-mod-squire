@@ -131,6 +131,15 @@ describe("the Squire plugin", () => {
     expect(registered).toContain("squire:order");
   });
 
+  it("reads the last moment before the game cuts the mod off", async () => {
+    const { mod } = await start();
+    let reads = 0;
+    (mod.view as unknown as { world: () => unknown }).world = () => { reads += 1; return refused(); };
+    plugin.stop?.();
+    /* The game refuses every call once stop has returned, so a read made later would find nothing. */
+    expect(reads).toBe(1);
+  });
+
   it("submits nothing at an input wait when the game shows no character", async () => {
     const input = { token: "t", phase: "play", prompt: null, driver: null } as unknown as Api2InputState;
     const { mod, submitted } = await start({ input });

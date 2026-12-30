@@ -8,7 +8,8 @@
  * rest live on as counts, so a session of any length can be reviewed.
  */
 
-import type { AgentCommand, AgentView } from "../host-adapter.js";
+import type { RunReport } from "@rpgm-tools/neo-angband-core";
+import type { AgentCommand, AgentView, MonsterView, PlayerView } from "../host-adapter.js";
 import type { DecisionRecord, PlanEnd } from "../brain/brain.js";
 import type { GoalDigest } from "../brain/goals.js";
 import type { KvStore } from "../memory/kv.js";
@@ -59,6 +60,8 @@ export interface Observed {
   readonly gold: number;
   readonly exp: number;
   readonly moved: boolean;
+  /** Set when the later look could not tell the hit points, so `hp` runs only to the last ones seen. */
+  readonly hpUnseen?: true;
 }
 
 export interface OutcomeEvidence extends Observed {
@@ -138,11 +141,34 @@ const OPEN_PREFIX = "squire/session/";
 const OPEN_KEY = (id: string): string => `${OPEN_PREFIX}${id}`;
 const REPORT_PREFIX = "squire/postmortem/";
 
+/** The parts of the game a session's last look needs. An AgentView is one. */
+export interface FinalView {
+  turn(): number;
+  player(): PlayerView;
+  monsters(): readonly MonsterView[];
+  readonly hpUnseen?: boolean;
+}
+
+/**
+ * The moment a run ended: the game's own reading of it, or else the last look with what the run report adds.
+ * A report has no hit points, so those stay as they were last seen and are marked as unseen.
+ */
+export function runEnding(report: Pick<RunReport, "outcome" | "turn" | "depth" | "gold">, seen: FinalView | null, before: FinalView | null): FinalView | null {
+  if (seen !== null && seen.turn() === report.turn && seen.player().depth === report.depth) return seen;
+  if (before === null) return null;
+  const player = before.player();
+  const dead = report.outcome === "death";
+  const current = before.turn() === report.turn && player.depth === report.depth && player.dead === dead;
+  const after = { ...player, depth: report.depth, gold: report.gold, dead, winner: player.winner || report.outcome === "winner" };
+  return { turn: () => report.turn, player: () => after, monsters: () => before.monsters(), hpUnseen: !current };
+}
+
 interface Look {
   readonly turn: number;
   readonly depth: number;
   readonly hp: number;
   readonly maxHp: number;
+  readonly hpUnseen: boolean;
   readonly gold: number;
   readonly exp: number;
   readonly at: string;
@@ -152,22 +178,22 @@ interface Look {
   readonly awake: readonly string[];
 }
 
-function look(view: AgentView): Look {
+function look(view: FinalView): Look {
   const p = view.player();
   const awake = view.monsters().filter((m) => m.visible && !m.asleep);
   const reach = (x: number, y: number): number => Math.max(Math.abs(x - p.grid.x), Math.abs(y - p.grid.y));
   return {
-    turn: view.turn(), depth: p.depth, hp: p.hp, maxHp: p.maxHp, gold: p.gold, exp: p.exp, at: `${String(p.grid.x)},${String(p.grid.y)}`, dead: p.dead, won: p.winner,
+    turn: view.turn(), depth: p.depth, hp: p.hp, maxHp: p.maxHp, hpUnseen: view.hpUnseen === true, gold: p.gold, exp: p.exp, at: `${String(p.grid.x)},${String(p.grid.y)}`, dead: p.dead, won: p.winner,
     near: awake.filter((m) => reach(m.grid.x, m.grid.y) <= 1).map((m) => m.race), awake: [...new Set(awake.map((m) => m.race))],
   };
 }
 
 function between(a: Look, b: Look): Observed {
-  return { turns: b.turn - a.turn, hp: b.hp - a.hp, depth: b.depth - a.depth, gold: b.gold - a.gold, exp: b.exp - a.exp, moved: a.at !== b.at || a.depth !== b.depth };
+  return { turns: b.turn - a.turn, hp: b.hp - a.hp, depth: b.depth - a.depth, gold: b.gold - a.gold, exp: b.exp - a.exp, moved: a.at !== b.at || a.depth !== b.depth, ...(b.hpUnseen ? { hpUnseen: true as const } : {}) };
 }
 
 function noEffect(seen: Observed): boolean {
-  return seen.turns === 0 && seen.hp === 0 && seen.depth === 0 && seen.gold === 0 && seen.exp === 0 && !seen.moved;
+  return seen.hpUnseen !== true && seen.turns === 0 && seen.hp === 0 && seen.depth === 0 && seen.gold === 0 && seen.exp === 0 && !seen.moved;
 }
 
 /** One creature beside the character, or one alone in sight, can be named. Anything else stays unknown. */
@@ -208,14 +234,14 @@ export interface EvidenceDeps {
 }
 
 export interface Evidence {
-  /** Look at the game at a controller call, before any command. */
-  observe(view: AgentView): void;
+  /** Look at the game at a controller call, before any command, or as the keyboard changes hands. */
+  observe(view: FinalView): void;
   decided(record: DecisionRecord<GoalDigest>, view: AgentView | null): void;
   command(command: AgentCommand, view: AgentView): void;
   /** What the game said to the command that was actually sent. */
   result(code: string, accepted: boolean, turn: number): void;
   planEnded(end: PlanEnd): void;
-  end(why: SessionEnd, reason: string, view?: AgentView | null): Session | null;
+  end(why: SessionEnd, reason: string, view?: FinalView | null): Session | null;
   session(): Session | null;
   /**
    * Close the sessions a crash, a closed page or a failed report left behind, and

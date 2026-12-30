@@ -89,7 +89,7 @@ const ENDINGS: Readonly<Record<SessionEnd, string>> = {
 function told(row: Review): string {
   const out = row.outcome;
   const result = out === null ? "The outcome was not seen."
-    : `It lasted ${plural(row.commandCount, "command")} and ${plural(Math.max(0, out.turns), "game turn")}; hit points changed by ${String(out.hp)}${out.depth === 0 ? "" : ` and the level by ${String(out.depth)}`}.`;
+    : `It lasted ${plural(row.commandCount, "command")} and ${plural(Math.max(0, out.turns), "game turn")}; ${out.hpUnseen === true ? `${out.depth === 0 ? "" : `the level changed by ${String(out.depth)}; `}the last hit points were not seen` : `hit points changed by ${String(out.hp)}${out.depth === 0 ? "" : ` and the level by ${String(out.depth)}`}`}.`;
   const blame = out === null || out.hp >= 0 ? "" : out.cause === null ? " What caused the loss is unknown." : ` The ${out.cause} was the only creature that could have caused the loss.`;
   const why = row.answer !== null ? `The model answered ${row.answer.choice} (${percent(row.answer.probabilities[row.answer.choice] ?? row.answer.confidence)})` : "Squire chose by its own rules";
   const odds = row.pick !== null && row.probabilities?.[row.pick] !== undefined ? `, and ${row.pick} was taken at ${percent(row.probabilities[row.pick]!)}` : `, and ${row.pick ?? "a recovery"} was taken`;
