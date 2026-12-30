@@ -34,7 +34,8 @@ export interface HpRange {
 export function targetHp(target: MonsterView): HpRange {
   const known = target.knownCombat;
   if (known === undefined) return { low: target.hp, mean: target.hp, high: target.hp, exact: true, prior: false };
-  const average = known.averageHp ?? 10 + 6 * target.level;
+  /* The common creatures of a dungeon level average about this much. Uniques and townspeople vary more and run higher. */
+  const average = known.averageHp ?? (target.level > 0 && !target.raceFlags.includes("UNIQUE") ? 2 + 5.5 * target.level : 10 + 6 * target.level);
   const [low, high] = { unhurt: [1, 1], somewhat: [0.6, 1], wounded: [0.25, 0.6], badly: [0.1, 0.25], almost: [0, 0.1] }[known.health]!;
   const spread = known.averageHp === null ? 3.5 : 2.5;
   return { low: Math.max(1, Math.ceil(average * 0.25 * low!)), mean: Math.max(1, average * (low! + high!) / 2),

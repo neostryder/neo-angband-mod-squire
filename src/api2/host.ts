@@ -15,11 +15,15 @@
 import type { Api2CombatEvent, Api2CreateCharacter, Api2CommandEvent, Api2Driver, Api2InputState, Api2HealEvent, Api2RunEndEvent, JsonValue, ModApi2 } from "@rpgm-tools/neo-angband-mod-sdk";
 import type { ModNet, RunReport } from "@rpgm-tools/neo-angband-core";
 import type { AgentView } from "../host-adapter.js";
-import { viewWorld, watchMessages, type MessageFeed } from "../host-adapter-api2.js";
+import type { FinalView } from "../decision/evidence.js";
+import { viewFinal, viewWorld, watchMessages, type MessageFeed } from "../host-adapter-api2.js";
 import { createEncounterCapture, type EncounterFrame } from "../journal.js";
 import { netFromApi2 } from "./net.js";
 
 type Panels = NonNullable<NonNullable<ModApi2["presentation"]>["panels"]>;
+
+/** How long an ending waits for the game's last reading. */
+export const FINAL_READ_MS = 1_000;
 
 /** One birth option, as the brain reads it. */
 export interface HostBirthOption {
@@ -64,8 +68,14 @@ export interface Api2Host {
   readonly viewNow: () => AgentView | null;
   /** Read the game now. Null while the game has no character to show. */
   readonly readWorld: () => Promise<AgentView | null>;
+  /** The character as it is now, for a session that is ending. The read starts before this returns. Null when the game can't say. */
+  readonly readFinal?: () => Promise<FinalView | null>;
+  /** Hear when a controller gives the keyboard to the player, with the reading taken at that moment. */
+  readonly onHandBack?: (listener: (final: Promise<FinalView | null>) => void) => void;
   readonly encounterFrames: () => readonly EncounterFrame[];
   readonly recordCommandResult?: (code: string, ok: boolean, turnAtSubmit: number) => void;
+  /** Hear what the game said to each command sent for Squire. */
+  readonly onCommandResult?: (listener: (code: string, ok: boolean, turnAtSubmit: number) => void) => void;
 }
 
 export interface Bridge {
@@ -103,6 +113,8 @@ export function createBridge(mod: ModApi2): Bridge {
   const capture = createEncounterCapture();
   let combatEvents: Api2CombatEvent[] = [];
   const stops: (() => Promise<void>)[] = [];
+  const handBackListeners: ((final: Promise<FinalView | null>) => void)[] = [];
+  const resultListeners: ((code: string, ok: boolean, turnAtSubmit: number) => void)[] = [];
   let contentRecords = new Map<string, ReturnType<ModApi2["content"]["records"]>>();
   const content = { ...mod.content, records(file: string) {
     /* A composed table has no input revision. Failed reads can recover at the next wait. */
@@ -162,6 +174,15 @@ export function createBridge(mod: ModApi2): Bridge {
     return read === null ? null : world;
   };
 
+  const readFinal = async (): Promise<FinalView | null> => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([viewFinal(mod), new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), FINAL_READ_MS); })]);
+    } catch {
+      return null;
+    } finally { clearTimeout(timer); }
+  };
+
   const host: Api2Host = {
     log,
     flags: mod.meta.flags,
@@ -200,13 +221,17 @@ export function createBridge(mod: ModApi2): Bridge {
       on: ((name: "combat-outcome" | "player-command", listener: (payload: never) => void) => subscribe(name, listener as never)) as Api2Host["events"]["on"],
     },
     viewNow: () => world,
+    readFinal,
+    onHandBack: (listener) => { handBackListeners.push(listener); },
     encounterFrames: () => capture.frames(),
     recordCommandResult: (code, ok, turnAtSubmit) => {
       /* Store trades change stock and gold without spending a game turn. */
       worldDirty = true;
       worldVersion++;
       capture.event({ kind: "result", value: { code, ok, turnAtSubmit } });
+      for (const listener of resultListeners) listener(code, ok, turnAtSubmit);
     },
+    onCommandResult: (listener) => { resultListeners.push(listener); },
     readWorld: async () => {
       if (!worldDirty && world !== null && input !== null && JSON.stringify(input.token) === worldToken) return world;
       await refreshCharacter();
@@ -225,7 +250,14 @@ export function createBridge(mod: ModApi2): Bridge {
       ]);
       feed = await watchMessages(mod);
       stops.push(() => feed?.stop() ?? Promise.resolve());
-      subscribe("driver-changed", (event) => { driver = event; });
+      subscribe("driver-changed", (event) => {
+        const gaveBack = driver?.kind === "controller" && event.kind === "player";
+        driver = event;
+        if (!gaveBack || handBackListeners.length === 0) return;
+        /* The player's first command runs before a later read could answer. */
+        const final = readFinal();
+        for (const listener of handBackListeners) listener(final);
+      });
       subscribe("player-command", (value) => { worldDirty = true; worldVersion++; capture.event({ kind: "command", value }); });
       subscribe("combat-outcome", (value) => { worldDirty = true; worldVersion++; combatEvents.push(value); capture.event({ kind: "combat", value }); });
       subscribe("heal", (value) => { worldDirty = true; worldVersion++; capture.event({ kind: "heal", value }); });

@@ -111,7 +111,7 @@ it("prices an unknown HP scenario with the same persona quantile as retaliation"
   const cautious = forecastFight(tacticalFrame(w.view, { terrain: w.terrain, facts: { quantile: 0.95 } }), target, attack);
   expect(bold.hp).toEqual(cautious.hp);
   expect(bold.commands.high).toBeLessThan(cautious.commands.high);
-  expect(bold.hp.high).toBe(77);
+  expect(bold.hp.high).toBe(46);
 });
 
 it("funds a shallow physical fight with usable cures and charges their retaliation", () => {
@@ -273,7 +273,15 @@ describe("target HP intervals", () => {
   it("labels absent average HP as a prior while retaining the health band", () => {
     const w = world({ map: ROOM, monsters: [{ grid: { x: 5, y: 2 }, level: 1,
       knownCombat: { blows: [], averageHp: null, health: "wounded", status: [], spellFrequency: null, innateFrequency: null } }] });
-    expect(targetHp(w.view.monsters()[0]!)).toMatchObject({ exact: false, prior: true, mean: 6.8 });
+    expect(targetHp(w.view.monsters()[0]!)).toMatchObject({ exact: false, prior: true, mean: 7.5 * 0.425 });
+  });
+
+  it("assumes a level's common creatures have their usual hit points, and more for a unique", () => {
+    const mean = (level: number, raceFlags: string[] = []) => targetHp(world({ map: ROOM, monsters: [{ grid: { x: 5, y: 2 }, level, raceFlags,
+      knownCombat: { blows: [], averageHp: null, health: "unhurt", status: [], spellFrequency: null, innateFrequency: null } }] }).view.monsters()[0]!).mean;
+    expect(mean(1)).toBe(7.5);
+    expect(mean(10)).toBe(57);
+    expect(mean(5, ["UNIQUE"])).toBeGreaterThan(mean(5));
   });
 
   it("retains a miss after an apparent killing oil hit", () => {

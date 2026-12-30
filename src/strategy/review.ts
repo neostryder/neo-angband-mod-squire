@@ -28,6 +28,7 @@ import type { Persona } from "../persona/persona.js";
 import type { Terrain } from "../terrain.js";
 import { leadPursuits, longDue, longGoalRequest, longProgress, pursuitFacts, pursuitsFor, type FamilyFacts, type LongStamp, type Pursuit, type PursuitKind } from "./pursuits.js";
 import { judgmentsFor, purchaseOrder, townChance, type RestockPlan, type Judgments, type PurchaseKind } from "./judgment.js";
+import type { DecisionPolicy } from "./journey.js";
 import { NEAR_ORDER, nearCandidates, nearEnded, nearGoalRequest, nearProgress, pickNear, type LeaveDanger, type NearFacts, type NearKind } from "./near.js";
 import { goalSentence, outcomeSentence, type GoalEnd, type GoalLevel, type GoalOutcome } from "./outcomes.js";
 import {
@@ -117,6 +118,8 @@ export function rankByScore(aims: readonly Aim[], answers: Readonly<Record<strin
 }
 
 export interface StrategyDeps {
+  /** The rules the tactical planner decides by. `legacy` unless set. */
+  readonly policy?: DecisionPolicy;
   /** Goal reviews read the tactical record without choosing a replacement in code. */
   stuck?(view: AgentView): StuckFacts;
   /** The server the tactical planner uses, or null when none is set up. */
@@ -396,7 +399,7 @@ export function createStrategy(deps: StrategyDeps): Strategy {
   function factsFor(view: AgentView, startDepth: number, danger?: LeaveDanger): NearFacts {
     const home = deps.homeStock?.();
     return {
-      terrain, persona: deps.persona?.() ?? null, aims, memories: shops.all(), startDepth,
+      terrain, persona: deps.persona?.() ?? null, aims, memories: shops.all(), startDepth, policy: deps.policy ?? "legacy",
       ...(home === undefined ? {} : { home }),
       ...(danger === undefined ? {} : { danger }),
     };

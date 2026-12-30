@@ -3,6 +3,7 @@ import type { ListId, SliderId } from "../persona/catalog.js";
 import { randomPersona, type Persona } from "../persona/persona.js";
 import { familyOf } from "./signature.js";
 import type { Lesson } from "./lessons.js";
+import { inheritExperience, type Experience } from "./experience.js";
 import { inheritCreeds } from "../orders/creed.js";
 import type { Instruction } from "../orders/types.js";
 import { inheritAims, type InheritedAim } from "../strategy/heirs.js";
@@ -43,6 +44,8 @@ export interface Lineage {
   readonly turns?: number;
   readonly flourishRecord?: FamilyFlourishes;
   readonly flourishes?: Flourishes;
+  /** What the last character remembered going badly: at death its own memories, then the part its heir was told. */
+  readonly experience?: readonly Experience[];
   /** Current-character facts are optional until a run has supplied them. */
   readonly race?: string;
   readonly cls?: string;
@@ -162,6 +165,7 @@ export function inherit(parentLineage: Lineage, parentPersona: Persona, heirPers
       creeds: inheritCreeds(parentLineage.creeds ?? [], parentPersona),
       aims: inheritAims(parentLineage.aims ?? [], parentPersona, shaped),
       killers, feelings,
+      experience: inheritExperience(parentLineage.experience ?? [], parentPersona),
       ...inheritFlourishes(parentLineage, parentPersona, shaped),
       flourishRecord: { ...family, motto: nextMotto },
       flourishes: inheritWays(family, parentPersona, shaped, rng),

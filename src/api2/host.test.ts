@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { ModApi2 } from "@rpgm-tools/neo-angband-mod-sdk";
-import { createBridge } from "./host.js";
+import { FINAL_READ_MS, createBridge } from "./host.js";
 
 const ok = <T,>(value: T) => Promise.resolve({ ok: true as const, value });
 const refused = (message: string) => Promise.resolve({ ok: false as const, reason: "refused" as const, message });
@@ -155,6 +155,43 @@ describe("createBridge", () => {
     expect(bridge.driver()).toBe("player");
     await bridge.dispose();
     expect(r.offs.length).toBeGreaterThan(0);
+  });
+
+  it("reads the last moment as the keyboard goes back to the player, and only then", async () => {
+    const r = rig();
+    const read = vi.fn(() => ok({ player: null }));
+    (r.mod.view as unknown as { world: () => unknown }).world = read;
+    const bridge = createBridge(r.mod);
+    const heard: unknown[] = [];
+    bridge.host.onHandBack!((final) => { heard.push(final); });
+    await bridge.prime();
+    read.mockClear();
+    r.fire("driver-changed", { kind: "controller", owner: "squire" });
+    r.fire("driver-changed", { kind: "controller", owner: "squire", label: "Fighting" });
+    expect(heard).toHaveLength(0);
+    r.fire("driver-changed", { kind: "player" });
+    r.fire("driver-changed", { kind: "player" });
+    expect(heard).toHaveLength(1);
+    /* The player's next command may run before any later read, so this one has started already. */
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(await heard[0]).toBeNull();
+    await bridge.dispose();
+  });
+
+  it("gives up on a last read that never answers or fails", async () => {
+    vi.useFakeTimers();
+    try {
+      const r = rig();
+      const bridge = createBridge(r.mod);
+      const view = r.mod.view as unknown as { world: () => unknown };
+      view.world = () => new Promise(() => {});
+      const stalled = bridge.host.readFinal!();
+      await vi.advanceTimersByTimeAsync(FINAL_READ_MS);
+      expect(await stalled).toBeNull();
+      view.world = () => { throw new Error("the game is gone"); };
+      expect(await bridge.host.readFinal!()).toBeNull();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally { vi.useRealTimers(); }
   });
 
   it("logs an event it could not subscribe to", async () => {

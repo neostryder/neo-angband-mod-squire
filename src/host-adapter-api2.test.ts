@@ -1,13 +1,15 @@
 import { describe, expect, it, vi } from "vitest";
 import type { Api2EventMap, Api2InputState, Api2Subscription, JsonRecord, KnownItem, KnownMonster, KnownPlayer, KnownStore, KnownTarget, KnownWorldData, ModApi2 } from "@rpgm-tools/neo-angband-mod-sdk";
 import { squareIsDisarmableTrap, TRF, TV, type InputSnapshot, type ItemView, type PlayerView, type StoreView, type TargetView } from "@rpgm-tools/neo-angband-core";
-import { FEAT, world, type World } from "./harness.js";
+import { FEAT, suppliedWorld, world, type World } from "./harness.js";
 import { GAME_TERRAIN } from "./terrain-records.fixture.js";
 import { recordFlags } from "./terrain.js";
 import { clearShot, forecastExposure } from "./brain/threat-model.js";
 import { attackOutcome } from "./brain/combat-kit.js";
+import { floorAmmunitionIndex } from "./brain/items.js";
 import { createGoalPlanner } from "./brain/goals.js";
 import { defaultCfg } from "./settings.js";
+import { defaultPersona } from "./persona/persona.js";
 import { createEncounterCapture } from "./journal.js";
 import { createBridge } from "./api2/host.js";
 import { createTick } from "./api2/controller.js";
@@ -403,6 +405,28 @@ describe("viewWorld under API 2", () => {
     bridge.setInput({ ...input, token: { ...known.token, revision: known.token.revision + 1 } });
     expect(await bridge.readWorld()).not.toBe(first);
     expect(read).toHaveBeenCalledTimes(2);
+  });
+
+  it("reads the last moment on its own, leaving the world and messages kept for decisions alone", async () => {
+    const w = scene();
+    let known = knownFrom(w);
+    const fake = fakeApi({ world: known, records: records() });
+    const { api } = fake;
+    const events = { ...api.events, on: (name: string, listener: never) => name === "message" ? api.events.on(name, listener) : ok({ id: name }) };
+    const mod = { ...api, events, meta: { log: () => {}, settings: () => ok({}) }, store: { prefs: { get: () => ok(null) }, character: { get: () => ok(null) } }, view: { ...api.view, world: () => ok(known),
+      character: () => ok({ key: "hero" }), options: () => ok({ birth: {} }), player: () => ok({ autoplayed: true }) } } as unknown as ModApi2;
+    const bridge = createBridge(mod);
+    await bridge.prime();
+    const kept = bridge.host.viewNow();
+    w.advance(10);
+    w.setPlayer({ hp: 7, depth: 4 });
+    w.setMonsters([{ grid: { x: 3, y: 2 }, race: "jackal", asleep: false }]);
+    known = knownFrom(w);
+    fake.emit("You enter a maze of down staircases.");
+    const final = (await bridge.host.readFinal!())!;
+    expect([final.turn(), final.player().hp, final.player().depth, final.monsters().map((m) => [m.race, m.asleep])]).toEqual([11, 7, 4, [["jackal", false]]]);
+    expect(bridge.host.viewNow()).toBe(kept);
+    expect((await bridge.readWorld())?.messages()).toEqual(["You enter a maze of down staircases."]);
   });
 
   it("refreshes gold and inventory after a timeless trade under the same token", async () => {
@@ -851,6 +875,38 @@ describe("contentTerrain under API 2", () => {
 
   it("classifies nothing without the terrain records", async () => {
     expect((await contentTerrain(fakeApi({}).api)).size).toBe(0);
+  });
+});
+
+describe("ammunition in a mixed pile under API 2", () => {
+  const pile = (names: readonly string[]): World => suppliedWorld({
+    map: ["#####", "#.@.#", "#####"], player: { cls: "Ranger", depth: 3, maxDepth: 3, level: 6, maxLevel: 6, hp: 40, maxHp: 40, gold: 0 }, quiver: ["2 Arrows"], worn: ["a Short Bow (x2) (+0,+0)", "a Dagger (1d4) (+0,+0)"],
+    floor: names.map((name) => ({ x: 2, y: 1, name })),
+  });
+  const read = async (w: World) => (await viewWorld(fakeApi({ world: knownFrom(w, []), records: records() }).api))!;
+
+  it("finds the arrows by their place in the pile, as API 1 does", async () => {
+    const w = pile(["a Cloak [1,+0]", "5 Iron Shots (1d4)", "12 Arrows (1d4)"]);
+    expect(floorAmmunitionIndex(w.view, defaultPersona())).toBe(2);
+    expect(floorAmmunitionIndex(await read(w), defaultPersona())).toBe(2);
+  });
+
+  it("asks the game for those arrows and leaves the rest of the pile", async () => {
+    const w = pile(["a Cloak [1,+0]", "12 Arrows (1d4)"]);
+    const view = await read(w);
+    for (const policy of ["legacy", "open"] as const) {
+      const planner = createGoalPlanner({ policy, seed: () => "a", cfg: defaultCfg(), terrain: w.terrain, persona: defaultPersona(), log: () => {}, now: () => 0, rng: () => 0.5, chaos: false });
+      const question = planner.ask(view);
+      const context = question.context!;
+      expect(context.offers.map((offer) => offer.goal), policy).toContain("pick_up");
+      const probabilities = { pick_up: 1 };
+      const picked = "plan" in question ? { plan: question.plan } : planner.choose({ goal: { type: "choice", choice: "pick_up", confidence: 1, probabilities } }, context, view);
+      expect("plan" in picked ? picked.plan.step(view, w.act) : null, policy).toEqual({ code: "pickup", args: { floor: 1 } });
+    }
+  });
+
+  it("names nothing when no ammunition fits the launcher", async () => {
+    expect(floorAmmunitionIndex(await read(pile(["a Cloak [1,+0]", "5 Iron Shots (1d4)"])), defaultPersona())).toBeNull();
   });
 });
 

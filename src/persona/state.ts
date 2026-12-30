@@ -13,8 +13,12 @@ function traitWord(id: string, scale: string, value: number): string {
  */
 const NATURE_GROUPS: ReadonlySet<string> = new Set(["temperament", "values", "habits", "tactics", "economy"]);
 
-/** The state carries only strong preferences to keep ordinary decisions compact. */
-export function personaState(persona: Persona, budgetTokens: number): Record<string, string> {
+/**
+ * The state carries only strong preferences to keep ordinary decisions compact.
+ * With `exact`, every slider off the middle is told with its number, for a model
+ * that is the only one weighing them: a trait it never hears about has no effect.
+ */
+export function personaState(persona: Persona, budgetTokens: number, exact = false): Record<string, string> {
   const state: Record<string, string> = {};
   const traits: string[] = [];
   const activeQuirks: string[] = [];
@@ -22,7 +26,9 @@ export function personaState(persona: Persona, budgetTokens: number): Record<str
     if (parameter.kind === "slider") {
       if (!NATURE_GROUPS.has(parameter.group)) continue;
       const value = persona.sliders[parameter.id];
-      if (Math.abs(value - 50) >= 15) traits.push(`${parameter.name}: ${traitWord(parameter.id, parameter.scale, value)}`);
+      if (exact) {
+        if (value !== 50) traits.push(`${parameter.name} ${String(value)} of 100 (${parameter.scale})`);
+      } else if (Math.abs(value - 50) >= 15) traits.push(`${parameter.name}: ${traitWord(parameter.id, parameter.scale, value)}`);
     } else if (parameter.kind === "list") {
       if (persona.lists[parameter.id].length > 0) state[parameter.id] = persona.lists[parameter.id].join(", ");
     } else if (parameter.kind === "quirk" && persona.quirks[parameter.id].on) {
