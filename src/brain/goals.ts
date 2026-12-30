@@ -787,6 +787,19 @@ function combatContext(s: Situation): AttackContext {
 }
 
 /**
+ * Whether what can keep up with the character would spend the loss budget over
+ * the four actions a price looks ahead. Walking leaves a slower creature behind
+ * and only turns the character's back on these, so a search earns no head start.
+ */
+function outpacesSearch(s: Situation, terrain: Terrain): boolean {
+  const player = s.view.player();
+  const followers = s.threats.filter((monster) => !monster.asleep && monster.speed >= player.speed && !neverMoves(s.view, monster));
+  if (followers.length === 0) return false;
+  const chase = incomingDamage(s.view, player.grid, 4, terrain, { ...combatContext(s).facts, monsters: followers, creaturesOnly: true });
+  return chase.status > 0 || chase.damage > player.hp * descentPolicy(forecaster(s)).risk;
+}
+
+/**
  * Text such as " for about 7 damage (under a quarter of its health) when it
  * lands", put after a throw or a cast so the two compare directly.
  */
@@ -3610,7 +3623,7 @@ function createCharacterPlanner(options: GoalPlannerOptions, character: number, 
     if (safetyOnly && !emptyBreederContact && s.breederExit !== true) return null;
     if (s.breederExit === true) {
       if (offers.some((offer) => offer.goal === "leave_level" && (offer.survival ?? 0) > 0) && journey.exitWay(s.view) !== null) return { goal: "leave_level", why: "follow the checked population exit" };
-      if (journey.searching(s.view) && offers.some((offer) => offer.goal === "explore") && journey.canExplore(s.view, true)) return { goal: "explore", why: "walk the population exit search before clearing replacements" };
+      if (journey.searching(s.view) && offers.some((offer) => offer.goal === "explore") && !outpacesSearch(s, terrain) && journey.canExplore(s.view, true)) return { goal: "explore", why: "walk the population exit search before clearing replacements" };
     }
     const condition = conditionReflex(offers, persona, s);
     if (condition !== null) return condition;
@@ -3744,7 +3757,7 @@ function createCharacterPlanner(options: GoalPlannerOptions, character: number, 
     const has = (goal: Goal): boolean => offers.some((offer) => offer.goal === goal);
     if (s.breederExit === true) {
       if (offers.some((offer) => offer.goal === "leave_level" && (offer.survival ?? 1) > 0) && journey.exitWay(s.view) !== null) return { goal: "leave_level", why: "follow the checked population exit" };
-      if (journey.searching(s.view) && has("explore") && journey.canExplore(s.view, true)) return { goal: "explore", why: "walk the population exit search before clearing replacements" };
+      if (journey.searching(s.view) && has("explore") && !outpacesSearch(s, terrain) && journey.canExplore(s.view, true)) return { goal: "explore", why: "walk the population exit search before clearing replacements" };
     }
     const condition = conditionReflex(offers, persona, s);
     if (condition !== null) return condition;

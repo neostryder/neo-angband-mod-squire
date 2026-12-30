@@ -296,3 +296,69 @@ describe("near-term goals and the planner", () => {
     }
   });
 });
+
+describe("searching for a way out with something behind", () => {
+  const PACK = [4, 5, 6, 7].map((x) => ({ grid: { x, y: 4 }, race: "cave spider", level: 2, speed: 120, asleep: true, hp: 3, maxHp: 3 }));
+  const HOUND = { grid: { x: 5, y: 2 }, race: "wild dog", level: 5, speed: 120, hp: 28, maxHp: 28 };
+  const NO_STAIRS = ["##############", "#............#", "#............,", "#............#", "#............#", "##############"];
+
+  /** A floor marked for departure by a pack that is out of sight again, and then what is in sight now. */
+  function marked(monsters: Parameters<ReturnType<typeof suppliedWorld>["setMonsters"]>[0], options: { readonly map?: string[]; readonly hp?: number; readonly pack?: string[]; readonly persona?: Persona; readonly bite?: string } = {}) {
+    const world = suppliedWorld({ map: options.map ?? NO_STAIRS, player: { cls: "Warrior", depth: 2, maxDepth: 2, level: 3, maxLevel: 3, hp: 44, maxHp: 44, blows: 200, toDam: 6 }, worn: ["a Dagger (1d4) (+0,+0)", "a Wooden Torch (5000 turns)"],
+      monsters: PACK, monsterRecall: () => `It can bite to hurt (${options.bite ?? "1d8"}).` });
+    world.setPack(options.pack ?? ["3 Rations of Food"]);
+    world.moveTo({ x: 4, y: 2 });
+    const planner = createGoalPlanner({ policy: "open", seed: () => "a", cfg: defaultCfg(), terrain: world.terrain, persona: options.persona ?? plain(), log: () => {}, now: () => 0, rng: () => 0.5 });
+    planner.ask(world.view);
+    const next = (now: typeof monsters, hp: number) => {
+      world.advance(10);
+      world.setMonsters(now);
+      world.setPlayer({ hp });
+      const q = planner.rules!(world.view, "rules");
+      if (!("reflex" in q)) throw new Error("expected a decision");
+      return q.context!.decision!;
+    };
+    return { next, first: next(monsters, options.hp ?? 42) };
+  }
+
+  it("weighs the search against the fight when a creature that keeps pace would bite all the way", () => {
+    const { first } = marked([HOUND]);
+    expect(first.candidates.map((row) => row.goal)).toEqual(expect.arrayContaining(["explore", "fight"]));
+    expect(first.selection.settled).toBeUndefined();
+    expect(first.selection.probabilities["fight"]).toBeGreaterThan(0.2);
+    expect(first.selection.probabilities["explore"]).toBeGreaterThan(0.01);
+  });
+
+  it("keeps weighing for a moment after the pursuer steps out of sight", () => {
+    const { next } = marked([HOUND]);
+    expect(next([], 42).selection.settled).not.toBe("walk the population exit search before clearing replacements");
+  });
+
+  it("puts a carried way out on the same scale", () => {
+    const { first } = marked([HOUND], { hp: 30, pack: ["3 Rations of Food", "3 Scrolls of Phase Door"] });
+    expect(first.selection.settled).toBeUndefined();
+    expect(first.selection.probabilities["phase"]).toBeGreaterThan(first.selection.probabilities["explore"]!);
+  });
+
+  it.each<[string, Parameters<typeof marked>[0], string]>([
+    ["nothing is in sight", [], "1d8"],
+    ["the creature is too slow to follow", [{ ...HOUND, speed: 100 }], "1d8"],
+    ["the follower barely hurts", [{ ...HOUND, speed: 110 }], "1d1"],
+  ])("still searches without a draw when %s", (_why, monsters, bite) => {
+    const { first } = marked(monsters, { hp: 44, bite });
+    expect(first).toMatchObject({ goal: "explore", selection: { settled: "walk the population exit search before clearing replacements" } });
+  });
+
+  it("takes a checked staircase with the same creature near", () => {
+    const { first } = marked([{ ...HOUND, grid: { x: 11, y: 2 } }], { hp: 44, map: ["##############", "#............#", "#<...........,", "#............#", "#............#", "##############"] });
+    expect(first).toMatchObject({ goal: "leave_level", selection: { settled: "follow the checked population exit" } });
+  });
+
+  it("offers the same options at the same prices to a coward and a berserker", () => {
+    const [coward, berserker] = [PERSONAS.coward, PERSONAS.berserker].map((persona) => marked([HOUND], { persona }).first);
+    expect(coward!.candidates).toEqual(berserker!.candidates);
+    expect(coward!.selection.settled).toBeUndefined();
+    expect(berserker!.selection.settled).toBeUndefined();
+    expect(coward!.selection.probabilities["fight"]).toBeLessThan(berserker!.selection.probabilities["fight"]!);
+  });
+});

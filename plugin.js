@@ -11823,6 +11823,13 @@ function forecaster(s) {
 function combatContext(s) {
   return { ...s.terrain === void 0 ? {} : { terrain: s.terrain }, facts: { quantile: riskQuantile(forecaster(s)), memoryTurns: threatMemoryTurns(forecaster(s), s.view.player().speed, s.speedEnergy), ...s.observedDamage === void 0 ? {} : { observedDamage: s.observedDamage }, monsters: s.threats, unseenDamage: s.unseenDamage, ...s.unseenHit === void 0 ? {} : { unseenHit: s.unseenHit }, lastSeen: s.lastSeen, ...s.speedEnergy === void 0 ? {} : { energy: s.speedEnergy } } };
 }
+function outpacesSearch(s, terrain) {
+  const player = s.view.player();
+  const followers = s.threats.filter((monster) => !monster.asleep && monster.speed >= player.speed && !neverMoves(s.view, monster));
+  if (followers.length === 0) return false;
+  const chase = incomingDamage(s.view, player.grid, 4, terrain, { ...combatContext(s).facts, monsters: followers, creaturesOnly: true });
+  return chase.status > 0 || chase.damage > player.hp * descentPolicy(forecaster(s)).risk;
+}
 function hitFor(attack, target) {
   if (attack.damage === null) return "";
   const damage = Math.round(attack.damage * 10) / 10;
@@ -14168,7 +14175,7 @@ function createCharacterPlanner(options, character, records) {
     if (safetyOnly && !emptyBreederContact && s.breederExit !== true) return null;
     if (s.breederExit === true) {
       if (offers.some((offer) => offer.goal === "leave_level" && (offer.survival ?? 0) > 0) && journey.exitWay(s.view) !== null) return { goal: "leave_level", why: "follow the checked population exit" };
-      if (journey.searching(s.view) && offers.some((offer) => offer.goal === "explore") && journey.canExplore(s.view, true)) return { goal: "explore", why: "walk the population exit search before clearing replacements" };
+      if (journey.searching(s.view) && offers.some((offer) => offer.goal === "explore") && !outpacesSearch(s, terrain) && journey.canExplore(s.view, true)) return { goal: "explore", why: "walk the population exit search before clearing replacements" };
     }
     const condition = conditionReflex(offers, persona, s);
     if (condition !== null) return condition;
@@ -14279,7 +14286,7 @@ function createCharacterPlanner(options, character, records) {
     const has = (goal) => offers.some((offer) => offer.goal === goal);
     if (s.breederExit === true) {
       if (offers.some((offer) => offer.goal === "leave_level" && (offer.survival ?? 1) > 0) && journey.exitWay(s.view) !== null) return { goal: "leave_level", why: "follow the checked population exit" };
-      if (journey.searching(s.view) && has("explore") && journey.canExplore(s.view, true)) return { goal: "explore", why: "walk the population exit search before clearing replacements" };
+      if (journey.searching(s.view) && has("explore") && !outpacesSearch(s, terrain) && journey.canExplore(s.view, true)) return { goal: "explore", why: "walk the population exit search before clearing replacements" };
     }
     const condition = conditionReflex(offers, persona, s);
     if (condition !== null) return condition;
