@@ -4,25 +4,24 @@
  *
  * The runtime asks the game for a new character (`ctx.saves.create`) and the
  * page reloads into character creation. This presenter takes that one creation
- * and accepts it at once, either as a copy of the dead character ("like") or as
- * a random race and class ("random"). Every other creation, including one the
+ * and accepts it at once. Every other creation, including one the
  * player starts by hand later, gets the game's own screens: the presenter only
  * acts within a short window after Squire itself asked for the new character.
  */
 
-import { activePersona, readConfig, writeConfig, type RollOn } from "./config.js";
+import { activePersona, readConfig, writeConfig, type BirthConstraints, type RollOn } from "./config.js";
 import { namesakeFor, namesakeLog } from "./learning/flourishes.js";
 import { defaultPersona } from "./persona/persona.js";
 import type { BirthResult, ModBirthSession } from "@rpgm-tools/neo-angband-core";
 
 /** The part of the host's birth session this presenter uses. */
 export type BirthResultLike = BirthResult;
-export type BirthSessionLike = Pick<ModBirthSession, "usePrevious" | "setName" | "chooseRace" | "chooseClass" | "roll" | "randomName" | "accept"> & {
-  catalogue(): Pick<ReturnType<ModBirthSession["catalogue"]>, "previous" | "namePinned"> & {
+export type BirthSessionLike = Pick<ModBirthSession, "usePrevious" | "setName" | "chooseRace" | "chooseClass" | "roll" | "randomName" | "accept" | "reset" | "buy" | "setOption"> & {
+  catalogue(): Pick<ReturnType<ModBirthSession["catalogue"]>, "previous" | "namePinned" | "stats"> & {
     races: readonly Pick<ReturnType<ModBirthSession["catalogue"]>["races"][number], "name">[];
     classes: readonly Pick<ReturnType<ModBirthSession["catalogue"]>["classes"][number], "name">[];
   };
-  draft(): Pick<ReturnType<ModBirthSession["draft"]>, "name">;
+  draft(): Pick<ReturnType<ModBirthSession["draft"]>, "name" | "stats" | "statCosts" | "options">;
 };
 
 /** Somewhere to keep the roll-on mark across the reload into creation. */
@@ -78,8 +77,28 @@ export function takeRollOn(store: MarkStore | null, now: number, key: string = R
  * Fill in and accept the creation. Returns false, leaving the game's screens
  * to take over, when any step is refused.
  */
-export function rollOnBirth(session: BirthSessionLike, mode: Exclude<RollOn, "wait">, random: () => number, log: (line: string) => void, namesake?: string): boolean {
+function constrainedStats(session: BirthSessionLike, minimums: BirthConstraints["minimums"], random: () => number): boolean {
+  const stats = session.catalogue().stats;
+  if (!session.reset().ok) return false;
+  for (const [stat, minimum] of Object.entries(minimums)) {
+    const index = stats.indexOf(stat);
+    const base = session.draft().stats[index];
+    if (base === undefined) return false;
+    for (let value = base; value < minimum; value++) {
+      if (!session.buy(index).ok) return false;
+    }
+  }
+  for (;;) {
+    const eligible = session.draft().statCosts.flatMap((cost, index) => cost.canBuy ? [index] : []);
+    const selected = eligible[Math.floor(random() * eligible.length)];
+    if (selected === undefined) return true;
+    if (!session.buy(selected).ok) return false;
+  }
+}
+
+export function rollOnBirth(session: BirthSessionLike, mode: Exclude<RollOn, "wait">, random: () => number, log: (line: string) => void, namesake?: string, constraints?: BirthConstraints): boolean {
   const cat = session.catalogue();
+  const restricted = mode === "constrained" ? constraints : undefined;
   const steps: (() => BirthResultLike)[] = [];
   if (mode === "like" && cat.previous !== null) {
     const previous = cat.previous;
@@ -91,10 +110,23 @@ export function rollOnBirth(session: BirthSessionLike, mode: Exclude<RollOn, "wa
       return named.ok ? named : session.randomName();
     });
   } else {
-    const race = cat.races[Math.floor(random() * cat.races.length)];
-    const cls = cat.classes[Math.floor(random() * cat.classes.length)];
-    if (race === undefined || cls === undefined) return false;
-    steps.push(() => session.chooseRace(race.name), () => session.chooseClass(cls.name), () => session.roll());
+    const races = cat.races.filter(({ name }) => !restricted?.races.length || restricted.races.includes(name));
+    const classes = cat.classes.filter(({ name }) => !restricted?.classes.length || restricted.classes.includes(name));
+    const race = races[Math.floor(random() * races.length)];
+    const cls = classes[Math.floor(random() * classes.length)];
+    if (race === undefined || cls === undefined) {
+      log("No matching birth choices.");
+      return false;
+    }
+    steps.push(() => session.chooseRace(race.name), () => session.chooseClass(cls.name));
+    if (restricted && Object.keys(restricted.minimums).length > 0) {
+      steps.push(() => constrainedStats(session, restricted.minimums, random)
+        ? { ok: true }
+        : { ok: false, reason: "minimum stats exceed budget" });
+    } else {
+      steps.push(() => session.roll());
+    }
+    for (const [name, value] of Object.entries(restricted?.options ?? {})) steps.push(() => session.setOption(name, value));
     if (!cat.namePinned) steps.push(() => session.randomName());
   }
   for (const step of steps) {
@@ -119,9 +151,13 @@ export function rollOnBirth(session: BirthSessionLike, mode: Exclude<RollOn, "wa
 }
 
 /** The host context a birth presenter receives, as far as this file reads it. */
-export type BirthHost = Pick<import("@rpgm-tools/neo-angband-core").ModPluginContext, "log"> & {
-  readonly prefs?: Pick<import("@rpgm-tools/neo-angband-core").ModPluginContext["prefs"], "get"> & Partial<Pick<import("@rpgm-tools/neo-angband-core").ModPluginContext["prefs"], "set">>;
-};
+export interface BirthHost {
+  readonly log: (line: string) => void;
+  readonly prefs: {
+    get(): Promise<unknown> | unknown;
+    set?(value: unknown): Promise<unknown> | unknown;
+  };
+}
 
 /** The presenter `plugin.birth` returns. */
 export function rollOnPresenter(
@@ -129,19 +165,22 @@ export function rollOnPresenter(
   store: MarkStore | null = sessionMarks(),
   now: () => number = Date.now,
   random: () => number = Math.random,
-): { show(session: BirthSessionLike): boolean | undefined } {
+): { show(session: BirthSessionLike): Promise<boolean | undefined> } {
   return {
-    show(session) {
+    async show(session) {
       if (!takeRollOn(store, now())) return undefined;
-      const config = readConfig(host.prefs?.get());
+      const config = readConfig(await host.prefs.get());
       const mode = config.rollOn;
-      if (mode === "wait") return undefined;
       const heir = config.pendingHeir;
+      if (mode === "wait") return undefined;
       const persona = activePersona(config) ?? defaultPersona();
       const namesake = heir === null || session.catalogue().namePinned ? null : namesakeFor(config.lineages[heir.lineage], heir.parent, persona, random);
-      if (!rollOnBirth(session, mode, random, host.log, namesake?.name)) return undefined;
+      if (!rollOnBirth(session, mode, random, host.log, namesake?.name, config.birthConstraints)) {
+        if (heir !== null) await host.prefs.set?.(writeConfig({ ...config, pendingHeir: null }));
+        return undefined;
+      }
       const name = session.draft().name;
-      if (heir !== null) host.prefs?.set?.(writeConfig({ ...config, pendingHeir: { ...heir, name } }));
+      if (heir !== null) await host.prefs.set?.(writeConfig({ ...config, pendingHeir: { ...heir, name } }));
       if (namesake !== null && name === namesake.name) host.log(namesakeLog({ ...persona, name }, namesake.ancestor));
       markRollOn(store, now(), HEIR_KEY);
       return true;

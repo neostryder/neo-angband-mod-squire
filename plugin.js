@@ -17908,6 +17908,7 @@ function readFlourishes(value) {
 // src/config.ts
 var CONFIG_FORMAT = "neo-angband/squire/prefs";
 var CONFIG_SCHEMA = 1;
+var BIRTH_STATS = ["STR", "INT", "WIS", "DEX", "CON"];
 var DEFAULT_INSTRUCTIONS_KEPT = 8;
 var MIN_INSTRUCTIONS_KEPT = 1;
 var MAX_INSTRUCTIONS_KEPT = 50;
@@ -17926,6 +17927,7 @@ function defaultConfig() {
     personas: [neutralPersona("Squire")],
     activePersona: 0,
     rollOn: "wait",
+    birthConstraints: { races: [], classes: [], minimums: {}, options: {} },
     knightsLessons: { enabled: true, ghost: false },
     setupDone: false,
     spend: { day: "", usd: 0 },
@@ -18017,6 +18019,20 @@ function addresses(value) {
 function parseAddresses(text) {
   return addresses(text.split(/[\s,]+/));
 }
+function readBirthConstraints(value) {
+  const data = rec2(value) ?? {};
+  const names = (list) => Array.isArray(list) ? [...new Set(list.filter((name) => typeof name === "string" && name.trim() !== ""))] : [];
+  const minimums = {};
+  const rawMinimums = rec2(data["minimums"]) ?? {};
+  for (const stat of BIRTH_STATS) {
+    const minimum = rawMinimums[stat];
+    if (typeof minimum === "number" && Number.isInteger(minimum) && minimum >= 10 && minimum <= 18) minimums[stat] = minimum;
+  }
+  const options = Object.fromEntries(Object.entries(rec2(data["options"]) ?? {}).filter(
+    (entry) => entry[0].startsWith("birth_") && typeof entry[1] === "boolean"
+  ));
+  return { races: names(data["races"]), classes: names(data["classes"]), minimums, options };
+}
 function readConfig(stored) {
   const base = defaultConfig();
   const envelope = rec2(stored);
@@ -18048,7 +18064,8 @@ function readConfig(stored) {
     },
     personas: personas.length > 0 ? personas : base.personas,
     activePersona: Math.round(numberIn(data["activePersona"], -1, Math.max(0, personas.length - 1), 0)),
-    rollOn: pickOf(data["rollOn"], ["wait", "random", "like"], "wait"),
+    rollOn: pickOf(data["rollOn"], ["wait", "random", "like", "constrained"], "wait"),
+    birthConstraints: readBirthConstraints(data["birthConstraints"]),
     knightsLessons: { enabled: bool(knights["enabled"], true), ghost: bool(knights["ghost"], false) },
     setupDone: bool(data["setupDone"], false),
     spend: { day: str(spend["day"], "", 10), usd: numberIn(spend["usd"], 0, 1e6, 0) },
@@ -18224,8 +18241,27 @@ function takeRollOn(store, now, key2 = ROLL_ON_KEY) {
     return false;
   }
 }
-function rollOnBirth(session, mode, random, log, namesake) {
+function constrainedStats(session, minimums, random) {
+  const stats = session.catalogue().stats;
+  if (!session.reset().ok) return false;
+  for (const [stat, minimum] of Object.entries(minimums)) {
+    const index = stats.indexOf(stat);
+    const base = session.draft().stats[index];
+    if (base === void 0) return false;
+    for (let value = base; value < minimum; value++) {
+      if (!session.buy(index).ok) return false;
+    }
+  }
+  for (; ; ) {
+    const eligible = session.draft().statCosts.flatMap((cost, index) => cost.canBuy ? [index] : []);
+    const selected = eligible[Math.floor(random() * eligible.length)];
+    if (selected === void 0) return true;
+    if (!session.buy(selected).ok) return false;
+  }
+}
+function rollOnBirth(session, mode, random, log, namesake, constraints) {
   const cat = session.catalogue();
+  const restricted = mode === "constrained" ? constraints : void 0;
   const steps2 = [];
   if (mode === "like" && cat.previous !== null) {
     const previous = cat.previous;
@@ -18235,10 +18271,21 @@ function rollOnBirth(session, mode, random, log, namesake) {
       return named3.ok ? named3 : session.randomName();
     });
   } else {
-    const race = cat.races[Math.floor(random() * cat.races.length)];
-    const cls = cat.classes[Math.floor(random() * cat.classes.length)];
-    if (race === void 0 || cls === void 0) return false;
-    steps2.push(() => session.chooseRace(race.name), () => session.chooseClass(cls.name), () => session.roll());
+    const races = cat.races.filter(({ name }) => !restricted?.races.length || restricted.races.includes(name));
+    const classes = cat.classes.filter(({ name }) => !restricted?.classes.length || restricted.classes.includes(name));
+    const race = races[Math.floor(random() * races.length)];
+    const cls = classes[Math.floor(random() * classes.length)];
+    if (race === void 0 || cls === void 0) {
+      log("No matching birth choices.");
+      return false;
+    }
+    steps2.push(() => session.chooseRace(race.name), () => session.chooseClass(cls.name));
+    if (restricted && Object.keys(restricted.minimums).length > 0) {
+      steps2.push(() => constrainedStats(session, restricted.minimums, random) ? { ok: true } : { ok: false, reason: "minimum stats exceed budget" });
+    } else {
+      steps2.push(() => session.roll());
+    }
+    for (const [name, value] of Object.entries(restricted?.options ?? {})) steps2.push(() => session.setOption(name, value));
     if (!cat.namePinned) steps2.push(() => session.randomName());
   }
   for (const step of steps2) {
@@ -18262,17 +18309,20 @@ function rollOnBirth(session, mode, random, log, namesake) {
 }
 function rollOnPresenter(host, store = sessionMarks(), now = Date.now, random = Math.random) {
   return {
-    show(session) {
+    async show(session) {
       if (!takeRollOn(store, now())) return void 0;
-      const config = readConfig(host.prefs?.get());
+      const config = readConfig(await host.prefs.get());
       const mode = config.rollOn;
-      if (mode === "wait") return void 0;
       const heir = config.pendingHeir;
+      if (mode === "wait") return void 0;
       const persona = activePersona(config) ?? defaultPersona();
       const namesake = heir === null || session.catalogue().namePinned ? null : namesakeFor(config.lineages[heir.lineage], heir.parent, persona, random);
-      if (!rollOnBirth(session, mode, random, host.log, namesake?.name)) return void 0;
+      if (!rollOnBirth(session, mode, random, host.log, namesake?.name, config.birthConstraints)) {
+        if (heir !== null) await host.prefs.set?.(writeConfig({ ...config, pendingHeir: null }));
+        return void 0;
+      }
       const name = session.draft().name;
-      if (heir !== null) host.prefs?.set?.(writeConfig({ ...config, pendingHeir: { ...heir, name } }));
+      if (heir !== null) await host.prefs.set?.(writeConfig({ ...config, pendingHeir: { ...heir, name } }));
       if (namesake !== null && name === namesake.name) host.log(namesakeLog({ ...persona, name }, namesake.ancestor));
       markRollOn(store, now(), HEIR_KEY);
       return true;
@@ -19848,6 +19898,7 @@ function createRuntime(host, options = {}) {
   });
   const self = {
     config: () => config,
+    birthChoices: () => host.birthChoices?.() ?? Promise.resolve(null),
     saveConfig(next) {
       config = next;
       host.prefs?.set(writeConfig(next));
@@ -20671,7 +20722,8 @@ var LEVELS = ["off", "summary", "decisions", "full"];
 var ROLL_ON = [
   ["wait", "Stop and wait for you to make the next character"],
   ["like", "Start a new character like the last one"],
-  ["random", "Start a new character of a random race and class"]
+  ["random", "Start a new character of a random race and class"],
+  ["constrained", "Constrained random character"]
 ];
 function mountSetup(body2, rt, done2) {
   const status = h("p", { class: "muted" });
@@ -20782,7 +20834,72 @@ function mountSetup(body2, rt, done2) {
   const telemetry = telemetryBox(rt, () => config, update2);
   const rollOn = h("select");
   for (const [value, label] of ROLL_ON) rollOn.append(h("option", { value, selected: config.rollOn === value }, label));
-  rollOn.addEventListener("change", () => update2({ rollOn: rollOn.value }));
+  const constraints = h("div");
+  const updateConstraints = (patch) => {
+    update2({ birthConstraints: { ...config.birthConstraints, ...patch } });
+  };
+  async function drawConstraints() {
+    fill(constraints);
+    if (config.rollOn !== "constrained") return;
+    const choices = await rt.birthChoices().catch(() => null);
+    if (config.rollOn !== "constrained") return;
+    if (!choices) {
+      fill(constraints, h("p", {}, "Birth choices unavailable."));
+      return;
+    }
+    function allowed(key2, label, names) {
+      const rows = [.../* @__PURE__ */ new Set([...names, ...config.birthConstraints[key2]])].map((name) => {
+        const input = h("input", { type: "checkbox", checked: config.birthConstraints[key2].includes(name) });
+        input.addEventListener("change", () => {
+          const current2 = config.birthConstraints[key2];
+          updateConstraints({ [key2]: input.checked ? [...current2, name] : current2.filter((entry) => entry !== name) });
+        });
+        return h("label", {}, input, ` ${name}`);
+      });
+      return h("fieldset", {}, h("legend", {}, label), h("p", {}, "None selected allows all."), ...rows);
+    }
+    const stats = BIRTH_STATS.map((stat) => {
+      const select = h("select");
+      for (const minimum of [0, 10, 11, 12, 13, 14, 15, 16, 17, 18]) {
+        select.append(h("option", { value: String(minimum), selected: (config.birthConstraints.minimums[stat] ?? 0) === minimum }, minimum === 0 ? "Any" : String(minimum)));
+      }
+      select.addEventListener("change", () => {
+        const minimums = { ...config.birthConstraints.minimums };
+        if (select.value === "0") delete minimums[stat];
+        else minimums[stat] = Number(select.value);
+        updateConstraints({ minimums });
+      });
+      return h("label", {}, `${stat} `, select);
+    });
+    const optionNames = /* @__PURE__ */ new Set([...choices.options, ...Object.keys(config.birthConstraints.options)]);
+    const options = [...optionNames].map((name) => {
+      const select = h("select");
+      const saved = config.birthConstraints.options[name];
+      select.append(
+        h("option", { value: "default", selected: saved === void 0 }, "Use game setting"),
+        h("option", { value: "on", selected: saved === true }, "On"),
+        h("option", { value: "off", selected: saved === false }, "Off")
+      );
+      select.addEventListener("change", () => {
+        const next = { ...config.birthConstraints.options };
+        if (select.value === "default") delete next[name];
+        else next[name] = select.value === "on";
+        updateConstraints({ options: next });
+      });
+      return h("label", {}, `${name.replace(/^birth_/, "").replaceAll("_", " ")} `, select);
+    });
+    fill(
+      constraints,
+      allowed("races", "Allowed races", choices.races),
+      allowed("classes", "Allowed classes", choices.classes),
+      h("fieldset", {}, h("legend", {}, "Minimum stats"), ...stats),
+      h("fieldset", {}, h("legend", {}, "Birth options"), ...options)
+    );
+  }
+  rollOn.addEventListener("change", () => {
+    update2({ rollOn: rollOn.value });
+    void drawConstraints();
+  });
   const errandKey = h("select");
   for (const key2 of ERRAND_KEYS) errandKey.append(h("option", { value: key2, selected: config.errandKey === key2 }, key2));
   errandKey.addEventListener("change", () => update2({ errandKey: errandKey.value }));
@@ -20799,6 +20916,7 @@ function mountSetup(body2, rt, done2) {
     status,
     h("h3", {}, "When a character dies"),
     rollOn,
+    constraints,
     h("p", { class: "muted" }, "Only for characters Squire is playing. Your own characters are never replaced."),
     h("h3", {}, ERRAND_TEXT.keyTitle),
     errandKey,
@@ -20817,6 +20935,7 @@ function mountSetup(body2, rt, done2) {
     } }, "Next: choose a persona"))
   );
   drawServer();
+  void drawConstraints();
   return () => {
   };
 }
@@ -22914,6 +23033,14 @@ function createBridge(mod) {
     net: mod.net === void 0 ? void 0 : netFromApi2(mod.net),
     snapshot: () => input,
     options: { get: () => ({ entries: birth }) },
+    async birthChoices() {
+      const [races, classes] = await Promise.all([content.records("p_race"), content.records("class")]);
+      if (!races.ok || !classes.ok) return null;
+      const names = (records) => records.flatMap(
+        (record6) => typeof record6["name"] === "string" ? [record6["name"]] : []
+      );
+      return { races: names(races.value), classes: names(classes.value), options: birth.map(({ name }) => name) };
+    },
     controllerArmed: mod.meta.controllerArmed,
     ui: mod.presentation?.panels,
     events: {
@@ -23210,7 +23337,7 @@ async function begin(mod) {
   return { bridge: made, rt, tick, detach: attached.detach };
 }
 var definition = {
-  api: ">=2.7.0 <3.0.0",
+  api: ">=2.9.0 <3.0.0",
   /* Stored preferences keep the shape they had before the move to API 2. */
   prefs: { version: 1, migrate: (value) => value },
   /* The panel, Knight's Lessons and run bookkeeping, for every character with
@@ -23239,7 +23366,17 @@ var definition = {
   /* Roll-on: accepts the one creation Squire asked for after a death, and
    * declines every other, so the game shows its own birth screens. */
   birth(mod) {
-    return rollOnPresenter(bridgeFor(mod).host);
+    if (!mod.meta.controllerArmed) return void 0;
+    return rollOnPresenter({
+      log: (line) => mod.meta.log(line),
+      prefs: {
+        async get() {
+          const result = await mod.store.prefs.get();
+          return result.ok ? result.value : null;
+        },
+        set: (value) => mod.store.prefs.set(value)
+      }
+    });
   },
   async controller(mod, input) {
     const live = await running;

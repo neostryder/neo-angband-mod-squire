@@ -27,6 +27,12 @@ export interface HostBirthOption {
   readonly value: boolean;
 }
 
+export interface BirthChoices {
+  readonly races: readonly string[];
+  readonly classes: readonly string[];
+  readonly options: readonly string[];
+}
+
 /** What `saves.create` is asked to make. */
 export type HostCreateCharacter = Api2CreateCharacter;
 
@@ -47,6 +53,7 @@ export interface Api2Host {
   readonly net: ModNet | undefined;
   readonly snapshot: () => Api2InputState | null;
   readonly options: { get(): { readonly entries: readonly HostBirthOption[] } };
+  readonly birthChoices: () => Promise<BirthChoices | null>;
   readonly controllerArmed: boolean;
   readonly ui: Pick<Panels, "openPanel" | "registerPanelKind"> | undefined;
   readonly events: {
@@ -179,6 +186,14 @@ export function createBridge(mod: ModApi2): Bridge {
     net: mod.net === undefined ? undefined : netFromApi2(mod.net),
     snapshot: () => input,
     options: { get: () => ({ entries: birth }) },
+    async birthChoices() {
+      const [races, classes] = await Promise.all([content.records("p_race"), content.records("class")]);
+      if (!races.ok || !classes.ok) return null;
+      const names = (records: typeof races.value): string[] => records.flatMap(
+        (record) => typeof record["name"] === "string" ? [record["name"]] : [],
+      );
+      return { races: names(races.value), classes: names(classes.value), options: birth.map(({ name }) => name) };
+    },
     controllerArmed: mod.meta.controllerArmed,
     ui: mod.presentation?.panels,
     events: {
