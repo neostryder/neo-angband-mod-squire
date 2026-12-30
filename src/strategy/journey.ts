@@ -1788,7 +1788,15 @@ export function createJourney(terrain: Terrain, unseenDanger?: (view: AgentView)
     if (breederLevel) return "Squire must leave this breeder level, but it has no checked exit or safe Recall wait.";
     if (playerSnapshot(view).depth === 0 && !town.ready) return `Squire cannot leave town ready: it still needs ${town.reason}, and no bounded earning trip is safe.`;
     if (returnReason !== null) return `Squire ranks town for ${returnReason} above optional detours; exploration remains available.`;
-    const missing = missingPreparation(view, playerSnapshot(view).depth + 1, lastPersona)[0];
+    const player = playerSnapshot(view);
+    if (player.depth > 0 && player.depth < 10) {
+      const diving = dive(view, lastPersona, recallActive);
+      if (diving.allowed && !diving.selected) {
+        if (!safeDelay(view)) return "Unsafe to wait here.";
+        if (encounterExit !== null) return "Encounter still in progress.";
+      }
+    }
+    const missing = missingPreparation(view, player.depth + 1, lastPersona)[0];
     return missing === undefined ? null : `Squire cannot descend yet: it needs ${missing.reason}.`;
   }
 
