@@ -2,7 +2,7 @@ import { playerSnapshot, monsterSnapshot, snapshotEpoch, snapshotIdentity } from
 import type { AgentView, MonsterView, PlayerView } from "../host-adapter.js";
 import { key, neighbours, steps, type Loc } from "../grid.js";
 import type { Terrain } from "../terrain.js";
-import { shownName } from "../town/needs.js";
+import { poisonCures, shownName } from "../town/needs.js";
 import type { CastableSpell } from "./pack.js";
 import { starvationDamage } from "./pack.js";
 import { neverMoves, standingOnHarm } from "../map.js";
@@ -11,7 +11,8 @@ import type { Persona } from "../persona/persona.js";
 /** Missing lore warrants a population prior, not the strongest unseen attack. */
 function meleePrior(monster: MonsterView): number {
   if (monster.raceFlags.includes("UNIQUE")) return roundEstimate(monster.level);
-  if (monster.level === 0) return ["f", "r", "R", "c", "S", "C"].includes(monster.glyph ?? "") ? 1 : 2;
+  if (monster.glyph === "p") return Math.max(TOWN_ROUND, roundEstimate(monster.level));
+  if (monster.level === 0) return monster.glyph === "p" ? TOWN_ROUND : ["f", "r", "R", "c", "S", "C"].includes(monster.glyph ?? "") ? 1 : 2;
   if (monster.level <= 2 && (monster.raceFlags.includes("ANIMAL") || ["f", "r", "R", "c", "S", "C"].includes(monster.glyph ?? ""))) return 1 + monster.level;
   if (monster.level <= 2) return 2 + 2 * monster.level;
   return roundEstimate(monster.level);
@@ -73,7 +74,7 @@ export function roundEstimate(level: number): number {
  * most townspeople beg, touch or steal, so the dungeon's level 0 figure made a
  * beggar look dangerous to a hurt priest.
  */
-export const TOWN_ROUND = 6;
+export const TOWN_ROUND = 10;
 
 /** A level 0 creature met in town, which cannot follow the character far and cannot hit hard. */
 export function townsperson(monster: Creature, depth: number): boolean {
@@ -310,13 +311,19 @@ export function meleeMoments(view: AgentView, monster: MonsterView, quantile = 0
     let ceiling = 0;
     const outcomes = new Map<number, number>([[0, 1 - hit]]);
     for (const [x, p] of law) {
-      const damage = blow.effect === "NONE" ? 0 : blow.effect === "HURT" || blow.effect === "SHATTER" ? armorDamage(x, player.ac)
+      const direct = blow.effect === "NONE" ? 0 : blow.effect === "HURT" || blow.effect === "SHATTER" ? armorDamage(x, player.ac)
         : ["ACID", "ELEC", "FIRE", "COLD", "POISON"].includes(blow.effect)
           ? Math.max(phys === false ? 0 : armorDamage(x, player.ac + 50), resistedDamage(x, ({ ELEC: "electricity", POISON: "poison" }[blow.effect] ?? blow.effect.toLowerCase()), player, stats)) : x;
-      first += p * damage;
-      second += p * damage * damage;
-      ceiling = Math.max(ceiling, damage);
-      outcomes.set(damage, (outcomes.get(damage) ?? 0) + hit * p);
+      /* A poison blow adds 5 + randint1(rlev) turns even if its creature dies. */
+      const poisoned = blow.effect === "POISON" && resistedDamage(9, "poison", player, stats) >= 9;
+      const durations = poisoned ? poisonCures(view) > 0 ? [1] : Array.from({ length: Math.max(1, monster.level) }, (_, index) => 6 + index) : [0];
+      for (const duration of durations) {
+        const damage = direct + duration;
+        first += p * damage / durations.length;
+        second += p * damage * damage / durations.length;
+        ceiling = Math.max(ceiling, damage);
+        outcomes.set(damage, (outcomes.get(damage) ?? 0) + hit * p / durations.length);
+      }
     }
     mean += hit * first;
     variance += hit * second - (hit * first) ** 2;
@@ -372,7 +379,8 @@ function attackFacts(view: AgentView, monster: MonsterView, stats: ReturnType<No
   }, 0);
   const magic = /\bmay (?:breathe|cast spells)\b/i.test(text) || spellFlags.length > 0;
   const spells = [...text.matchAll(/([^().]*?)\((\d+)\)/g)];
-  let ranged = magic ? Math.max(spells.length === 0 ? roundEstimate(monster.level) : 0, ...spells.map((spell) => resistedDamage(Number(spell[2]), spell[1]!, player, stats))) : 0;
+  const damagingMagic = magic && (spellFlags.length === 0 || spellFlags.some((flag) => !HARMLESS_SPELLS.has(flag) && flag !== "DRAIN_MANA"));
+  let ranged = damagingMagic ? Math.max(spells.length === 0 ? roundEstimate(monster.level) : 0, ...spells.map((spell) => resistedDamage(Number(spell[2]), spell[1]!, player, stats))) : 0;
   const learned = meleeMoments(view, monster, quantile);
   if (learned !== null) melee = expectation ? learned.mean : quantile === undefined ? learned.upper : learned.plausible;
   else if (expectation) melee = blows.length === 0 ? melee / 2 : blows.reduce((sum, blow) => sum + Number(blow[2]) * (Number(blow[3]) + 1) / 2, 0);
@@ -387,12 +395,16 @@ function attackFacts(view: AgentView, monster: MonsterView, stats: ReturnType<No
     ranged *= mix.spell + mix.innate;
     if (spells.length === 0) ranged /= 2;
   }
+  const poisoning = blows.some((blow) => /\bpoison\w*/i.test(blow[1]!));
+  if (!monster.raceFlags.includes("NEVER_BLOW") && poisoning && resistedDamage(9, "poison", player, stats) >= 9 && poisonCures(view) === 0 && learned === null) {
+    melee += 5 + Math.max(1, monster.level);
+  }
   const flags = player.objectFlags;
   const effects = monster.knownCombat?.blows.map((b) => b.effect) ?? [];
   const status = (/\b(?:paraly[sz]|hold)\w*\b/i.test(text) || spellFlags.includes("HOLD") || effects.includes("PARALYZE")) && !flags.includes("FREE_ACT") ? 150
     : (/\bconfus\w*\b/i.test(text) || spellFlags.includes("CONF") || effects.includes("CONFUSE")) && !flags.includes("PROT_CONF") ? 10
       : spellFlags.includes("SLOW") ? 5 : 0;
-  return { melee, ranged, status, uncertain: (learned === null ? blows.length === 0 : learned.uncertain) || (magic && spells.length === 0) || monster.asleep || !monster.visible, bolt: (/\b(?:bolts?|missiles?|arrows?|shots?)\b/i.test(text) || spellFlags.some((flag) => /^(?:BO_|ARROW|SHOT|MISSILE)/.test(flag))) && !/\bbreathe|\bball|\bstorm/i.test(text) && !spellFlags.some((flag) => /^(?:BR_|BA_)/.test(flag)) };
+  return { melee, ranged, status, uncertain: (learned === null ? blows.length === 0 : learned.uncertain) || (damagingMagic && spells.length === 0) || monster.asleep || !monster.visible, bolt: (/\b(?:bolts?|missiles?|arrows?|shots?)\b/i.test(text) || spellFlags.some((flag) => /^(?:BO_|ARROW|SHOT|MISSILE)/.test(flag))) && !/\bbreathe|\bball|\bstorm/i.test(text) && !spellFlags.some((flag) => /^(?:BR_|BA_)/.test(flag)) };
 }
 
 function rangedPath(view: AgentView, from: Loc, to: Loc, bolt: boolean, monsters: readonly MonsterView[], openedDoor?: Loc): { clear: boolean; uncertain: boolean } {

@@ -269,7 +269,7 @@ describe("inherited class wariness", () => {
     expect(familyAfterDeath(emptyFamilyFlourishes(), run, w.view, parent()).superstitions).toEqual([potionWariness]);
   });
 
-  it("changes the chosen unknown use according to the heir's persona", () => {
+  it("keeps inherited wariness inside the scroll destination gate", () => {
     for (const curious of [false, true]) {
       const w = world({ map: MAP, player: { hp: 2, maxHp: 30 }, pack: ["a Smoky Potion", SCROLL] });
       const persona = parent();
@@ -277,10 +277,11 @@ describe("inherited class wariness", () => {
       const run = { ...emptyFlourishes(), superstitions: [potionWariness] };
       const p = createGoalPlanner({ cfg: defaultCfg(), terrain: w.terrain, log: () => {}, persona, reflex: false, flourishes: () => run });
       const q = asked(p.ask(w.view));
-      expect(q.context.offers.map((o) => o.goal)).toEqual(expect.arrayContaining(["quaff_unknown", "read_unknown"]));
+      expect(q.context.offers.map((o) => o.goal)).toContain("quaff_unknown");
+      expect(q.context.offers.map((o) => o.goal)).not.toContain("read_unknown");
       const choice = p.choose({ goal: { type: "choice", choice: "quaff_unknown", confidence: 1, probabilities: { quaff_unknown: 0.6, read_unknown: 0.4 } } }, q.context, w.view);
       if (!("plan" in choice)) throw new Error("expected an unknown use");
-      expect(choice.plan.step(w.view, w.act)?.code).toBe(curious ? "quaff" : "read");
+      expect(choice.plan.step(w.view, w.act)?.code).toBe(curious ? "quaff" : "rest");
     }
   });
 
@@ -301,7 +302,7 @@ describe("inherited class wariness", () => {
     expect(careful).toMatchObject({ heal: 0.2, phase: 0.15 });
     cautious.toggles.inheritedSuperstitions = false;
     expect(nudgeWariness(dist, run, w.view, cautious)).toEqual(dist);
-    const kit = suppliedWorld({ map: MAP, player: { hp: 10, maxHp: 60 }, monsters: [{ grid: { x: 3, y: 1 }, level: 4 }] });
+    const kit = suppliedWorld({ map: ["#####", "##@.#", "#####"], player: { hp: 10, maxHp: 60 }, monsters: [{ grid: { x: 3, y: 1 }, level: 4 }] });
     const p = createGoalPlanner({ cfg: defaultCfg(), terrain: kit.terrain, log: () => {}, persona: parent(), reflex: false, flourishes: () => run });
     const q = asked(p.ask(kit.view));
     const choice = p.choose({ goal: { type: "choice", choice: "heal", confidence: 1, probabilities: { heal: 1 } } }, q.context, kit.view);
@@ -335,7 +336,7 @@ describe("lessons of the dark", () => {
   });
 
   it("keeps the survival basket ahead of the extra fuel target", () => {
-    const w = world({ map: ["@"], player: { depth: 0, light: 0 } });
+    const w = world({ map: ["@"], player: { depth: 0, level: 6, light: 0 } });
     const needs = supplyNeeds(w.view, readPack(w.view), parent(), true);
     expect(needs.find((n) => n.kind === "light")?.want).toBe(3);
     expect(basketNeeds(w.view, needs).find((n) => n.kind === "light")?.want).toBe(2);
@@ -343,7 +344,7 @@ describe("lessons of the dark", () => {
 
   it.each([false, true])("buys an actual extra fuel unit for a lantern: %s", (lantern) => {
     const wareName = lantern ? "a Flask of Oil" : "a Wooden Torch";
-    const w = world({ map: ["@G"], player: { depth: 0 }, worn: [lantern ? "a Lantern (7500 turns)" : "a Wooden Torch (5000 turns)"],
+    const w = world({ map: ["@G"], player: { depth: 0, level: 6 }, worn: [lantern ? "a Lantern (7500 turns)" : "a Wooden Torch (5000 turns)"],
       pack: ["6 Potions of Cure Light Wounds", "5 Scrolls of Phase Door", "5 Rations of Food", "2 Wooden Torches (5000 turns)", "15 Flasks of Oil"] });
     w.moveTo({ x: 1, y: 0 });
     w.setStores([{ feat: 6, featName: "General Store", isHome: false, owner: { name: "Shopkeeper", purse: 1000 },
@@ -465,7 +466,7 @@ describe("favoured grounds", () => {
     expect(nudgeGrounds(dist, offers, memories, strong.view, p, 0.5)).toEqual(dist);
   });
 
-  it("changes a close planner choice while the readiness gate still removes descent", () => {
+  it("keeps family preferences within the shallow owner's selected activities", () => {
     const w = ready();
     const p = parent();
     p.sliders.strength = 0;
@@ -474,10 +475,10 @@ describe("favoured grounds", () => {
     p.sliders.lawchaos = 0;
     const planner = createGoalPlanner({ cfg: defaultCfg(), terrain: w.terrain, log: () => {}, persona: p, reflex: false, flourishes: () => memories });
     const q = asked(planner.ask(w.view));
-    expect(q.context.offers.map((o) => o.goal)).toEqual(expect.arrayContaining(["explore", "descend"]));
-    expect(planner.choose({ goal: { type: "choice", choice: "explore", confidence: 0.51, probabilities: { descend: 0.49, explore: 0.51 } } }, q.context, w.view)).toMatchObject({ plan: { label: "take the stairs down" } });
+    expect(q.context.offers.map((o) => o.goal)).toEqual(["explore"]);
+    expect(planner.choose({ goal: { type: "choice", choice: "explore", confidence: 0.51, probabilities: { descend: 0.49, explore: 0.51 } } }, q.context, w.view)).toMatchObject({ plan: { label: "explore" } });
     expect(q.request.state["persona"]).toHaveProperty("family");
-    w.setPlayer({ maxLevel: 1, maxHp: 15 });
+    w.setPlayer({ level: 1, maxLevel: 1, hp: 15, maxHp: 15 });
     expect(asked(planner.ask(w.view)).context.offers.map((o) => o.goal)).not.toContain("descend");
   });
 });

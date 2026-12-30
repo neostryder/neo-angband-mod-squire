@@ -71,6 +71,8 @@ export interface Reflex<C> {
 
 /** The game-specific half of the brain: what to ask, and what an answer means. */
 export interface Planner<C> {
+  observe?(view: AgentView): void;
+  death?(view?: AgentView): void;
   recover?(view: AgentView, reason: string): Reflex<C>;
   /** Recovery runs before goals, pending answers and plan triggers can keep the controller idle. */
   watchdog?(view: AgentView, decision: boolean): Reflex<C> | null;
@@ -208,6 +210,7 @@ type State<C> =
 
 export interface Brain {
   readonly controller: AgentController;
+  death?(view?: AgentView): void;
   /** The state name, for tests and the dashboard. */
   state(): "idle" | "asking" | "running" | "waiting" | "stopped";
   /** Why Squire stopped, or null while it is still playing. */
@@ -223,6 +226,7 @@ export interface Brain {
 export function createBrain<C>(deps: BrainDeps<C>): Brain {
   const { backend, planner, tally } = deps;
   let state: State<C> = { kind: "idle" };
+  let prepared = false;
   /* The settled result of the request in flight, picked up on the next call. */
   let landed: { readonly result: AskResult; readonly question: Question<C>; readonly token: Token | null; readonly epoch: number | null } | null = null;
   /* Counts the questions sent, so an answer to one that `drop` forgot is ignored when it lands. */
@@ -334,6 +338,7 @@ export function createBrain<C>(deps: BrainDeps<C>): Brain {
       });
       state = { kind: "running", plan: question.plan, run: newRun(view) };
       runningStatus(question.plan);
+      prepared = true;
       return null;
     }
 
@@ -342,6 +347,7 @@ export function createBrain<C>(deps: BrainDeps<C>): Brain {
       if ("handBack" in choice) return stopWith(choice.handBack, view);
       state = { kind: "running", plan: choice.plan, run: newRun(view) };
       runningStatus(choice.plan);
+      prepared = true;
       return null;
     }
     const token = deps.token();
@@ -427,6 +433,7 @@ export function createBrain<C>(deps: BrainDeps<C>): Brain {
   }
 
   const advance: AgentController = (view, act) => {
+    planner.observe?.(view);
     if (view.player?.().dead === true || view.player?.().winner === true) return state.kind === "stopped" ? null : stopWith(view.player().dead ? "The character has died." : "The character has won.", view);
     if (state.kind === "stopped") return null;
     const urgent = recoveryPending;
@@ -549,7 +556,19 @@ export function createBrain<C>(deps: BrainDeps<C>): Brain {
   };
 
   const controller: AgentController = (view, act) => {
-    const command = advance(view, act);
+    prepared = false;
+    let command = advance(view, act);
+    if (command === null && prepared && state.kind === "running") {
+      /* A synchronous decision already has everything needed to spend this tick. */
+      command = state.plan.step(view, act);
+      if (command !== null) {
+        emptyDecisions = 0;
+        state.run.commands += 1;
+        state.run.issuedAt = deps.gauge?.(view).turn ?? null;
+        state.run.issuedCode = command.code;
+        state.run.issuedDepth = deps.gauge?.(view).depth ?? null;
+      }
+    }
     if (command === null && state.kind !== "stopped") {
       const reason = recoveryPending ?? (state.kind === "asking" ? "the decision request is pending; the watchdog remains active" : state.kind === "running" ? "the next plan is ready to execute on the next tick" : state.kind === "waiting" ? "the retry deadline is pending; the watchdog remains active" : "the planner has no running action");
       deps.log(`controller issued no command: ${reason}.`);
@@ -559,6 +578,7 @@ export function createBrain<C>(deps: BrainDeps<C>): Brain {
 
   return {
     controller,
+    death: (view) => planner.death?.(view),
     state: () => state.kind,
     stoppedBecause: () => (state.kind === "stopped" ? state.message : null),
     noOpGoals: () => ({ last100: noOpHistory.filter(Boolean).length, consecutive: emptyDecisions }),

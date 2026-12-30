@@ -10,7 +10,7 @@
 
 import type { AgentCommand, AgentController, AgentView, ControllerKeyAnswer, ControllerKeyPress } from "@rpgm-tools/neo-angband-core";
 import type { Api2Host } from "./api2/host.js";
-import { ask, JEV, JEV_KEY_VARIABLES, type Backend, type NetLike } from "./brain/backend.js";
+import { ask, createBackendClient, JEV, JEV_KEY_VARIABLES, type Backend, type NetLike } from "./brain/backend.js";
 import { keyReady, type SecretsLike } from "./brain/boot.js";
 import { createBrain, outcomeLine, type Brain, type DecisionRecord, type PlanEnd, type Token } from "./brain/brain.js";
 import type { DecisionContext } from "./brain/context.js";
@@ -38,7 +38,7 @@ import type { Instruction } from "./orders/types.js";
 import type { Answer, SystemOneRequest } from "./brain/systemone.js";
 import { activePersona, backendFor, backstoryBudget, confidenceFloor, readConfig, stateBudget, writeConfig, type SquireConfig } from "./config.js";
 import { indexedDbStore, type KvStore } from "./memory/kv.js";
-import { createDecisionLog, type LoggedDecision } from "./memory/log.js";
+import { createDecisionLog, writeRecord, type LoggedDecision } from "./memory/log.js";
 import { markRollOn, sessionMarks, takeRollOn } from "./birth.js";
 import { dreadedRaces } from "./learning/lessons.js";
 import { feelingLine, feelingLog, remembered, settle, settledLine, type Feeling } from "./learning/grudges.js";
@@ -245,6 +245,7 @@ export function resetRuntime(): void {
 
 export function createRuntime(host: SquireHost, options: { readonly store?: KvStore; readonly now?: () => number } = {}): Runtime {
   const now = options.now ?? (() => Date.now());
+  const backendClient = createBackendClient(now, (line) => host.log(line));
   const store = options.store ?? indexedDbStore("neo-angband-squire");
   let config = readConfig(host.prefs?.get());
   const stored = readCharacter(host.characterStore?.get());
@@ -473,10 +474,12 @@ export function createRuntime(host: SquireHost, options: { readonly store?: KvSt
       const trimmed = value.trim();
       if (trimmed === "") {
         await net.secrets.delete("jev");
+        backendClient.reset();
         return "The Jev key is removed.";
       }
       const result = await net.secrets.set("jev", trimmed, { hosts: [new URL(JEV.url).host] });
       if (!result.ok) return result.problem ?? "The key could not be stored.";
+      backendClient.reset();
       return net.secrets.storage === "page"
         ? "The key is saved in this browser's storage, where other mods in the page could read it. The desktop app keeps it encrypted instead."
         : "The key is saved, encrypted by your operating system.";
@@ -486,6 +489,7 @@ export function createRuntime(host: SquireHost, options: { readonly store?: KvSt
       if (net === undefined) return "This version of the game cannot read keys for mods.";
       if (net.transport !== "relay") return "Reading a key from the environment works only in the desktop app.";
       const read = await net.secrets.fromEnv("jev", JEV_KEY_VARIABLES, { hosts: [new URL(JEV.url).host] });
+      if (read.ok) backendClient.reset();
       return read.ok ? "Squire will use the key from your environment." : read.problem;
     },
     async hasJevKey() {
@@ -527,7 +531,7 @@ export function createRuntime(host: SquireHost, options: { readonly store?: KvSt
           failure: { kind: "not-allowed" as const, message: "No model server is set up.", retryable: false },
         });
       }
-      return ask(net, backend, request, now);
+      return backendClient.send(net, backend, request);
     },
     tally: () => tally,
     onDecision(listener) {
@@ -950,6 +954,7 @@ export function createRuntime(host: SquireHost, options: { readonly store?: KvSt
       backend: backendFor(config) ?? JEV,
       rulesOnly: !modelReady,
       planner: createGoalPlanner({
+        kills: () => Object.values(character.kills).reduce((sum, count) => sum + count, 0),
         now,
         decisionMemory,
         cfg,
@@ -999,6 +1004,7 @@ export function createRuntime(host: SquireHost, options: { readonly store?: KvSt
       backend,
       rulesOnly,
       planner: createGoalPlanner({
+        kills: () => Object.values(character.kills).reduce((sum, count) => sum + count, 0),
         now,
         decisionMemory,
         cfg,
@@ -1116,11 +1122,29 @@ export function createRuntime(host: SquireHost, options: { readonly store?: KvSt
     self.saveConfig({ ...config, spend: { day, usd: tally.todayUsd(t) } });
   }
 
+  const finishedRuns = new Set<string>();
+  const ignoredRuns = new Set<string>();
   host.character?.onRunEnd?.((report) => {
     void finishRun(report);
   });
 
   async function finishRun(report: RunReportLike): Promise<void> {
+    const identity = host.character?.key() ?? null;
+    const signature = JSON.stringify([report.key ?? character.runId, report.turn, report.endedAt, report.outcome]);
+    const mismatch = report.key != null && identity !== null && report.key !== identity || report.key == null && lastView !== null && !lastView.player().dead &&
+      (report.turn < lastView.turn() || report.race !== lastView.player().race || report.cls !== lastView.player().cls);
+    const reason = mismatch ? "character-key-mismatch" : finishedRuns.has(signature) ? "duplicate" : null;
+    if (reason !== null) {
+      const ignored = `${signature}:${reason}`;
+      if (!ignoredRuns.has(ignored)) {
+        ignoredRuns.add(ignored);
+        writeRecord(host.log, { event: "run-end-ignored", id: signature, key: report.key ?? null, turn: report.turn, reason });
+      }
+      return;
+    }
+    finishedRuns.add(signature);
+    writeRecord(host.log, { event: "character-end", id: signature, key: report.key ?? identity, turn: report.turn, depth: report.depth, outcome: report.outcome });
+    if (report.outcome === "death") brain?.death?.(lastView ?? undefined);
     const passable = passableAims(strategy.ranked());
     strategy.reset();
     const creeds = orders.creeds();
@@ -1129,6 +1153,7 @@ export function createRuntime(host: SquireHost, options: { readonly store?: KvSt
     persistSpend();
     const blamed = report.outcome === "death" ? await journal.died(log.records(), report.cause, lastView) : null;
     await log.flush();
+    if (identity !== null && host.character?.key() !== identity) return;
     const persona = character.persona ?? activePersona(config) ?? defaultPersona();
     /* A character can die nameless; its line still needs a name to be found by. */
     /* A blank lineage, saved by an earlier version, falls back like a missing one. */

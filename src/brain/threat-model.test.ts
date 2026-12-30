@@ -45,6 +45,17 @@ describe("snapshot threat reuse", () => {
 });
 
 describe("round 8 early creature damage", () => {
+  it("keeps an unknown human's damage above the animal prior and replaces it with learned harmless blows", () => {
+    const w = world({ map: ["#####", "#.@.#", "#####"], player: { depth: 0, hp: 12, maxHp: 12 },
+      monsters: [{ grid: { x: 3, y: 1 }, glyph: "p", race: "mean-looking mercenary", level: 0 }] });
+    expect(forecastExposure(w.view).upper).toBe(9);
+    w.setMonsters([{ grid: { x: 3, y: 1 }, glyph: "C", race: "scruffy little dog", level: 0 }]);
+    expect(forecastExposure(w.view).upper).toBe(1);
+    w.setMonsters([{ grid: { x: 3, y: 1 }, glyph: "p", race: "beggar", level: 0,
+      knownCombat: { blows: [{ method: "BEG", effect: "NONE", damage: null }], averageHp: null, health: "unhurt", status: [], spellFrequency: null, innateFrequency: null } }]);
+    expect(forecastExposure(w.view).upper).toBe(0);
+  });
+
   const races = ["filthy street urchin", "scruffy little dog", "scrawny cat", "village idiot", "blubbering idiot", "mean-looking mercenary", "mangy-looking leper", "rock lizard", "giant white mouse"];
 
   it.each([0, 1, 2])("does not invent lethal damage from unseen blows at DL%i", (depth) => {
@@ -563,4 +574,23 @@ describe("combat sense", () => {
     expect(choice.plan.step(castWorld.view, castWorld.act)).toMatchObject({ code: "cast", args: { spell: 1 } });
     expect(aimed).toEqual([{ x: 5, y: 1 }]);
   });
+});
+
+
+it("keeps an unknown low-level human above the nuisance prior", () => {
+  const w = world({ map: ["#####", "#.@.#", "#####"], player: { depth: 2, hp: 16, maxHp: 16 },
+    monsters: [{ grid: { x: 3, y: 1 }, race: "soldier", glyph: "p", level: 2 }] });
+  expect(forecastExposure(w.view).upper).toBeGreaterThanOrEqual(12);
+  w.setMonsters([{ grid: { x: 3, y: 1 }, race: "acolyte", glyph: "p", level: 2,
+    knownCombat: { blows: [{ method: "HIT", effect: "HURT", damage: { base: 0, dice: 1, sides: 5, mBonus: 0 } }],
+      averageHp: 18, health: "unhurt", status: [], spellFrequency: null, innateFrequency: null } }]);
+  expect(forecastExposure(w.view).upper).toBeLessThanOrEqual(5);
+});
+
+
+it("does not turn a learned mana drain into HP damage away from the eye", () => {
+  const w = world({ map: ["########", "#.@...e#", "########"],
+    monsters: [{ grid: { x: 6, y: 1 }, race: "radiation eye", level: 3, raceFlags: ["NEVER_MOVE"], spellFlags: ["DRAIN_MANA"], knownSpellFlags: ["DRAIN_MANA"] }],
+    monsterRecall: () => "It can gaze to reduce strength (1d6). It may cast spells which drain mana." });
+  expect(incomingDamage(w.view, undefined, 1, w.terrain).damage).toBe(0);
 });

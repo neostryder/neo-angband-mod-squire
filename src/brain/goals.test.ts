@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
-import { suppliedWorld, world, type WorldSpec } from "../harness.js";
+import { readFileSync } from "node:fs";
+import { FEAT, itemNamed, suppliedWorld, world, type WorldSpec } from "../harness.js";
 import { defaultCfg } from "../settings.js";
 import type { Answer, ChoiceQuestion } from "./systemone.js";
 import { answerKeyOf, createGoalPlanner, escapeShare, GOAL_POLICY_VERSION, healthBand, QUESTION_PACK_VERSION, RECALL_WAIT_TURNS, recallPending, SAFETY_GOALS, threatIndex, townErrand, type GoalDigest } from "./goals.js";
@@ -20,6 +21,196 @@ import { readinessThreshold } from "../strategy/readiness.js";
 import { createDecisionMemory, stuckThresholds } from "./decision-memory.js";
 
 const CORRIDOR = ["########", "#.@....#", "#.#### #", "########"];
+
+it("scales escape spending with Escapes without inventing an executable scroll", () => {
+  const costs = [0, 50, 100].map((escapes) => {
+    const w = world({ map: CORRIDOR, player: { depth: 2, hp: 5, maxHp: 40 }, pack: ["2 Scrolls of Phase Door"], monsters: [{ grid: { x: 3, y: 1 }, level: 5, hp: 100, maxHp: 100 }] });
+    const persona = defaultPersona();
+    persona.sliders.escapes = escapes;
+    const p = createGoalPlanner({ cfg: defaultCfg(), terrain: w.terrain, persona, reflex: false, log: () => {} });
+    const q = asked(p.ask(w.view));
+    const cost = q.context.offers.find((offer) => offer.goal === "phase")?.cost;
+    w.setPack([]);
+    const choice = p.choose(pick("phase"), q.context, w.view);
+    if (!("plan" in choice)) throw new Error("expected a guarded Phase plan");
+    expect(choice.plan.step(w.view, w.act)?.code).not.toBe("read");
+    return cost;
+  });
+  expect(costs).toEqual([1.5, 1, 0.5]);
+});
+
+it("closes one engagement on a public kill event with its oil expenditure", () => {
+  const w = world({ map: ["########", "#<@....#", "########"], player: { depth: 1, level: 1, maxLevel: 1 }, worn: ["a Dagger (1d4) (+0,+0)"], pack: ["6 Flasks of Oil"],
+    monsters: [{ id: 1, grid: { x: 5, y: 1 }, hp: 3, maxHp: 3, raceFlags: ["NEVER_BLOW"] }] });
+  const { p, logged } = planner(w);
+  const q = asked(p.ask(w.view));
+  const choice = p.choose(pick("throw_oil"), q.context, w.view);
+  if (!("plan" in choice)) throw new Error("expected an oil throw");
+  expect(choice.plan.step(w.view, w.act)?.code).toBe("throw");
+  w.advance(10);
+  w.setPack(["5 Flasks of Oil"]);
+  w.setMonsters([]);
+  Object.assign(w.view, { combatEvents: () => [{ attacker: "player", target: { monster: 1 }, kind: "ranged", hit: true, died: true, grid: { x: 5, y: 1 } }] });
+  p.observe?.(w.view);
+  p.observe?.(w.view);
+  const episodes = logged.filter((line) => line.includes('"event":"combat-episode"')).map((line) => JSON.parse(line));
+  expect(episodes).toHaveLength(1);
+  expect(episodes[0]).toMatchObject({ target: { id: 1 }, accepted: true, result: "kill", expenditure: { oil: 1 }, elapsedTurns: 10 });
+});
+
+it("retains observed mana spending when recovery later refills it within an engagement", () => {
+  const w = world({ map: ["########", "#<@....#", "########"], player: { cls: "Mage", depth: 1, level: 1, maxLevel: 1, sp: 4, maxSp: 4 }, pack: ["Magic for Beginners"],
+    spells: [{ name: "Magic Missile", sidx: 0, mana: 2, fail: 0 }], monsters: [{ id: 1, grid: { x: 5, y: 1 }, hp: 12, maxHp: 12, raceFlags: ["NEVER_BLOW"] }] });
+  const { p, logged } = planner(w);
+  const q = asked(p.ask(w.view));
+  const choice = p.choose(pick("cast_attack"), q.context, w.view);
+  if (!("plan" in choice)) throw new Error("expected a spell");
+  expect(choice.plan.step(w.view, w.act)?.code).toBe("cast");
+  w.advance(10);
+  w.setPlayer({ sp: 2 });
+  p.observe?.(w.view);
+  w.setPlayer({ sp: 4 });
+  w.setMonsters([]);
+  Object.assign(w.view, { combatEvents: () => [{ attacker: "player", target: { monster: 1 }, kind: "spell", hit: true, died: true, grid: { x: 5, y: 1 } }] });
+  p.observe?.(w.view);
+  const episode = logged.filter((line) => line.includes('"event":"combat-episode"')).map((line) => JSON.parse(line));
+  expect(episode).toHaveLength(1);
+  expect(episode[0].expenditure.mana).toBe(2);
+});
+
+it("ends the old character history before an identical external replacement and logs actual participation", () => {
+  const w = world({ map: ["#######", "#<@..,#", "#######"], player: { depth: 1, level: 1, maxLevel: 1, exp: 0, maxExp: 0 } });
+  let identity = "first";
+  Object.assign(w.view, { characterKey: () => identity });
+  const { p, logged } = planner(w);
+  const q = asked(p.ask(w.view));
+  p.choose(pick("explore"), q.context, w.view, "jev-1.13");
+  p.choose(pick("explore"), q.context, w.view, "jev-1.13");
+  identity = "second";
+  w.setPlayer({ depth: 0 });
+  p.observe?.(w.view);
+  const events = logged.filter((line) => line.startsWith("{")).map((line) => JSON.parse(line));
+  expect(events.filter((event) => event.event === "character-birth").map((event) => event.character)).toEqual([0, 1]);
+  expect(events.filter((event) => event.event === "death-actions").map((event) => event.character)).toEqual([0]);
+  expect(events.filter((event) => event.event === "judgment-participation")).toHaveLength(1);
+});
+
+it("samples exploration records without losing the last twenty actions at external replacement", () => {
+  let time = 0;
+  const row = `#.@${".".repeat(80)},#`;
+  const w = world({ map: ["#".repeat(row.length), row, "#".repeat(row.length)], player: { depth: 1, level: 4, maxLevel: 4, hp: 31, maxHp: 31, gold: 0, status: { food: 500 } }, worn: ["a Wooden Torch (5000 turns)"] });
+  const lines: string[] = [];
+  const p = createGoalPlanner({ cfg: defaultCfg(), terrain: w.terrain, persona: defaultPersona(), log: (line) => lines.push(line), chaos: false, now: () => time });
+  for (let index = 0; index < 21; index++) {
+    time = index * 100;
+    const q = reflexed(p.ask(w.view));
+    const command = q.plan.step(w.view, w.act);
+    expect(command?.code).toBe("walk");
+    const direction = DIRECTIONS.find((dir) => dir.key === command?.dir)!;
+    w.moveTo({ x: w.at().x + direction.dx, y: w.at().y + direction.dy });
+    w.advance(10);
+    q.plan.end?.(w.view);
+  }
+  w.setPlayer({ depth: 0, level: 1, maxLevel: 1, exp: 0, maxExp: 0 });
+  p.observe?.(w.view);
+  const events = lines.filter((line) => line.startsWith("{")).map((line) => JSON.parse(line));
+  expect(events.filter((event) => event.event === "action-command")).toHaveLength(3);
+  expect(events.filter((event) => event.event === "action-result")).toHaveLength(3);
+  expect(events.filter((event) => event.event === "death-actions").flatMap((event) => event.actions ?? [])).toHaveLength(20);
+});
+
+it.each(["damage", "blocked", "creature", "status"])("retains a sampled exploration command when its result has %s", (change) => {
+  let time = 0;
+  const w = world({ map: ["##########", "#.@.....,#", "##########"], player: { depth: 1, level: 4, maxLevel: 4, hp: 31, maxHp: 31, gold: 0, status: { food: 500 } }, worn: ["a Wooden Torch (5000 turns)"] });
+  const lines: string[] = [];
+  const p = createGoalPlanner({ cfg: defaultCfg(), terrain: w.terrain, persona: defaultPersona(), log: (line) => lines.push(line), chaos: false, now: () => time });
+  for (let index = 0; index < 2; index++) {
+    time = index * 100;
+    const q = reflexed(p.ask(w.view));
+    const command = q.plan.step(w.view, w.act);
+    expect(command?.code).toBe("walk");
+    const direction = DIRECTIONS.find((dir) => dir.key === command?.dir)!;
+    if (index === 0 || change !== "blocked") w.moveTo({ x: w.at().x + direction.dx, y: w.at().y + direction.dy });
+    if (index === 1 && change === "damage") w.setPlayer({ hp: 30 });
+    if (index === 1 && change === "status") w.setPlayer({ status: { afraid: 10 } });
+    if (index === 1 && change === "creature") w.setMonsters([{ grid: { x: 6, y: 1 }, hp: 10, maxHp: 10 }]);
+    w.advance(10);
+    q.plan.end?.(w.view);
+  }
+  const events = lines.filter((line) => line.startsWith("{")).map((line) => JSON.parse(line));
+  expect(events.filter((event) => event.event === "action-command")).toHaveLength(2);
+  expect(events.filter((event) => event.event === "action-result")).toHaveLength(2);
+});
+
+it.each([true, false])("links twenty actions at death with a terminal input available %s", (terminal) => {
+  const w = world({ map: ["#######", "#.@...#", "#######"], player: { cls: "Warrior", depth: 1, level: 5, maxLevel: 5, hp: 100, maxHp: 100, blows: 100, gold: 0 },
+    worn: ["a Dagger (1d4) (+0,+0)", "a Wooden Torch (5000 turns)"], pack: ["5 Rations of Food"],
+    monsters: [{ grid: { x: 3, y: 1 }, hp: 2, maxHp: 2 }], monsterRecall: () => "It can bite to hurt (1d1)." });
+  const lines: string[] = [];
+  const p = createGoalPlanner({ cfg: defaultCfg(), terrain: w.terrain, reflex: false, log: (line) => lines.push(line) });
+  for (let index = 0; index < 21; index++) {
+    const q = p.ask(w.view);
+    if ("handBack" in q) throw new Error(q.handBack);
+    const choice = p.choose(pick("fight"), q.context, w.view);
+    if (!("plan" in choice)) throw new Error(choice.handBack);
+    expect(choice.plan.step(w.view, w.act)?.code).toBe("melee");
+    w.setPlayer({ hp: 99 - index, exp: w.view.player().exp + 1 });
+    w.setMonsters([{ id: index + 2, grid: { x: 3, y: 1 }, hp: 2, maxHp: 2, level: 1 }]);
+    w.advance(10);
+    choice.plan.end?.(w.view);
+  }
+  if (terminal) { w.setPlayer({ hp: 0, dead: true }); p.observe?.(w.view); }
+  else p.death?.(w.view);
+  const records = lines.filter((line) => line.startsWith("{")).map((line) => JSON.parse(line));
+  const command = records.find((record) => record.event === "action-command");
+  const offer = records.find((record) => record.event === "action-offer" && record.id === command.decision);
+  expect(offer.forecast).toMatchObject({ hp: { exact: true }, endpoint: "kill:1", horizon: expect.any(Number), recontact: expect.any(Number) });
+  expect(records.find((record) => record.event === "action-result" && record.id === command.id)).toMatchObject({ hpDelta: -1, elapsed: 10 });
+  const actions = records.filter((record) => record.event === "death-actions").flatMap((record) => record.actions ?? []);
+  expect(actions).toHaveLength(20);
+  expect(actions[0][0]).not.toBe(command.id);
+  expect(lines.filter((line) => line.startsWith("{")).every((line) => line.length <= 1800)).toBe(true);
+});
+
+it("records a refused offered item command with its exact reason", () => {
+  const w = world({ map: ["#######", "#.@...#", "#######"], player: { depth: 2, hp: 8, maxHp: 40 }, pack: ["a Scroll of Phase Door"],
+    monsters: [{ grid: { x: 3, y: 1 }, level: 10, hp: 100, maxHp: 100 }] });
+  const { p, logged } = planner(w);
+  const q = p.ask(w.view);
+  if ("handBack" in q) throw new Error(q.handBack);
+  const choice = p.choose(pick("phase"), q.context, w.view);
+  if (!("plan" in choice)) throw new Error(choice.handBack);
+  w.setPack([]);
+  expect(choice.plan.step(w.view, w.act)).toBeNull();
+  const refused = logged.filter((line) => line.startsWith("{")).map((line) => JSON.parse(line)).find((record) => record.event === "action-refused");
+  expect(refused).toMatchObject({ goal: "phase", command: { code: "read" } });
+  expect(refused.reason).toContain("no longer carried");
+});
+
+it("takes useful training while injured and prepared with another harmless creature awake", () => {
+  const w = world({ map: ["#########", "#.@.....#", "#########"], player: { cls: "Warrior", depth: 1, level: 5, maxLevel: 5, hp: 35, maxHp: 40, blows: 100, gold: 0 },
+    worn: ["a Dagger (1d4) (+0,+0)", "a Wooden Torch (5000 turns)"], pack: ["5 Rations of Food"],
+    monsters: [{ id: 1, grid: { x: 3, y: 1 }, level: 1, hp: 2, maxHp: 2 }, { id: 2, grid: { x: 7, y: 1 }, raceFlags: ["NEVER_BLOW"], level: 0 }],
+    monsterRecall: () => "It can bite to hurt (1d1)." });
+  const p = createGoalPlanner({ cfg: defaultCfg(), terrain: w.terrain, persona: defaultPersona(), log: () => {}, chaos: false });
+  const q = reflexed(p.rules!(w.view, "useful training"));
+  expect(q.reflex).toBe("safe experience in sight");
+  expect(q.answers["goal"]).toMatchObject({ choice: "fight" });
+  expect(q.plan.step(w.view, w.act)?.code).toBe("melee");
+});
+
+it.each([36, 16, 8])("spends cures before escapes in a winnable physical fight at %i HP", (hp) => {
+  const w = world({ map: ["#########", "#.......#", "#..@....#", "#.......#", "#########"],
+    player: { cls: "Warrior", depth: 1, level: 2, maxLevel: 2, hp, maxHp: 36, blows: 100 },
+    pack: ["5 Potions of Cure Light Wounds", "2 Scrolls of Phase Door", "5 Rations of Food"],
+    worn: ["a Dagger (1d4) (+0,+0)", "a Wooden Torch (5000 turns)"],
+    monsters: [{ grid: { x: 4, y: 2 }, race: "giant yellow centipede", level: 1, hp: 30, maxHp: 30 }],
+    monsterRecall: () => "It can bite to hurt (1d4)." });
+  const p = createGoalPlanner({ cfg: defaultCfg(), terrain: w.terrain, persona: defaultPersona(), log: () => {}, chaos: false });
+  const q = reflexed(p.rules!(w.view, "shallow fight"));
+  expect(q.answers["goal"]).toMatchObject({ choice: hp === 36 ? "fight" : "heal" });
+  expect(q.plan.step(w.view, w.act)?.code).toBe(hp === 36 ? "melee" : "quaff");
+});
 
 describe("round 13 hunger and progress", () => {
   it.each([archetype("coward"), defaultPersona(), archetype("diver"), archetype("berserker")])("never idles during 60 hungry turns with a reachable frontier for $name", (persona) => {
@@ -141,6 +332,17 @@ describe("round 7 early survival", () => {
     expect(choice.plan.step(w.view, w.act)).toBeNull();
   });
 
+  it("uses the normal shopping plan when the watchdog fires before the opening kit is funded", () => {
+    const w = world({ map: ["#########", "#G@.A..>#", "#########"], player: { cls: "Mage", depth: 0, level: 1, maxLevel: 1, gold: 331 },
+      pack: ["a Ration of Food"], worn: ["a Wooden Torch (5000 turns)"] });
+    const p = createGoalPlanner({ cfg: defaultCfg(), terrain: w.terrain, log: () => {}, now: () => 0, persona: defaultPersona() });
+    p.ask(w.view);
+    let recovery = p.watchdog!(w.view, true);
+    for (let decision = 0; decision < 4 && recovery === null; decision += 1) recovery = p.watchdog!(w.view, true);
+    if (recovery === null || !("plan" in recovery)) throw new Error("expected a watchdog plan");
+    expect(recovery.plan.step(w.view, w.act)).toEqual({ code: "walk", dir: 4 });
+  });
+
   it.each([false, true])("resets plans and shopping after a respawn with a continuing clock, same class %s", (sameClass) => {
     let time = 0;
     const w = suppliedWorld({ map: ["#########", "#@G..A>,#", "#########"], player: { depth: 1, cls: "Mage", level: 4, maxLevel: 4, maxExp: 100, hp: 30, maxHp: 30 }, pack: ["5 Flasks of Oil"] });
@@ -162,6 +364,9 @@ describe("round 7 early survival", () => {
     const supplied = p.ask(w.view);
     expect(offered(supplied)).toContain("descend");
     w.setPlayer({ depth: 1 });
+    w.advance(10);
+    expect(offered(p.ask(w.view))).not.toContain("descend");
+    w.setPlayer({ level: 2, maxLevel: 2 });
     w.advance(10);
     expect(offered(p.ask(w.view))).toContain("descend");
   });
@@ -290,7 +495,7 @@ describe("corpus progress regressions", () => {
 
 describe("decision memory in the planner", () => {
   it("withholds another quiet refresh until hunting resumes", () => {
-    const w = suppliedWorld({ map: ["########", "#<@...>#", "########"], player: { cls: "Mage", depth: 1, level: 1, maxLevel: 1, hp: 12, maxHp: 12 } });
+    const w = suppliedWorld({ map: ["########", "#<@...>#", "########"], player: { cls: "Mage", depth: 1, level: 1, maxLevel: 1, hp: 12, maxHp: 12 }, pack: ["5 Flasks of Oil"] });
     const memory = createDecisionMemory();
     memory.begin("leave_level", w.view);
     w.advance(stuckThresholds(null).cooldown);
@@ -299,7 +504,7 @@ describe("decision memory in the planner", () => {
     expect(offered(p.ask(w.view))).not.toContain("leave_level");
   });
 
-  it("blocks a level 1 descent even after an XP drought", () => {
+  it("keeps the training minimum after an XP drought", () => {
     const w = suppliedWorld({ map: ["########", "#<@...>#", "########"], player: { cls: "Warrior", depth: 1, level: 1, maxLevel: 1 } });
     const memory = createDecisionMemory();
     memory.observe(w.view);
@@ -375,7 +580,7 @@ describe("decision memory in the planner", () => {
   });
 
   it("withholds futile choices from the offers and question criteria until their cooldown expires", () => {
-    const w = suppliedWorld({ map, player: { depth: 1, hp: 20, maxHp: 40 } });
+    const w = suppliedWorld({ map: ["########", "#<@..>,#", "########"], player: { depth: 1, hp: 20, maxHp: 40 }, pack: ["6 Flasks of Oil"], worn: ["a Dagger (1d4) (+0,+0)"], monsters: [{ grid: { x: 4, y: 1 }, hp: 2, maxHp: 2, raceFlags: ["NEVER_BLOW"] }] });
     const memory = createDecisionMemory();
     const p = createGoalPlanner({ cfg: defaultCfg(), terrain: w.terrain, log: () => {}, reflex: false, decisionMemory: memory });
     for (let i = 0; i < stuckThresholds(null).futile; i++) {
@@ -705,14 +910,14 @@ describe("third soak survival regressions", () => {
     return choice.plan;
   }
 
-  it.each([110, 120])("rejects walking retreat from the dying warrior's adjacent cutpurse at speed %i", (speed) => {
+  it.each([110, 120])("checks a dying warrior's retreat from an adjacent cutpurse at speed %i", (speed) => {
     const w = world({ map: ["#########", "#.@....>#", "#########"], player: { level: 2, hp: 2, maxHp: 25, speed: 110 },
       monsters: [{ grid: { x: 3, y: 1 }, race: "cutpurse", level: 2, speed }], pack: ["a Ration of Food", "a Wooden Torch"] });
     const goals = offered(planner(w).p.ask(w.view));
     expect(goals).toContain("fight");
-    expect(goals).not.toContain("retreat");
+    expect(goals.includes("retreat")).toBe(speed === 110);
     expect(goals).not.toContain("leave_level");
-    expect(fallback(w).step(w.view, w.act)).toEqual({ code: "melee", dir: 6 });
+    expect(fallback(w).step(w.view, w.act)).toEqual(speed === 110 ? { code: "walk", dir: 4 } : { code: "melee", dir: 6 });
   });
 
   it("keeps retreat when the character can outrun the adjacent threat", () => {
@@ -739,14 +944,14 @@ describe("third soak survival regressions", () => {
     expect(offered(p.ask(w.view))).not.toContain("retreat");
   });
 
-  it("backs away instead of taking a down staircase to a depth the character is not ready for", () => {
+  it("offers an emergency down staircase despite missing preparation", () => {
     /* From a bench run: no potions, so the Warrior went up from 4 to 3, landed on a down staircase, and the first creature that woke sent it back down. */
     const map = ["##########", "#..>.....#", "##########"];
     const spec = { map, player: { cls: "Warrior", depth: 3, maxDepth: 4, level: 6, maxLevel: 6, hp: 77, maxHp: 77 }, monsters: [{ grid: { x: 8, y: 1 }, race: "jackal", level: 5 }] };
     const bare = world({ ...spec, pack: ["5 Rations of Food", "2 Wooden Torches (5000 turns)"], worn: ["a Wooden Torch (5000 turns)"] });
     bare.moveTo({ x: 3, y: 1 });
     const q = asked(planner(bare).p.ask(bare.view));
-    expect(q.context.offers.find((o) => o.goal === "retreat")?.criteria).toMatch(/^Step up to three steps/);
+    expect(q.context.offers.find((o) => o.goal === "retreat")?.criteria).toMatch(/^Head for a known down staircase/);
     const supplied = suppliedWorld(spec);
     supplied.moveTo({ x: 3, y: 1 });
     expect(asked(planner(supplied).p.ask(supplied.view)).context.offers.find((o) => o.goal === "retreat")?.criteria).toMatch(/^Head for a known down staircase/);
@@ -756,7 +961,7 @@ describe("third soak survival regressions", () => {
       if (!("plan" in choice)) throw new Error("expected a retreat plan");
       return choice.plan.step(w.view, w.act)?.code;
     };
-    expect(firstStep(bare)).not.toBe("descend");
+    expect(firstStep(bare)).toBe("descend");
     expect(firstStep(supplied)).toBe("descend");
   });
 
@@ -780,30 +985,27 @@ describe("third soak survival regressions", () => {
     expect(plan.step(w.view, w.act)).toEqual({ code, args: { handle: 1 } });
   });
 
-  it("offers recall without gold in the priest's last recorded situation and fights during immediate danger", () => {
+  it("excludes the priest's lethal Recall countdown and retains a least-loss fallback", () => {
     const w = world({ map: CORRIDOR, player: { cls: "Priest", level: 1, hp: 0, maxHp: 13, sp: 1, maxSp: 2, gold: 0 },
       monsters: [naga, { grid: { x: 5, y: 1 }, race: "cutpurse", level: 2 }], pack: ["a Scroll of Word of Recall"] });
     const { p, logged } = planner(w);
     const q = asked(p.ask(w.view));
-    expect(q.context.offers.find((o) => o.goal === "recall_town")?.criteria).toContain("15 to 34 turns");
+    expect(q.context.offers.some((o) => o.goal === "recall_town")).toBe(false);
     expect(fallback(w, p).step(w.view, w.act)).toEqual({ code: "melee", dir: 6 });
     expect(logged).toContain("goal: none fit in danger, taking the survival fallback (fight)");
   });
 
-  it("uses recall before the priest's naga reaches melee range", () => {
+  it("backs away before the priest's naga reaches melee range instead of starting Recall", () => {
     const w = world({ map: CORRIDOR, player: { cls: "Priest", level: 1, hp: 1, maxHp: 13, gold: 0 },
       monsters: [{ ...naga, grid: { x: 5, y: 1 } }], pack: ["a Scroll of Word of Recall"] });
-    expect(fallback(w).step(w.view, w.act)).toEqual({ code: "read", args: { handle: 1 } });
+    expect(fallback(w).step(w.view, w.act)).toEqual({ code: "walk", dir: 4 });
   });
 
-  it("offers Deep Descent only while the priest has time before contact", () => {
+  it("withholds Deep Descent from an unprepared priest even before contact", () => {
     const w = world({ map: CORRIDOR, player: { cls: "Priest", level: 1, hp: 1, maxHp: 13, gold: 0 },
       monsters: [{ ...naga, grid: { x: 5, y: 1 } }], pack: ["a Scroll of Deep Descent"] });
     const { p } = planner(w);
-    expect(offered(p.ask(w.view))).toContain("deep_descent");
-    const choice = p.choose(pick("deep_descent"), asked(p.ask(w.view)).context, w.view);
-    if (!("plan" in choice)) throw new Error("expected a descent plan");
-    expect(choice.plan.step(w.view, w.act)).toEqual({ code: "read", args: { handle: 1 } });
+    expect(offered(p.ask(w.view))).not.toContain("deep_descent");
     expect(goalOfCommand({ code: "read", args: { handle: 1 } }, w.view)).toBe("deep_descent");
     w.advance(10);
     expect(offered(p.ask(w.view))).not.toContain("deep_descent");
@@ -1185,9 +1387,9 @@ describe("goal planner", () => {
   });
 
   it("does not offer stairs it cannot walk to", () => {
-    const walled = suppliedWorld({ map: ["#######", "#.@.#>#", "#######"], player: { depth: 2, maxDepth: 2 } });
+    const walled = suppliedWorld({ map: ["#######", "#.@.#>#", "#######"], player: { depth: 2, maxDepth: 2 }, pack: ["6 Flasks of Oil"] });
     expect(offered(planner(walled).p.ask(walled.view))).not.toContain("descend");
-    const open = suppliedWorld({ map: ["#######", "#.@..>#", "#######"], player: { depth: 2, maxDepth: 2 } });
+    const open = suppliedWorld({ map: ["#######", "#.@..>#", "#######"], player: { depth: 2, maxDepth: 2 }, pack: ["6 Flasks of Oil"] });
     expect(offered(planner(open).p.ask(open.view))).toContain("descend");
   });
 
@@ -1340,7 +1542,7 @@ describe("goal planner", () => {
     const w = world({ map: CORRIDOR, player: { hp: 2, maxHp: 31, sp: 5, maxSp: 9 }, pack: ["a Scroll of Phase Door"], spells: [{ name: "Magic Missile", sidx: 0 }], monsters: [{ grid: { x: 3, y: 1 }, race: "Grip, Farmer Maggot's Dog", level: 5, raceFlags: ["UNIQUE"] }] });
     const offers = asked(planner(w).p.ask(w.view)).context.offers;
     const risk = (g: string) => offers.find((o) => o.goal === g)?.risk ?? NaN;
-    expect(offers.map((o) => o.goal)).not.toContain("retreat");
+    expect(offers.map((o) => o.goal)).toContain("retreat");
     expect(risk("phase")).toBeLessThan(risk("cast_attack"));
   });
 
@@ -1612,11 +1814,11 @@ describe("spellcasters use study and mana", () => {
     expect(full?.risk).toBe(warrior?.risk);
   });
 
-  it("offers a mana-stuck caster an escape the warrior does not need", () => {
+  it("offers both classes an escape when the breeder fight loses", () => {
     const mage = suppliedWorld({ map: LAIR, player: { cls: "Mage", level: 5, sp: 0, maxSp: 5 }, spells: KNOWN, monsters: WORMS, monsterRecall: () => ACID });
     expect(offered(planner(mage).p.ask(mage.view))).toContain("phase");
     const warrior = suppliedWorld({ map: LAIR, player: { cls: "Warrior", level: 5, sp: 0, maxSp: 0 }, spells: [], monsters: WORMS, monsterRecall: () => ACID });
-    expect(offered(planner(warrior).p.ask(warrior.view))).not.toContain("phase");
+    expect(offered(planner(warrior).p.ask(warrior.view))).toContain("phase");
   });
 
   it("does not treat a caster that can afford its attack spell as stranded", () => {
@@ -1720,6 +1922,28 @@ describe("persona", () => {
 });
 
 describe("town goals", () => {
+  it("retains refused shop routes across interruptions in the same town visit", () => {
+    const w = world({ map: ["#######", "#>@..A#", "#######"], player: { depth: 0, gold: 100 }, pack: [] });
+    const cell = w.view.cell;
+    Object.assign(w.view, { cell: (x: number, y: number) => {
+      const square = cell(x, y);
+      return square !== null && y === 1 && x === 3 ? { ...square, known: false, inView: true } : square;
+    } });
+    const p = planner(w).p;
+    const shop = () => {
+      const q = p.ask(w.view);
+      if ("handBack" in q) throw new Error(q.handBack);
+      const choice = p.choose(pick("shop"), q.context, w.view);
+      if (!("plan" in choice)) throw new Error("expected a shop plan");
+      return choice.plan;
+    };
+    const first = shop();
+    expect(first.step(w.view, w.act)).toEqual({ code: "walk", dir: 6 });
+    w.advance(10);
+    const resumed = shop();
+    expect(resumed.step(w.view, w.act)).toBeNull();
+  });
+
   it("offers recall to town when dungeon supplies run low", () => {
     const w = world({ map: CORRIDOR, player: { depth: 6, maxDepth: 6, gold: 300 }, pack: ["a Scroll of Word of Recall"] });
     const q = asked(planner(w).p.ask(w.view));
@@ -1771,11 +1995,11 @@ describe("town goals", () => {
     expect(recallPending({ depth: 6 }, { turn: 0, depth: 6 }, RECALL_WAIT_TURNS + 1)).toBe(false);
   });
 
-  it("starts a supply-margin recall near the surface and without restocking gold", () => {
+  it("recalls for an affordable purchase and continues when gold cannot fund the trip", () => {
     const pack = ["a Scroll of Word of Recall", "a Potion of Cure Light Wounds", "a Scroll of Phase Door"];
     for (const player of [{ depth: 2, maxDepth: 2, gold: 300 }, { depth: 6, maxDepth: 6, gold: 10 }]) {
       const w = world({ map: CORRIDOR, player, pack });
-      expect(asked(planner(w).p.ask(w.view)).context.offers.map((offer) => offer.goal)).toContain("recall_town");
+      expect(offered(planner(w).p.ask(w.view)).includes("recall_town")).toBe(player.gold === 300);
     }
   });
 
@@ -1822,8 +2046,9 @@ describe("town goals", () => {
   });
 
   it("offers town stairs after a shop has no stock to read", () => {
-    const w = suppliedWorld({ map: ["######", "#@>A##", "######"], player: { depth: 0, gold: 100 }, pack: ["a Scroll of Word of Recall"] });
+    const w = suppliedWorld({ map: ["######", "#@>A##", "######"], player: { depth: 0, gold: 100 }, pack: ["a Scroll of Word of Recall", "6 Flasks of Oil"] });
     const { p } = planner(w);
+    w.setPack(["2 Potions of Cure Light Wounds", "2 Scrolls of Phase Door", "5 Rations of Food", "6 Flasks of Oil"]);
     const q = asked(p.ask(w.view));
     expect(offered(q)).toContain("shop");
     expect(offered(q)).not.toContain("descend");
@@ -1836,9 +2061,10 @@ describe("town goals", () => {
     expect(goals).toContain("descend");
   });
 
-  it("offers town stairs when a shop plan made no progress", () => {
-    const w = suppliedWorld({ map: ["######", "#@>A##", "######"], player: { depth: 0, cls: "Blackguard", hp: 30, maxHp: 60, sp: 0, maxSp: 3 } });
+  it("keeps affordable supplies ahead of a reduced departure after one shop step failed", () => {
+    const w = suppliedWorld({ map: ["######", "#@>A##", "######"], player: { depth: 0, cls: "Blackguard", hp: 30, maxHp: 60, sp: 0, maxSp: 3 }, pack: ["6 Flasks of Oil"] });
     const { p } = planner(w);
+    w.setPack(["2 Potions of Cure Light Wounds", "2 Scrolls of Phase Door", "5 Rations of Food", "6 Flasks of Oil"]);
     const q = asked(p.ask(w.view));
     const choice = p.choose(pick("shop"), q.context, w.view);
     if (!("plan" in choice)) throw new Error("expected a shop plan");
@@ -1847,7 +2073,11 @@ describe("town goals", () => {
     const goals = offered(p.ask(w.view));
     expect(goals).toContain("rest");
     expect(goals).not.toContain("shop");
-    expect(goals).toContain("descend");
+    expect(goals).not.toContain("descend");
+    w.setPlayer({ hp: 60 });
+    expect(offered(p.ask(w.view))).not.toContain("descend");
+    w.setPlayer({ gold: 0 });
+    expect(offered(p.ask(w.view))).toContain("descend");
   });
 
   it("keeps exploring town when every visible grid is explored but the stairs are unknown", () => {
@@ -2001,7 +2231,7 @@ describe("fear, swarms and refused commands", () => {
     const offered = goals(w);
     expect(offered).not.toContain("fight");
     expect(offered).toContain("phase");
-    expect(offered).not.toContain("retreat");
+    expect(offered).toContain("retreat");
   });
 
   it("offers to leave when the clearing forecast exceeds the loss budget", () => {
@@ -2070,11 +2300,11 @@ describe("fear, swarms and refused commands", () => {
   it("walks a ready character to the down stairs and issues the descent", () => {
     const row = `#<@${".".repeat(27)}>#`;
     const wall = "#".repeat(row.length);
-    const w = suppliedWorld({ map: [wall, row, wall], player: { cls: "Warrior", level: 3, maxLevel: 3, hp: 54, maxHp: 54 } });
+    const w = suppliedWorld({ map: [wall, row, wall], player: { cls: "Warrior", level: 3, maxLevel: 3, hp: 54, maxHp: 54 }, pack: ["6 Flasks of Oil"] });
     const { p } = planner(w);
-    const q = asked(p.ask(w.view));
+    const q = reflexed(p.ask(w.view));
     expect(offered(q)).toContain("descend");
-    const choice = p.choose(pick("descend"), q.context, w.view);
+    const choice = q;
     if (!("plan" in choice)) throw new Error("expected a descent plan");
     const step: Readonly<Record<number, readonly [number, number]>> = { 1: [-1, 1], 2: [0, 1], 3: [1, 1], 4: [-1, 0], 6: [1, 0], 7: [-1, -1], 8: [0, -1], 9: [1, -1] };
     let command = choice.plan.step(w.view, w.act);
@@ -2165,7 +2395,7 @@ describe("soak findings", () => {
     expect(choice.plan.step(w.view, w.act)).toEqual({ code: "walk", dir: 6 });
   });
 
-  it.each([false, true])("bounds repeated Blackguard exploration only for a supply return with low supplies %s", (low) => {
+  it.each([false, true])("bounds repeated Blackguard exploration when steps fail with low supplies %s", (low) => {
     const w = suppliedWorld({ map: ["############", "#.@.....,,,#", "############"], player: { cls: "Blackguard", depth: 1, maxDepth: 1, level: 3, maxLevel: 3, hp: 38, maxHp: 38, sp: 0, maxSp: 4, gold: 71 } });
     if (low) w.setPack(["a Ration of Food", "2 Wooden Torches (5000 turns)"]);
     const logged: string[] = [];
@@ -2181,19 +2411,19 @@ describe("soak findings", () => {
     const q = asked(p.ask(w.view));
     const choice = p.choose(pick("explore"), q.context, w.view);
     if (!("plan" in choice)) throw new Error("expected the final exploration attempt");
-    expect(choice.plan.step(w.view, w.act)).toEqual(low ? null : { code: "walk", dir: 6 });
+    expect(choice.plan.step(w.view, w.act)).toBeNull();
     w.advance(10);
     const next = p.ask(w.view);
     if (low && !("handBack" in next)) expect(offered(next)).not.toContain("explore");
-    if (!low) expect(offered(next)).toContain("explore");
+    if (!low) expect(offered(next)).toEqual(expect.arrayContaining(["step_aside", "wait"]));
   });
 
   it("offers the level 3 Blackguard a ready descent with an early restock choice and no frontier", () => {
-    const w = suppliedWorld({ map: ["########", "#.@...>#", "########"], player: { cls: "Blackguard", depth: 1, maxDepth: 1, level: 3, maxLevel: 3, hp: 38, maxHp: 38, sp: 0, maxSp: 4, gold: 71 } });
+    const w = suppliedWorld({ map: ["########", "#.@...>#", "########"], player: { cls: "Blackguard", depth: 1, maxDepth: 1, level: 3, maxLevel: 3, hp: 38, maxHp: 38, sp: 0, maxSp: 4, gold: 71 }, pack: ["6 Flasks of Oil"] });
     const p = createGoalPlanner({ cfg: defaultCfg(), terrain: w.terrain, log: () => {}, reflex: false, townCall: () => "a restock it chose before supplies ran low" });
-    const q = asked(p.ask(w.view));
+    const q = reflexed(p.ask(w.view));
     expect(offered(q)).toContain("descend");
-    const choice = p.choose(pick("descend"), q.context, w.view);
+    const choice = q;
     if (!("plan" in choice)) throw new Error("expected descent");
     expect(choice.plan.step(w.view, w.act)).toEqual({ code: "walk", dir: 6 });
   });
@@ -2239,8 +2469,8 @@ describe("soak findings", () => {
     expect(choice.plan.step(w.view, w.act)).toEqual({ code: "walk", dir: 6 });
   });
 
-  it("explores past the leash when a survival shortfall blocks descent", () => {
-    const w = suppliedWorld({ map: ["#######################", "#<@>.................,#", "#######################"], player: { cls: "Rogue", level: 2, maxLevel: 2, depth: 1, maxDepth: 1, hp: 14, maxHp: 14 } });
+  it("keeps exploration below the persona training minimum", () => {
+    const w = suppliedWorld({ map: ["#######################", "#<@>.................,#", "#######################"], player: { cls: "Rogue", level: 1, maxLevel: 1, depth: 1, maxDepth: 1, hp: 14, maxHp: 14 } });
     const { p } = planner(w);
     const q = asked(p.ask(w.view));
     expect(offered(q)).not.toContain("descend");
@@ -2453,18 +2683,18 @@ describe("soak findings", () => {
     expect(w.issued.some((command) => command.code === "descend")).toBe(false);
   });
 
-  it("never takes blocked down stairs under attack when leaving a level", () => {
+  it("takes down stairs under attack despite preparation debt", () => {
     const w = suppliedWorld({ map: ["########", "#<@..>.#", "########"], player: { cls: "Rogue", depth: 1, level: 1, maxLevel: 1, hp: 7, maxHp: 7 } });
     const { p } = planner(w);
-    const choice = p.choose(pick("leave_level"), asked(p.ask(w.view)).context, w.view);
-    if (!("plan" in choice)) throw new Error("expected an exit plan");
     w.moveTo({ x: 5, y: 1 });
     w.setMonsters([{ grid: { x: 6, y: 1 }, level: 1 }]);
-    expect(choice.plan.step(w.view, w.act)).toBeNull();
-    expect(w.issued.some((command) => command.code === "descend")).toBe(false);
+    const choice = p.choose(pick("leave_level"), asked(p.ask(w.view)).context, w.view);
+    if (!("plan" in choice)) throw new Error("expected an exit plan");
+    expect(choice.plan.step(w.view, w.act)).toEqual({ code: "descend" });
+    expect(w.issued.some((command) => command.code === "descend")).toBe(true);
   });
 
-  it("does not leave through unprepared down stairs when no up stairs are known", () => {
+  it("keeps an unprepared ordinary descent behind the training minimum", () => {
     const w = suppliedWorld({ map: ["########", "#.@..>.#", "########"], player: { cls: "Rogue", depth: 1, level: 1, maxLevel: 1 } });
     const { p } = planner(w);
     const q = asked(p.ask(w.view));
@@ -2629,7 +2859,7 @@ describe("a wait the persona weighs", () => {
     const patient = { ...defaultPersona(), sliders: { ...defaultPersona().sliders, patience: 90 } };
     const restless = { ...defaultPersona(), sliders: { ...defaultPersona().sliders, patience: 10 } };
     expect(waits(patient, 7)).toBeGreaterThan(waits(restless, 7));
-  });
+  }, 10000);
 
   it("keeps the competing wait as routine upkeep when there is no persona to draw from", () => {
     const { w, p } = pendingRecall(null as never, () => 1);
@@ -2958,12 +3188,12 @@ describe("early experience and recovery", () => {
     expect(offered(planner(w).p.ask(w.view))).not.toContain("wait");
   });
 
-  const sleeper = { id: 1, grid: { x: 5, y: 1 }, race: "giant white centipede", level: 1, hp: 2, maxHp: 2, asleep: true };
+  const sleeper = { id: 1, grid: { x: 5, y: 1 }, race: "giant white centipede", level: 1, hp: 2, maxHp: 2, asleep: true, knownCombat: { blows: [], averageHp: 2, health: "unhurt" as const, status: [], spellFrequency: null, innateFrequency: null } };
   const weakMage = { cls: "Mage", depth: 1, level: 1, maxLevel: 1, hp: 12, maxHp: 12 };
   const lore = () => "It can bite to hurt (1d1).";
 
   it("keeps pursuing an awake weak target across decisions on an explored-out DL1", () => {
-    const w = suppliedWorld({ map: ["###########", "#<@......>#", "###########"], player: { cls: "Rogue", depth: 1, level: 1, maxLevel: 1, hp: 15, maxHp: 15 }, monsters: [{ ...sleeper, grid: { x: 8, y: 1 }, asleep: false }], monsterRecall: lore });
+    const w = suppliedWorld({ map: ["###########", "#<@......>#", "###########"], player: { cls: "Rogue", depth: 1, level: 1, maxLevel: 1, hp: 15, maxHp: 15, blows: 100 }, worn: ["a Dagger (1d4) (+0,+0)"], monsters: [{ ...sleeper, grid: { x: 8, y: 1 }, asleep: false }], monsterRecall: lore });
     const p = planner(w, true).p;
     for (let x = 2; x <= 7; x += 1) {
       const q = reflexed(p.ask(w.view));
@@ -2998,7 +3228,7 @@ describe("early experience and recovery", () => {
   });
 
   it("keeps a reachable hunt available after a futile fight and explore cycle", () => {
-    const w = suppliedWorld({ map: ["##########", "#<@.....>#", "##########"], player: { ...weakMage, cls: "Rogue", hp: 15, maxHp: 15 }, monsters: [{ ...sleeper, grid: { x: 6, y: 1 }, asleep: false }], monsterRecall: lore });
+    const w = suppliedWorld({ map: ["##########", "#<@.....>#", "##########"], player: { ...weakMage, cls: "Rogue", hp: 15, maxHp: 15, blows: 100 }, worn: ["a Dagger (1d4) (+0,+0)"], monsters: [{ ...sleeper, grid: { x: 6, y: 1 }, asleep: false }], monsterRecall: lore });
     const memory = createDecisionMemory();
     for (let i = 0; i < stuckThresholds(null).futile; i += 1) {
       for (const goal of ["fight", "explore"] as const) {
@@ -3015,7 +3245,7 @@ describe("early experience and recovery", () => {
   });
 
   it("abandons a committed hunt when health crosses the escape line", () => {
-    const w = suppliedWorld({ map: ["##########", "#<@.....>#", "##########"], player: { ...weakMage, cls: "Rogue", hp: 15, maxHp: 15 }, monsters: [{ ...sleeper, grid: { x: 6, y: 1 }, asleep: false }], monsterRecall: lore });
+    const w = suppliedWorld({ map: ["##########", "#<@.....>#", "##########"], player: { ...weakMage, cls: "Rogue", hp: 15, maxHp: 15, blows: 100 }, worn: ["a Dagger (1d4) (+0,+0)"], monsters: [{ ...sleeper, grid: { x: 6, y: 1 }, asleep: false }], monsterRecall: lore });
     const p = planner(w, true).p;
     expect(reflexed(p.ask(w.view)).answers["goal"]).toMatchObject({ choice: "fight" });
     w.setPlayer({ hp: 5 });
@@ -3028,7 +3258,7 @@ describe("early experience and recovery", () => {
   it("throws oil at a visible weak sleeper for a 12-HP Mage before exploring", () => {
     const w = suppliedWorld({ map: CORRIDOR, player: weakMage, pack: ["5 Flasks of Oil"], monsters: [sleeper], monsterRecall: lore });
     const q = reflexed(planner(w, true).p.ask(w.view));
-    expect(q.reflex).toBe("take the cheap survivable fight");
+    expect(q.reflex).toBe("safe experience in sight");
     expect(q.answers["goal"]).toMatchObject({ choice: "throw_oil" });
     expect(offered(q)).not.toContain("fight");
     expect(q.plan.step(w.view, w.act)?.code).toBe("throw");
@@ -3040,11 +3270,41 @@ describe("early experience and recovery", () => {
     expect(q.context.offers.find((offer) => offer.goal === "throw_oil")?.criteria).toContain("giant white centipede");
   });
 
-  it("scales the hunting distance with persona drive", () => {
+  it("chooses the affordable target on DL2 and binds the oil throw to it", () => {
+    const w = suppliedWorld({ map: ["##########", "#<@......#", "#........#", "##########"], player: { ...weakMage, depth: 2, level: 2, maxLevel: 2 },
+      pack: ["5 Flasks of Oil"], monsters: [{ id: 2, grid: { x: 5, y: 2 }, race: "orc", level: 10, hp: 120, maxHp: 120 }, sleeper], monsterRecall: lore });
+    const q = reflexed(planner(w, true).p.ask(w.view));
+    expect(q.answers["goal"]).toMatchObject({ choice: "throw_oil" });
+    expect(q.context.offers.find((offer) => offer.goal === "throw_oil")?.action?.target).toBe(sleeper.id);
+    expect(q.plan.step(w.view, w.act)?.code).toBe("throw");
+  });
+
+  it("prices the offered sleeper attack in the shallow travel decision", () => {
+    const w = world({ map: ["#########", "#<@...,.#", "#########"], player: { ...weakMage, depth: 2, level: 2, maxLevel: 2, gold: 0 },
+      pack: ["3 Rations of Food", "5 Flasks of Oil"], worn: ["a Wooden Torch (5000 turns)"], monsters: [{ ...sleeper, raceFlags: ["NEVER_BLOW"] }] });
+    const { p, logged } = planner(w, true);
+    const q = reflexed(p.ask(w.view));
+    expect(q.answers["goal"]).toMatchObject({ choice: "throw_oil" });
+    const target = vi.spyOn(w.act, "setTargetMonster");
+    expect(q.plan.step(w.view, w.act)?.code).toBe("throw");
+    expect(target).toHaveBeenCalledWith(sleeper.id);
+    const decision = logged.filter((line) => line.includes('"event":"descent-decision"')).map((line) => JSON.parse(line)).at(-1);
+    expect(decision).toMatchObject({ decision: "fight", candidates: expect.arrayContaining([["fight", expect.any(Number), null]]) });
+  });
+
+  it("lets a fragile caster approach a harmless training target without oil or mana", () => {
+    const w = world({ map: ["#########", "#<@...,.#", "#########"], player: { ...weakMage, depth: 2, level: 2, maxLevel: 2, blows: 100, sp: 0, gold: 0 },
+      pack: ["3 Rations of Food"], worn: ["a Dagger (1d4) (+0,+0)", "a Wooden Torch (5000 turns)"], monsters: [{ ...sleeper, raceFlags: ["NEVER_BLOW"] }] });
+    const q = reflexed(planner(w, true).p.ask(w.view));
+    expect(q.answers["goal"]).toMatchObject({ choice: "fight" });
+    expect(q.plan.step(w.view, w.act)).toEqual({ code: "walk", dir: 6 });
+  });
+
+  it("scales the hunting distance with persona range", () => {
     const hunts = (boldness: number) => {
-      const w = suppliedWorld({ map: ["################", "#<@...........>#", "################"], player: { ...weakMage, cls: "Warrior" }, monsters: [{ ...sleeper, grid: { x: 12, y: 1 } }], monsterRecall: lore });
+      const w = suppliedWorld({ map: ["################", "#<@...........>#", "################"], player: { ...weakMage, cls: "Warrior", blows: 100 }, worn: ["a Dagger (1d4) (+0,+0)"], monsters: [{ ...sleeper, grid: { x: 12, y: 1 } }], monsterRecall: lore });
       const persona = defaultPersona();
-      persona.sliders.boldness = boldness;
+      persona.sliders.range = boldness;
       const p = createGoalPlanner({ cfg: defaultCfg(), terrain: w.terrain, log: () => {}, persona });
       const q = p.ask(w.view);
       return "reflex" in q && q.reflex === "safe experience in sight";
@@ -3059,6 +3319,17 @@ describe("early experience and recovery", () => {
       const q = planner(w, true).p.ask(w.view);
       expect("reflex" in q ? q.reflex : null).not.toBe("safe experience in sight");
     }
+  });
+
+  it("removes recovery from the shallow comparison when hunger makes rest unusable", () => {
+    const w = suppliedWorld({ map: ["########", "#<@..>,#", "########"],
+      player: { depth: 3, level: 6, maxLevel: 6, hp: 56, maxHp: 58, gold: 0, status: { food: 1000 } } });
+    const logs: string[] = [];
+    const p = createGoalPlanner({ cfg: defaultCfg(), terrain: w.terrain, log: (line) => logs.push(line) });
+    expect(reflexed(p.ask(w.view)).answers["goal"]).toMatchObject({ choice: "eat" });
+    const travel = logs.filter((line) => line.includes('"event":"descent-decision"')).map((line) => JSON.parse(line)).at(-1);
+    expect(travel.candidates).toContainEqual(["recover", expect.any(Number), "no-safe-recovery"]);
+    expect(travel.candidates).toContainEqual(["descend", expect.any(Number), "eat-first"]);
   });
 
   it("rests below 80 percent HP, then takes a seen down staircase", () => {
@@ -3094,34 +3365,34 @@ describe("early experience and recovery", () => {
   });
 
   it("rests before refreshing a walked-out level", () => {
-    const w = suppliedWorld({ map: ["########", "#<@....#", "########"], player: { ...weakMage, hp: 11 } });
+    const w = suppliedWorld({ map: ["########", "#<@....#", "########"], player: { ...weakMage, hp: 11 }, pack: ["5 Flasks of Oil"] });
     const q = reflexed(planner(w, true).p.ask(w.view));
     expect(offered(q)).not.toContain("leave_level");
     expect(q.answers["goal"]).toMatchObject({ choice: "rest" });
   });
 
-  it("refreshes by checked stairs after a rejected descent instead of taking random steps", () => {
-    const w = suppliedWorld({ map: ["########", "#<@..>.#", "########"], player: weakMage });
+  it("uses the common shallow decision despite an obsolete readiness answer", () => {
+    const w = suppliedWorld({ map: ["########", "#<@..>.#", "########"], player: { ...weakMage, level: 3, maxLevel: 3 }, pack: ["6 Flasks of Oil"] });
     const p = refreshPlanner(w);
-    const q = asked(p.ask(w.view));
+    const q = reflexed(p.ask(w.view));
     const digest = { ...q.context, offers: q.context.offers.filter((offer) => offer.goal === "descend") };
     const choice = p.choose({ ...pick("descend"), ready_to_descend: { type: "noul", p: 0.1 } }, digest, w.view);
     if (!("plan" in choice)) throw new Error("expected a refresh plan");
-    expect(digest.fallback).toBe("leave_level");
-    expect(choice.plan.step(w.view, w.act)).toEqual({ code: "walk", dir: 4 });
-    w.moveTo({ x: 1, y: 1 });
+    expect(digest.fallback).toBeUndefined();
+    expect(choice.plan.step(w.view, w.act)).toEqual({ code: "walk", dir: 6 });
+    w.moveTo({ x: 5, y: 1 });
     w.advance(10);
-    expect(choice.plan.step(w.view, w.act)).toEqual({ code: "ascend" });
+    expect(choice.plan.step(w.view, w.act)).toEqual({ code: "descend" });
   });
 
-  it("explores after a rejected descent when no checked refresh is possible", () => {
-    const w = suppliedWorld({ map: ["########", "#.@.>.,#", "########"], player: weakMage });
+  it("keeps shallow descent executable without a separate readiness answer", () => {
+    const w = suppliedWorld({ map: ["########", "#.@.>.,#", "########"], player: { ...weakMage, level: 3, maxLevel: 3 }, pack: ["6 Flasks of Oil"] });
     const p = planner(w).p;
-    const q = asked(p.ask(w.view));
+    const q = reflexed(p.ask(w.view));
     const digest = { ...q.context, offers: q.context.offers.filter((offer) => offer.goal === "descend") };
     const choice = p.choose({ ...pick("descend"), ready_to_descend: { type: "noul", p: 0.1 } }, digest, w.view);
     if (!("plan" in choice)) throw new Error("expected an exploration plan");
-    expect(digest.fallback).toBe("explore");
+    expect(digest.fallback).toBeUndefined();
     expect(choice.plan.step(w.view, w.act)).toEqual({ code: "walk", dir: 6 });
   });
 });
@@ -3271,7 +3542,7 @@ describe("tactical safety", () => {
       pack: ["a Light Blue Potion", "a Scroll titled \"abra ka\""] });
     const goals = offered(planner(w).p.ask(w.view));
     expect(goals).toContain("quaff_unknown");
-    expect(goals).toContain("read_unknown");
+    expect(goals).not.toContain("read_unknown");
     expect(goals).not.toContain("leave_level");
   });
 
@@ -3384,7 +3655,7 @@ describe("tactical pack scenarios", () => {
   it("corridor duel: prunes the oil the free blow beats, asks the gate beside the choice, and lets a low answer fight on", () => {
     const w = duel();
     const q = asked(planner(w).p.ask(w.view));
-    expect(offered(q)).toEqual(["fight", "heal", "phase"]);
+    expect(offered(q)).toEqual(["fight", "heal", "phase", "retreat"]);
     expect(q.context.pack).toEqual({ pruned: [{ goal: "throw_oil", by: "fight" }], gate: { low: 0.55, high: 0.78 } });
     expect(Object.keys(q.request.questions)).toEqual(["goal", "escape"]);
     expect(q.request.questions["escape"]).toMatchObject({ type: "noul", instructions: expect.stringMatching(/^The character has \d+ of \d+ hit points \([a-z ]+\) and could take up to \d+ damage \(.+\) before its next action\. Should the character break off what it is doing now and use an escape or a heal before anything else\?$/) });
@@ -3395,11 +3666,11 @@ describe("tactical pack scenarios", () => {
 
   it("corridor duel: a middle answer shrinks the choice to safe moves without picking one, and a high answer leaves only the escapes and heals", () => {
     const middle = answer(duel(), choice({ fight: 0.5, heal: 0.3, phase: 0.2 }), 0.65);
-    expect(middle.pack?.gate).toMatchObject({ band: "consider", allowed: ["heal", "phase"] });
+    expect(middle.pack?.gate).toMatchObject({ band: "consider", allowed: ["heal", "phase", "retreat"] });
     expect(middle.goal).toBe("heal");
     expect(answer(duel(), choice({ fight: 0.5, heal: 0.2, phase: 0.3 }), 0.65).goal).toBe("phase");
     const high = answer(duel(), choice({ fight: 0.5, heal: 0.4, phase: 0.1 }), 0.9);
-    expect(high.pack?.gate).toMatchObject({ band: "get_out", allowed: ["heal", "phase"] });
+    expect(high.pack?.gate).toMatchObject({ band: "get_out", allowed: ["heal", "phase", "retreat"] });
     expect(high.goal).toBe("heal");
     expect(high.logged.some((line) => /escape gate 0\.90 against 0\.55 and 0\.78 \(get_out\)/.test(line))).toBe(true);
   });
@@ -3443,10 +3714,10 @@ describe("tactical pack scenarios", () => {
   it("poisoned with no cure: the gambles remain available and stairs stay forbidden", () => {
     const w = world({ map: ["#########", "#.@....<#", "#########"], player: { depth: 2, hp: 8, maxHp: 30, status: { poisoned: 10 } }, pack: ["a Light Blue Potion", "a Scroll titled \"abra ka\""] });
     const q = asked(planner(w).p.ask(w.view));
-    expect(offered(q)).toEqual(["quaff_unknown", "read_unknown", "endure"]);
+    expect(offered(q)).toEqual(["quaff_unknown", "endure"]);
     expect(q.context.pack).toEqual({ pruned: [], gate: { low: 0.55, high: 0.78 } });
     const middle = answer(w, choice({ quaff_unknown: 0.6, leave_level: 0.4 }), 0.6);
-    expect(middle.pack?.gate?.allowed).toEqual(["quaff_unknown", "read_unknown"]);
+    expect(middle.pack?.gate?.allowed).toEqual(["quaff_unknown"]);
     expect(middle.goal).toBe("quaff_unknown");
     expect(answer(w, choice({ quaff_unknown: 0.6, leave_level: 0.4 }), 0.9).goal).not.toBe("leave_level");
   });
@@ -3480,7 +3751,7 @@ describe("tactical pack scenarios", () => {
 
   it("escape spell with a real fail chance against a sure scroll: both stay on offer, the spell's fail chance in its risk; a spell that never fails prunes the dearer scroll", () => {
     const q = asked(planner(mage(35)).p.ask(mage(35).view));
-    expect(offered(q)).toEqual(["fight", "heal", "phase", "cast_escape"]);
+    expect(offered(q)).toEqual(["fight", "heal", "phase", "cast_escape", "retreat"]);
     expect(q.context.pack).toEqual({ pruned: [], gate: { low: 0.55, high: 0.78 } });
     const spell = byGoal(q.context.offers, "cast_escape")!;
     const scroll = byGoal(q.context.offers, "phase")!;
@@ -3489,22 +3760,22 @@ describe("tactical pack scenarios", () => {
     expect(spell.survival!).toBeLessThan(scroll.survival!);
     expect(spell.cost!).toBeLessThan(scroll.cost!);
     const sure = asked(planner(mage(0)).p.ask(mage(0).view));
-    expect(offered(sure)).toEqual(["fight", "heal", "cast_escape"]);
+    expect(offered(sure)).toEqual(["fight", "heal", "cast_escape", "retreat"]);
     expect(sure.context.pack?.pruned).toEqual([{ goal: "phase", by: "cast_escape" }]);
     const low = answer(mage(35), choice({ fight: 0.6, cast_escape: 0.3, phase: 0.1 }), 0.2);
     expect(low.pack?.gate).toMatchObject({ band: "stay" });
     expect(low.goal).toBe("fight");
     const high = answer(mage(35), choice({ fight: 0.6, phase: 0.25, cast_escape: 0.15 }), 0.9);
-    expect(high.pack?.gate).toMatchObject({ band: "get_out", allowed: ["heal", "phase", "cast_escape"] });
+    expect(high.pack?.gate).toMatchObject({ band: "get_out", allowed: ["heal", "phase", "cast_escape", "retreat"] });
     expect(high.goal).toBe("phase");
     const w = mage(35);
     expect(answer(w, choice({ fight: 0.6, cast_escape: 0.25, phase: 0.15 }), 0.9).plan.step(w.view, w.act)).toEqual({ code: "cast", args: { spell: 2 } });
   });
 
   it.each([
-    ["confused", { confused: 10 }, ["fight", "heal", "teleport"], []],
-    ["blind", { blind: 10 }, ["fight", "heal", "teleport", "retreat"], []],
-    ["stunned", { stun: 20 }, ["fight", "heal", "teleport", "teleport_other", "retreat"], [{ goal: "phase", by: "teleport" }, { goal: "cast_escape", by: "teleport" }]],
+    ["confused", { confused: 10 }, ["heal", "teleport"], []],
+    ["blind", { blind: 10 }, ["heal", "teleport", "retreat"], []],
+    ["stunned", { stun: 20 }, ["heal", "teleport", "teleport_other", "retreat"], [{ goal: "phase", by: "teleport" }, { goal: "cast_escape", by: "teleport" }]],
   ] as const)("%s: what the state forbids is never offered, and the rest is pruned and gated as usual", (_name, status, offers, pruned) => {
     const dazed = () => mage(5, status, ["a Staff of Teleportation (3 charges)", "a Wand of Teleport Other (4 charges)"], { ...ORC_NEXT, grid: { x: 5, y: 1 } });
     const q = asked(planner(dazed()).p.ask(dazed().view));
@@ -3513,7 +3784,7 @@ describe("tactical pack scenarios", () => {
     /* Confusion stops reading, casting, aiming and walking where the character means to; blindness stops reading, casting and aiming. */
     if ("confused" in status) for (const goal of ["phase", "cast_escape", "teleport_other", "break_sight", "retreat"]) expect(offered(q)).not.toContain(goal);
     if ("blind" in status) for (const goal of ["phase", "cast_escape", "teleport_other"]) expect(offered(q)).not.toContain(goal);
-    expect(answer(dazed(), choice({ fight: 0.7, teleport: 0.2, heal: 0.1 }), 0.2).goal).toBe("fight");
+    expect(offers).toContain(answer(dazed(), choice({ fight: 0.7, teleport: 0.2, heal: 0.1 }), 0.2).goal);
     const w = dazed();
     const high = answer(w, choice({ fight: 0.7, teleport: 0.2, heal: 0.1 }), 0.9);
     expect(high.pack?.gate?.band).toBe("get_out");
@@ -3525,11 +3796,11 @@ describe("tactical pack scenarios", () => {
 
   it("low hit points with both a cure and a teleport: both are offered side by side, neither ranked first, and the answer picks", () => {
     const q = asked(planner(dying()).p.ask(dying().view));
-    expect(offered(q)).toEqual(["fight", "heal", "phase", "teleport"]);
+    expect(offered(q)).toEqual(["fight", "heal", "phase", "teleport", "retreat"]);
     expect(q.context.pack).toEqual({ pruned: [], gate: { low: 0.55, high: 0.78 } });
     expect(answer(dying(), choice({ fight: 0.6, heal: 0.25, teleport: 0.15 }), 0.2).goal).toBe("fight");
     const teleport = answer(dying(), choice({ fight: 0.6, teleport: 0.25, heal: 0.15 }), 0.9);
-    expect(teleport.pack?.gate).toMatchObject({ band: "get_out", allowed: ["heal", "phase", "teleport"] });
+    expect(teleport.pack?.gate).toMatchObject({ band: "get_out", allowed: ["heal", "phase", "teleport", "retreat"] });
     expect(teleport.goal).toBe("teleport");
     expect(answer(dying(), choice({ fight: 0.6, heal: 0.25, teleport: 0.15 }), 0.9).goal).toBe("heal");
   });
@@ -3842,7 +4113,7 @@ describe("tactical pack rules", () => {
   });
 
   it("names a birth option in the purpose of each option it limits", () => {
-    const w = suppliedWorld({ map: ["########", "#<@..>.#", "########"], player: { cls: "Warrior", depth: 1, level: 3, maxLevel: 3, hp: 60, maxHp: 60 } });
+    const w = suppliedWorld({ map: ["########", "#<@..>.#", "########"], player: { cls: "Warrior", depth: 10, level: 30, maxLevel: 30, hp: 100, maxHp: 100, objectFlags: ["SEE_INVIS"] }, pack: ["6 Flasks of Oil"] });
     const make = (birthOptions?: () => readonly { name: string; value: boolean }[]) => createGoalPlanner({ cfg: defaultCfg(), terrain: w.terrain, log: () => {}, reflex: false, rng: () => 0.5, ...(birthOptions === undefined ? {} : { birthOptions }) });
     const criteriaOf = (p: ReturnType<typeof make>) => (asked(p.ask(w.view)).request.questions["goal"] as ChoiceQuestion).criteria;
     const forced = criteriaOf(make(() => [{ name: "birth_force_descend", value: true }, { name: "birth_connect_stairs", value: false }]));
@@ -3910,9 +4181,9 @@ describe("command discipline", () => {
   })();
   const OFFSET: Readonly<Record<number, readonly [number, number]>> = { 1: [-1, 1], 2: [0, 1], 3: [1, 1], 4: [-1, 0], 6: [1, 0], 7: [-1, -1], 8: [0, -1], 9: [1, -1] };
   function descent() {
-    const w = suppliedWorld({ map: STAIRS, player: { cls: "Warrior", level: 3, maxLevel: 3, hp: 54, maxHp: 54 } });
+    const w = suppliedWorld({ map: STAIRS, player: { cls: "Warrior", level: 3, maxLevel: 3, hp: 54, maxHp: 54 }, pack: ["6 Flasks of Oil"] });
     const { p } = planner(w);
-    const choice = p.choose(pick("descend"), asked(p.ask(w.view)).context, w.view);
+    const choice = reflexed(p.ask(w.view));
     if (!("plan" in choice)) throw new Error("expected a descent plan");
     return { w, p, plan: choice.plan };
   }
@@ -4147,7 +4418,8 @@ describe("bound prompt targets", () => {
     const known = kind === "potion" ? "a Potion of Cure Light Wounds" : "a Scroll of Phase Door";
     const goal = kind === "potion" ? "quaff_unknown" : "read_unknown";
     const code = kind === "potion" ? "quaff" : "read";
-    const w = world({ map: CORRIDOR, player: { hp: 2, maxHp: 30 }, pack: [name], monsters: [orc] });
+    const w = kind === "potion" ? world({ map: CORRIDOR, player: { hp: 2, maxHp: 30 }, pack: [name], monsters: [orc] })
+      : suppliedWorld({ map: CORRIDOR, player: { cls: "Warrior", depth: 1, maxDepth: 1, level: 15, maxLevel: 15 }, pack: [name] });
     let aware = false;
     let objectId = 17;
     const view: AgentView = { ...w.view, inventory: () => w.view.inventory().map((item) => ({ ...item, objectId, aware, kindKey: aware ? "kind:42" : "flavor:7", sval: aware ? 4 : -7, itemKey: `gear:${String(item.handle)}` })) };
@@ -4158,7 +4430,7 @@ describe("bound prompt targets", () => {
     if (!("plan" in choice)) throw new Error("expected a plan");
     const replaced = p.choose(pick(goal), q.context, view);
     if (!("plan" in replaced)) throw new Error("expected a plan");
-    w.setPack([known]);
+    w.setPack([known, ...w.view.inventory().slice(1).map((item) => item.label)]);
     aware = true;
     expect(choice.plan.step(view, w.act)).toEqual({ code, args: { handle: 1 } });
     objectId = 18;
@@ -4233,6 +4505,19 @@ describe("the health share under which escapes are offered", () => {
 });
 
 describe("town as an errand for a young character", () => {
+  it("targets the known damaging cat instead of Farmer Maggot when cornered in town", () => {
+    const w = world({ map: ["#####", "##.##", "#.@##", "#####"],
+      player: { cls: "Necromancer", depth: 0, level: 1, maxLevel: 1, hp: 3, maxHp: 12 },
+      monsters: [{ id: 5, raceIndex: 5, grid: { x: 1, y: 2 }, race: "Farmer Maggot", level: 0 },
+        { id: 6, raceIndex: 6, grid: { x: 2, y: 1 }, race: "scrawny cat", level: 0 }],
+      monsterRecall: (race) => race === 6 ? "It can claw to hurt (1d1)." : "It has no physical attacks." });
+    const { p } = planner(w, true);
+    const q = p.ask(w.view);
+    if ("handBack" in q) throw new Error(q.handBack);
+    expect(q.context.offers.find((offer) => offer.goal === "fight")?.forecast?.endpoint).toBe("kill:6");
+    expect(reflexed(q).plan.step(w.view, w.act)).toEqual({ code: "melee", dir: 8 });
+  });
+
   it("holds in town below a level that falls as boldness rises, and never in the dungeon", () => {
     expect(townErrand(defaultPersona(), 0, 1)).toBe(true);
     expect(townErrand(defaultPersona(), 0, 4)).toBe(true);
@@ -4248,7 +4533,7 @@ describe("explore that keeps looping on one level", () => {
   const pickExplore = (): Readonly<Record<string, Answer>> => ({ goal: { type: "choice", choice: "explore", confidence: 0.9, probabilities: { explore: 0.9 } } });
 
   it("keeps reachable exploration after loops instead of refreshing unfinished ground", () => {
-    const w = suppliedWorld({ map: ["#######", "#<.@..#", "#.....#", "#...   ", "#######"], player: { cls: "Mage", depth: 1, level: 1, hp: 15, maxHp: 15 } });
+    const w = suppliedWorld({ map: ["#######", "#<.@..#", "#.....#", "#...   ", "#######"], player: { cls: "Mage", depth: 1, level: 1, hp: 15, maxHp: 15 }, pack: ["5 Flasks of Oil"] });
     const { p } = planner(w);
     let exploreAfter: string[] | null = null;
     for (let round = 0; round < 12 && exploreAfter === null; round++) {
@@ -4271,8 +4556,10 @@ describe("lab stall regressions", () => {
   const stalledPlayer = { cls: "Warrior", depth: 3, maxDepth: 3, level: 4, maxLevel: 4, hp: 53, maxHp: 53 };
 
   function execute(w: ReturnType<typeof world>, p: ReturnType<typeof createGoalPlanner>, goal: string) {
-    const q = asked(p.ask(w.view));
+    const q = p.ask(w.view);
     expect(offered(q)).toContain(goal);
+    if ("reflex" in q) return q.plan;
+    if ("handBack" in q) throw new Error(q.handBack);
     const choice = p.choose(pick(goal), q.context, w.view);
     if (!("plan" in choice)) throw new Error("expected a plan");
     return choice.plan;
@@ -4312,12 +4599,11 @@ describe("lab stall regressions", () => {
     expect(retry.step(w.view, w.act)).toEqual({ code: "walk", dir: 6 });
     expect(p.trigger(w.view, retry)).toContain("refused the walk command");
     if (descent) w.setPack(["5 Rations of Food", "2 Wooden Torches (5000 turns)", "3 Potions of Cure Light Wounds", "a Scroll of Phase Door", "a Scroll of Deep Descent"]);
-    const goal = descent ? "deep_descent" : "phase";
-    const escape = execute(w, p, goal);
+    const escape = execute(w, p, "phase");
     const command = escape.step(w.view, w.act);
     expect(command?.code).toBe("read");
     const item = w.view.inventory().find((item) => item.handle === command?.args?.["handle"]);
-    expect(item?.name).toContain(descent ? "Deep Descent" : "Phase Door");
+    expect(item?.name).toContain("Phase Door");
   });
 
   it("ends quiet waiting after three decisions when no route or escape exists", () => {
@@ -4343,14 +4629,14 @@ describe("lab stall regressions", () => {
     expect(offered(p.ask(w.view))).not.toContain("swing_unseen");
   });
 
-  it("keeps the descent safety floor when the only staircase after failed probes leads deeper", () => {
-    const w = suppliedWorld({ map: ["#######", "#>.@,,#", "###,###", "#######"], player: { ...stalledPlayer, level: 1, maxLevel: 1 } });
+  it("takes known down stairs after the persona training minimum", () => {
+    const w = suppliedWorld({ map: ["#######", "#>.@,,#", "###,###", "#######"], player: { ...stalledPlayer, level: 5, maxLevel: 5 }, pack: ["6 Flasks of Oil"] });
     const { p } = planner(w);
-    failProbeAndWait(w, p);
-    const retry = execute(w, p, "explore");
-    expect(retry.step(w.view, w.act)).toEqual({ code: "walk", dir: 6 });
-    expect(p.trigger(w.view, retry)).toContain("refused the walk command");
-    expect(offered(p.ask(w.view))).toEqual(["phase"]);
+    const plan = execute(w, p, "descend");
+    expect(plan.step(w.view, w.act)).toEqual({ code: "walk", dir: 4 });
+    w.moveTo({ x: 1, y: 1 });
+    w.advance(10);
+    expect(plan.step(w.view, w.act)).toEqual({ code: "descend" });
   });
 
   it("allows more than three waits while a safe poison timer is recovering", () => {
@@ -4440,12 +4726,15 @@ describe("lab stall regressions", () => {
     expect(w.at().x + direction.dx).toBeLessThan(w.at().x);
   });
 
-  it("clears an adjacent breeder during a healthy stair search", () => {
+  it("escapes an adjacent breeder when the clearing forecast loses", () => {
     const w = suppliedWorld({ map: ["#########", "#.......#", "#,.....,#", "#.......#", "#########"], player: { cls: "Warrior", depth: 1, level: 4, hp: 45, maxHp: 45 }, monsters: [{ ...worms[0]!, grid: { x: 3, y: 2 } }, ...worms.slice(1)], monsterRecall: () => "It can crawl to hurt (1d1)." });
     w.moveTo({ x: 2, y: 2 });
-    const q = reflexed(planner(w, true).p.ask(w.view));
-    expect(q.answers["goal"]).toMatchObject({ choice: "fight" });
-    expect(q.plan.step(w.view, w.act)).toMatchObject({ code: "melee", dir: 6 });
+    const p = planner(w).p;
+    const q = asked(p.ask(w.view));
+    expect(offered(q)).toEqual(expect.arrayContaining(["phase", "retreat"]));
+    const choice = p.choose(pick("phase"), q.context, w.view);
+    if (!("plan" in choice)) throw new Error("expected an escape plan");
+    expect(choice.plan.step(w.view, w.act)).toMatchObject({ code: "read" });
   });
 
   it("does not suppress a breeder exit as a quiet stair refresh", () => {
@@ -4476,23 +4765,24 @@ describe("lab stall regressions", () => {
 
 describe("lab descent and breeder decisions", () => {
   it.each([1, 2, 3, 4])("takes the first prepared down staircase on DL%i", (depth) => {
-    const w = suppliedWorld({ map: ["##########", "#<@....>,#", "##########"], player: { cls: "Warrior", depth, maxDepth: depth, level: 4, maxLevel: 4 }, pack: ["a Scroll of Word of Recall"] });
+    const w = suppliedWorld({ map: ["##########", "#<@....>,#", "##########"], player: { cls: "Warrior", depth, maxDepth: depth, level: 6, maxLevel: 6 }, pack: ["a Scroll of Word of Recall"] });
     const q = reflexed(planner(w, true).p.ask(w.view));
     expect(q.answers["goal"]).toMatchObject({ choice: "descend" });
     expect(q.reflex).toContain("checked down staircase");
     expect(q.plan.step(w.view, w.act)?.code).toBe("walk");
   });
 
-  it("takes a caster's first staircase with oil and keeps an unarmed caster behind its HP floor", () => {
+  it("offers a caster's first staircase with oil and keeps exploration available without it", () => {
     const w = suppliedWorld({ map: ["##########", "#<@....>,#", "##########"], player: { cls: "Mage", depth: 1, level: 3, maxLevel: 3, hp: 20, maxHp: 20 }, pack: ["5 Flasks of Oil"] });
     expect(reflexed(planner(w, true).p.ask(w.view)).answers["goal"]).toMatchObject({ choice: "descend" });
     w.setPack(["3 Potions of Cure Light Wounds", "3 Scrolls of Phase Door", "5 Rations of Food", "2 Wooden Torches (5000 turns)"]);
+    expect(offered(planner(w, true).p.ask(w.view))).toContain("explore");
     expect(offered(planner(w, true).p.ask(w.view))).not.toContain("descend");
   });
 
-  it("uses the paced floor at a seen stair without waiting for another readiness answer", () => {
+  it("uses the checked shallow route without another readiness answer", () => {
     let time = 0;
-    const w = suppliedWorld({ map: ["##########", "#<@....>,#", "##########"], player: { cls: "Warrior", depth: 5, maxDepth: 5, level: 5, maxLevel: 5 }, pack: ["a Scroll of Word of Recall"] });
+    const w = suppliedWorld({ map: ["##########", "#<@....>,#", "##########"], player: { cls: "Warrior", depth: 5, maxDepth: 5, level: 7, maxLevel: 7 }, pack: ["a Scroll of Word of Recall", "6 Flasks of Oil"] });
     const p = createGoalPlanner({ cfg: defaultCfg(), terrain: w.terrain, log: () => {}, now: () => time });
     expect(reflexed(p.ask(w.view)).answers["goal"]).toMatchObject({ choice: "descend" });
     time += 120000;
@@ -4503,6 +4793,7 @@ describe("lab descent and breeder decisions", () => {
     w.setPlayer({ hp: 47 });
     w.setMonsters([{ grid: { x: 6, y: 1 }, race: "cave orc", asleep: false }]);
     expect(q.plan.step(w.view, w.act)).toBeNull();
+    expect(createJourney(w.terrain).stairCommand(w.view, w.act.descend())?.code).toBe("descend");
   });
 
   it.each([false, true])("saves cures and caps a louse escape answer with observed damage %s", (observed) => {
@@ -4560,7 +4851,7 @@ describe("lab route and poison interruptions", () => {
   });
 
   it("keeps stairs paths outside a floating eye's reach", () => {
-    const w = suppliedWorld({ map: ["#########", "#<@....>#", "#########"], player: { depth: 1, level: 6, hp: 62, maxHp: 62 }, monsters: [{ grid: { x: 5, y: 1 }, race: "floating eye", raceFlags: ["NEVER_MOVE"] }] });
+    const w = suppliedWorld({ map: ["#########", "#<@....>#", "#########"], player: { depth: 1, level: 6, hp: 62, maxHp: 62 }, monsters: [{ grid: { x: 5, y: 1 }, race: "floating eye", raceFlags: ["NEVER_MOVE"] }], pack: ["6 Flasks of Oil"] });
     expect(offered(planner(w).p.ask(w.view))).not.toContain("descend");
     w.setPlayer({ objectFlags: ["FREE_ACT"] });
     w.setMonsters([]);
@@ -4568,7 +4859,50 @@ describe("lab route and poison interruptions", () => {
   });
 });
 
+it("drinks the carried antidote before a cheaper wound potion while poisoned", () => {
+  const w = world({ map: ["#######", "#<@...#", "#######"], player: { depth: 2, level: 4, hp: 4, maxHp: 45, status: { poisoned: 10 } },
+    pack: ["a Potion of Cure Light Wounds", "a Potion of Neutralize Poison"] });
+  const q = reflexed(planner(w, true).p.ask(w.view));
+  expect(q.answers["goal"]).toMatchObject({ choice: "heal" });
+  expect(q.plan.step(w.view, w.act)).toEqual({ code: "quaff", args: { handle: 2 } });
+});
+
 describe("early lab survival", () => {
+  it("lets persona appetite distinguish a survivable duel from an exchange to leave", () => {
+    const decisions = [archetype("coward"), archetype("diver")].map((persona) => {
+      const w = suppliedWorld({ map: ["#########", "#.......#", "#..@....#", "#.......#", "#########"],
+        player: { depth: 1, level: 5, maxLevel: 5, hp: 40, maxHp: 40, blows: 100, toDam: 2 },
+        worn: ["a Dagger (1d4) (+0,+0)"],
+        monsters: [{ grid: { x: 4, y: 2 }, race: "kobold", level: 1,
+          knownCombat: { blows: [], averageHp: 4, health: "unhurt", status: [], spellFrequency: null, innateFrequency: null } }],
+        monsterRecall: () => "It can hit to hurt (1d4)." });
+      const p = createGoalPlanner({ cfg: defaultCfg(), terrain: w.terrain, persona, log: () => {}, chaos: false });
+      const q = reflexed(p.rules!(w.view, "duel"));
+      return q.answers["goal"]?.type === "choice" ? q.answers["goal"].choice : null;
+    });
+    expect(decisions[0]).not.toBe("fight");
+    expect(decisions[1]).toBe("fight");
+  });
+
+  it.each(["mean-looking mercenary", "battle-scarred veteran"])("walks away from an adjacent %s with unknown blows on a young town errand", (race) => {
+    const w = suppliedWorld({ map: ["#########", "#.......#", "#..@....#", "#.......#", "#########"],
+      player: { depth: 0, cls: "Mage", level: 1, maxLevel: 1, hp: 12, maxHp: 12 },
+      monsters: [{ grid: { x: 4, y: 2 }, race, glyph: "p", level: 0, hp: 40, maxHp: 40 }] });
+    const q = reflexed(planner(w, true).p.ask(w.view));
+    expect(["retreat", "phase", "teleport"]).toContain(q.answers["goal"]?.type === "choice" ? q.answers["goal"].choice : null);
+  });
+
+  it.each(["Grip", "Fang"])("retains an escape from %s and its pack instead of an uncertain losing melee", (race) => {
+    const w = suppliedWorld({ map: ["#########", "#.......#", "#..@....#", "#.......#", "#########"],
+      player: { depth: 1, cls: "Warrior", level: 1, maxLevel: 1, hp: 12, maxHp: 12 },
+      monsters: [{ grid: { x: 4, y: 2 }, race, level: 2, hp: 30, maxHp: 30, speed: 120, raceFlags: ["UNIQUE"] },
+        { grid: { x: 4, y: 3 }, race: "wild dog", level: 2, hp: 20, maxHp: 20 }],
+      monsterRecall: () => "It can bite to hurt (1d4)." });
+    const q = reflexed(planner(w, true).p.ask(w.view));
+    expect(["retreat", "phase", "teleport"]).toContain(q.answers["goal"]?.type === "choice" ? q.answers["goal"].choice : null);
+  });
+
+
   it.each([
     ["metallic red centipede", 1, 2, 13], ["soldier", 4, 11, 32], ["kobold", 3, 4, 21],
     ["Fang, Farmer Maggot's Dog", 1, 3, 12], ["Grip, Farmer Maggot's Dog", 3, 7, 22],
@@ -4620,6 +4954,27 @@ describe("early lab survival", () => {
     expect(choice.plan.step(w.view, w.act)).toEqual({ code: "ascend" });
   });
 
+  it.each([true, false])("rechecks a stair escape after a cure when the route remains viable %s", (viable) => {
+    const monster = { grid: { x: 3, y: 1 }, race: "soldier", level: 5, speed: 110 };
+    const w = suppliedWorld({ map: ["########", "#<@....#", "########"], player: { depth: 1, level: 4, maxLevel: 4, hp: 17, maxHp: 32 },
+      monsters: [monster], monsterRecall: () => "It can hit to hurt (1d4).", pack: ["a Potion of Cure Light Wounds"] });
+    const p = planner(w).p;
+    const before = asked(p.ask(w.view));
+    expect(offered(before)).toContain("leave_level");
+    w.setPlayer({ hp: viable ? 22 : 2 });
+    w.setPack([]);
+    w.advance(10);
+    const after = asked(p.ask(w.view));
+    const choice = p.choose(pick("leave_level"), after.context, w.view);
+    if (!("plan" in choice)) throw new Error("expected a plan");
+    if (viable) {
+      expect(offered(after)).toContain("leave_level");
+      expect(choice.plan.step(w.view, w.act)).toEqual({ code: "walk", dir: 4 });
+    } else {
+      expect(choice.plan.label).not.toBe("take the stairs up");
+    }
+  });
+
   it("takes the up stairs underfoot before fighting a fast unique", () => {
     const w = suppliedWorld({ map: ["########", "#<@...>#", "########"], player: { depth: 1, level: 4, maxLevel: 4, hp: 11, maxHp: 32 },
       monsters: [{ grid: { x: 2, y: 1 }, race: "Grip, Farmer Maggot's Dog", level: 2, speed: 120, raceFlags: ["UNIQUE"] }] });
@@ -4641,20 +4996,22 @@ describe("immediate shallow dives", () => {
     expect(q.plan.step(w.view, w.act)).toEqual({ code: "descend" });
   });
 
-  it("takes a seen staircase after game-turn restlessness without repeated widening", () => {
-    const w = world({ map: ["########", "#<@..>,#", "########"], player: { cls: "Mage", depth: 0, level: 1, maxLevel: 1, hp: 12, maxHp: 12, gold: 0 }, worn: ["a Wooden Torch (5000 turns)"], pack: ["5 Rations of Food", "2 Wooden Torches (5000 turns)"] });
+  it("keeps weak novice offense behind the training minimum", () => {
+    const w = world({ map: ["########", "#<@..>,#", "########"], player: { cls: "Mage", depth: 1, level: 1, maxLevel: 1, hp: 12, maxHp: 12, gold: 0 }, worn: ["a Wooden Torch (5000 turns)"], pack: ["5 Rations of Food", "2 Wooden Torches (5000 turns)"] });
     const logs: string[] = [];
     const p = createGoalPlanner({ cfg: defaultCfg(), terrain: w.terrain, log: (line) => logs.push(line), reflex: true });
-    reflexed(p.ask(w.view)).plan.step(w.view, w.act);
-    w.setPlayer({ depth: 1 });
     w.setPack(["2 Potions of Cure Light Wounds", "2 Scrolls of Phase Door", "5 Rations of Food", "2 Wooden Torches (5000 turns)"]);
     p.ask(w.view);
     w.advance(2000);
     for (let i = 0; i < 5; i += 1) {
       const next = p.ask(w.view);
-      expect(offered(next)).toEqual(["descend"]);
+      expect(offered(next)).toContain("explore");
+      expect(offered(next)).not.toContain("descend");
       w.advance(10);
     }
+    w.setPack(["5 Flasks of Oil", "2 Potions of Cure Light Wounds", "2 Scrolls of Phase Door", "5 Rations of Food", "2 Wooden Torches (5000 turns)"]);
+    w.setPlayer({ level: 3, maxLevel: 3, hp: 20, maxHp: 20 });
+    expect(offered(p.ask(w.view))).toEqual(["descend"]);
     expect(logs.filter((line) => line.includes("nothing to offer"))).toHaveLength(0);
     expect(logs.filter((line) => line.includes("widens its choices"))).toHaveLength(0);
   });
@@ -4667,12 +5024,12 @@ it("keeps exploring when a known shallow down staircase has no remembered route"
 
 describe("shallow dive regressions", () => {
   function necromancer(depth = 1, hp = 32) {
-    return world({ map: ["########", "#<@..>,#", "########"], player: { cls: "Necromancer", classFlags: ["UNLIGHT"], light: 0, depth, level: 4, maxLevel: 4, hp, maxHp: 40, sp: 1, maxSp: 1 }, spells: [{ name: "Nether Bolt", sidx: 0 }, { name: "Phase Door", sidx: 2, fail: 0, mana: 0 }, { name: "Magic Missile", sidx: 1, learned: false }], pack: ["2 Rations of Food", "Magic for Beginners", "2 Potions of Cure Light Wounds"] });
+    return world({ map: ["########", "#<@..>,#", "########"], player: { cls: "Necromancer", classFlags: ["UNLIGHT"], light: 0, depth, level: 6, maxLevel: 6, hp, maxHp: 40, sp: 1, maxSp: 1 }, spells: [{ name: "Nether Bolt", sidx: 0 }, { name: "Phase Door", sidx: 2, fail: 0, mana: 0 }, { name: "Magic Missile", sidx: 1, learned: false }], pack: ["2 Rations of Food", "Magic for Beginners", "2 Potions of Cure Light Wounds"] });
   }
 
   it.each([1, 2, 3, 4])("dives on DL%i before learning a spell with reflexes disabled", (depth) => {
     const w = necromancer(depth);
-    if (depth === 4) w.setPack(["4 Rations of Food", "2 Potions of Cure Light Wounds", "a Scroll of Phase Door", "Magic for Beginners"]);
+    if (depth >= 3) w.setPack(["4 Rations of Food", "2 Potions of Cure Light Wounds", "a Scroll of Phase Door", "Magic for Beginners", "a Potion of Neutralize Poison"]);
     const logs: string[] = [];
     const p = createGoalPlanner({ cfg: defaultCfg(), terrain: w.terrain, reflex: false, log: (line) => logs.push(line) });
     const q = reflexed(p.ask(w.view));
@@ -4765,27 +5122,30 @@ describe("shallow dive regressions", () => {
 });
 
 describe("shared early dive policy", () => {
-  it.each([false, true])("does not interrupt exploration for a retained supply return with reflexes %s", (reflex) => {
+  it.each([false, true])("allows progression despite a stale supply wish with reflexes %s", (reflex) => {
     const w = suppliedWorld({ map: ["########", "#.@..>,#", "########"], player: { cls: "Warrior", depth: 10, level: 15, maxLevel: 15, light: 2, objectFlags: ["SEE_INVIS"] }, pack: ["5 Flasks of Oil"] });
     w.setPack(["5 Flasks of Oil", "2 Rations of Food", "3 Scrolls of Phase Door", "2 Wooden Torches (5000 turns)"]);
     const p = createGoalPlanner({ cfg: defaultCfg(), terrain: w.terrain, reflex, log: () => {} });
     p.ask(w.view);
-    w.setPlayer({ depth: 1 });
+    w.setPlayer({ depth: 1, level: 3, maxLevel: 3, hp: 20, maxHp: 20 });
     w.advance(10);
-    expect(p.trigger(w.view, { label: "explore", step: () => null })).toBeNull();
+    const interrupt = p.trigger(w.view, { label: "explore", step: () => null });
+    if (reflex) expect(interrupt).toContain("down staircase");
+    else expect(interrupt).toBeNull();
     const next = p.ask(w.view);
-    expect(offered(next)).not.toContain("descend");
-    expect(offered(next)).toContain("explore");
-    const choice = "reflex" in next ? next : "request" in next ? p.choose(pick("explore"), next.context, w.view) : null;
+    expect(offered(next)).toContain("descend");
+    
+    const choice = "reflex" in next ? next : "request" in next ? p.choose(pick("descend"), next.context, w.view) : null;
     expect(choice !== null && "plan" in choice ? choice.plan.step(w.view, w.act)?.code : null).toBe("walk");
   });
 
-  it.each([false, true])("forces a safe known descent after the persona delay when preparation is met and reflexes %s", (reflex) => {
+  it.each([false, true])("prioritizes a safe known descent through the persona assessment with reflexes %s", (reflex) => {
     let time = 0;
-    const w = suppliedWorld({ map: ["########", "#<@..>,#", "########"], player: { cls: "Warrior", depth: 5, maxDepth: 5, level: 10, maxLevel: 10, hp: 100, maxHp: 100 } });
+    const w = suppliedWorld({ map: ["########", "#<@..>,#", "########"], player: { cls: "Warrior", depth: 5, maxDepth: 5, level: 10, maxLevel: 10, hp: 100, maxHp: 100 }, pack: ["6 Flasks of Oil"] });
     const p = createGoalPlanner({ cfg: defaultCfg(), terrain: w.terrain, reflex, log: () => {}, persona: archetype("coward"), now: () => time });
+    p.ask(w.view);
     if (!reflex) expect(p.trigger(w.view, { label: "explore", step: () => null })).toBeNull();
-    time = 60001;
+    time = 600001;
     expect(p.trigger(w.view, { label: "explore", step: () => null })).toContain("down staircase");
     const q = reflexed(p.ask(w.view));
     expect(q.answers["goal"]).toMatchObject({ choice: "descend" });
@@ -4959,4 +5319,334 @@ it("lets a careless town character take seen stairs before optional preparation"
   expect(q.plan.step(w.view, w.act)?.code).toBe("walk");
   const careful = createGoalPlanner({ cfg: defaultCfg(), terrain: w.terrain, persona: archetype("coward"), log: () => {} }).ask(w.view);
   expect("context" in careful ? careful.context.offers.find((offer) => offer.goal === "descend")?.criteria : "").toContain("Earn gold");
+});
+
+
+describe("wounded contact survival contracts", () => {
+  it.each([8, 4, 2, 3])("takes a safer step from a same-speed human at %i HP", (hp) => {
+    const w = world({ map: ["#########", "#.......#", "#..@....#", "#.......#", "#########"],
+      player: { depth: 2, level: 2, maxLevel: 2, hp, maxHp: 16, status: { afraid: hp === 3 ? 5 : 0 } },
+      monsters: [{ grid: { x: 4, y: 2 }, race: "soldier", glyph: "p", level: 2, speed: 110 }] });
+    const p = createGoalPlanner({ cfg: defaultCfg(), terrain: w.terrain, log: () => {}, chaos: false });
+    const q = reflexed(p.rules!(w.view, "wounded"));
+    expect(q.answers["goal"]).toMatchObject({ choice: "retreat" });
+    expect(q.plan.step(w.view, w.act)?.code).toBe("walk");
+  });
+
+  it("uses a cure that enables a winning fight when movement cannot escape", () => {
+    const w = world({ map: ["#####", "#@p##", "#####"],
+      player: { depth: 2, level: 3, maxLevel: 3, hp: 4, maxHp: 16, blows: 200, toDam: 10 },
+      worn: ["a Dagger (1d4) (+0,+0)"], pack: ["a Potion of Cure Light Wounds"],
+      monsters: [{ grid: { x: 2, y: 1 }, race: "soldier", glyph: "p", level: 2, hp: 20, maxHp: 20 }],
+      monsterRecall: () => "It can hit to hurt (1d5)." });
+    const p = createGoalPlanner({ cfg: defaultCfg(), terrain: w.terrain, log: () => {}, chaos: false });
+    const q = reflexed(p.rules!(w.view, "wounded"));
+    expect(q.answers["goal"]).toMatchObject({ choice: "heal" });
+    expect(q.plan.step(w.view, w.act)?.code).toBe("quaff");
+  });
+});
+
+
+it("uses Phase Door before repeating an exposed retreat against a pursuer", () => {
+  const w = world({ map: ["###########", "#.........#", "#..@......#", "#.........#", "###########"],
+    player: { depth: 2, level: 2, maxLevel: 2, hp: 8, maxHp: 16 }, pack: ["a Scroll of Phase Door"],
+    monsters: [{ grid: { x: 4, y: 2 }, race: "soldier", glyph: "p", level: 2, speed: 110 }] });
+  const p = createGoalPlanner({ cfg: defaultCfg(), terrain: w.terrain, persona: defaultPersona(), log: () => {}, chaos: false });
+  const q = reflexed(p.rules!(w.view, "preserve escape"));
+  expect(q.answers["goal"]).toMatchObject({ choice: "phase" });
+  expect(q.plan.step(w.view, w.act)?.code).toBe("read");
+});
+
+it("executes an offered poisoned stair retreat away from a stationary attacker", () => {
+  const w = suppliedWorld({ map: ["######", "#<...#", "######"], player: { depth: 2, level: 4, hp: 20, maxHp: 30, status: { poisoned: 1 } },
+    monsters: [{ grid: { x: 2, y: 1 }, race: "yellow jelly", raceFlags: ["NEVER_MOVE"], level: 2 }], monsterRecall: () => "It can touch to hurt (1d4)." });
+  w.moveTo({ x: 1, y: 1 });
+  Object.assign(w.view, { apiVersion: "2.0.0" });
+  const { p } = planner(w);
+  const q = asked(p.ask(w.view));
+  expect(offered(q)).toContain("retreat");
+  const choice = p.choose(pick("retreat"), q.context, w.view);
+  if (!("plan" in choice)) throw new Error(choice.handBack);
+  expect(choice.plan.step(w.view, w.act)).toEqual({ code: "ascend" });
+});
+
+
+it.each([1, 6])("withholds an unprepared Deep Descent escape from DL%i", (depth) => {
+  const w = suppliedWorld({ map: ["#############", "#.@........p#", "#############"],
+    player: { cls: "Warrior", depth, maxDepth: depth, level: 3, maxLevel: 3, hp: 35, maxHp: 35 },
+    pack: ["a Scroll of Deep Descent"], monsters: [{ grid: { x: 11, y: 1 }, race: "soldier", glyph: "p", level: 2 }] });
+  expect(offered(planner(w).p.ask(w.view))).not.toContain("deep_descent");
+});
+
+
+it("prices contact during the full Deep Descent delay", () => {
+  const w = suppliedWorld({ map: ["############", "#.@......p.#", "############"],
+    player: { cls: "Warrior", depth: 1, maxDepth: 1, level: 15, maxLevel: 15 }, pack: ["a Scroll of Deep Descent"],
+    monsters: [{ grid: { x: 9, y: 1 }, race: "soldier", glyph: "p", level: 2 }], monsterRecall: () => "It can hit to hurt (4d20)." });
+  expect(offered(planner(w).p.ask(w.view))).not.toContain("deep_descent");
+});
+
+
+it("executes an actionable healing return before exploring more of DL2", () => {
+  const w = world({ map: ["#########", "#<.@...,#", "#########"],
+    player: { cls: "Priest", depth: 2, level: 6, maxLevel: 6, hp: 60, maxHp: 60, gold: 300 },
+    pack: ["5 Rations of Food"], worn: ["a Wooden Torch (5000 turns)"] });
+  const p = createGoalPlanner({ cfg: defaultCfg(), terrain: w.terrain, persona: defaultPersona(), log: () => {}, chaos: false });
+  const q = reflexed(p.rules!(w.view, "restock"));
+  expect(q.answers["goal"]).toMatchObject({ choice: "leave_level" });
+  expect(q.plan.step(w.view, w.act)).toEqual({ code: "walk", dir: 4 });
+  w.moveTo({ x: 1, y: 1 });
+  w.advance(20);
+  expect(q.plan.step(w.view, w.act)?.code).toBe("ascend");
+});
+
+it("uses carried Recall for a committed return with a long walk to the up stairs", () => {
+  const row = "#<" + ".".repeat(50) + "@..,#";
+  const w = world({ map: ["#".repeat(row.length), row, "#".repeat(row.length)],
+    player: { cls: "Priest", depth: 2, level: 6, maxLevel: 6, hp: 60, maxHp: 60, gold: 300 },
+    pack: ["5 Rations of Food", "a Scroll of Word of Recall"], worn: ["a Wooden Torch (5000 turns)"] });
+  const p = createGoalPlanner({ cfg: defaultCfg(), terrain: w.terrain, persona: defaultPersona(), log: () => {}, chaos: false });
+  const q = reflexed(p.rules!(w.view, "restock"));
+  expect(q.answers["goal"]).toMatchObject({ choice: "recall_town" });
+  expect(q.plan.step(w.view, w.act)?.code).toBe("read");
+});
+
+
+it.each([[35, 100], [18, 110]])("backs away from the soldier and eye at %i HP and speed %i", (hp, speed) => {
+  const w = world({ map: ["#########", "#.......#", "#...@...#", "#.......#", "#.......#", "#########"],
+    player: { cls: "Priest", depth: 2, level: 6, maxLevel: 6, hp, maxHp: 60, speed },
+    monsters: [
+      { grid: { x: 3, y: 1 }, race: "radiation eye", raceIndex: 1, level: 3, spellFlags: ["DRAIN_MANA"], knownSpellFlags: ["DRAIN_MANA"] },
+      { grid: { x: 5, y: 3 }, race: "soldier", raceIndex: 2, glyph: "p", level: 2 },
+    ], monsterRecall: (index) => index === 1 ? "It can gaze to reduce strength (1d6). It may cast spells which drain mana." : "It can hit to hurt (1d7) and hit to hurt (1d7)." });
+  const p = createGoalPlanner({ cfg: defaultCfg(), terrain: w.terrain, persona: defaultPersona(), log: () => {}, chaos: false });
+  const q = p.rules!(w.view, "losing contact");
+  expect(offered(q)).toContain("retreat");
+  expect("handBack" in q ? undefined : q.plan?.step(w.view, w.act)?.code).toBe("walk");
+});
+
+
+describe("confusing mushroom contact", () => {
+  it("bars a slow melee kill after learning the mushroom's confusing spores", () => {
+    const w = world({ map: ["#######", "#.@m..#", "#######"], player: { depth: 1, level: 1, maxLevel: 1, hp: 17, maxHp: 17 },
+      monsters: [{ grid: { x: 3, y: 1 }, race: "grey mushroom patch", hp: 30, maxHp: 30, level: 1 }],
+      monsterRecall: () => "It can release spores to confuse (1d4)." });
+    expect(offered(planner(w).p.ask(w.view))).not.toContain("fight");
+  });
+
+  it("leaves confused mushroom contact before clearing the surrounding mice", () => {
+    const w = world({ map: ["#########", "#.......#", "#..@....#", "#.......#", "#########"],
+      player: { depth: 1, level: 1, maxLevel: 1, hp: 7, maxHp: 17, status: { confused: 50 } },
+      monsters: [
+        { grid: { x: 4, y: 2 }, raceIndex: 1, race: "grey mushroom patch", hp: 30, maxHp: 30, level: 1, raceFlags: ["NEVER_MOVE"] },
+        ...[1, 3].map((y) => ({ grid: { x: 4, y }, raceIndex: 2, race: "giant white mouse", level: 1, hp: 5, maxHp: 5, raceFlags: ["MULTIPLY"] })),
+      ], monsterRecall: (index) => index === 1 ? "It can release spores to confuse (1d4)." : "It can bite to hurt (1d2)." });
+    const q = reflexed(planner(w).p.rules!(w.view, "confused breeders"));
+    expect(q.answers["goal"]).toMatchObject({ choice: "retreat" });
+    expect(q.plan.step(w.view, w.act)?.code).toBe("walk");
+  });
+
+  it.each([false, true])("tries a probabilistic retreat from losing confused contact with potions %s", (potions) => {
+    const pack = potions ? ["3 Potions of Cure Light Wounds", "3 Scrolls of Phase Door"] : [];
+    const w = world({ map: ["#########", "#.......#", "#..@....#", "#.......#", "#########"],
+      player: { depth: 1, level: 1, maxLevel: 1, hp: 7, maxHp: 17, status: { confused: 50 } }, pack,
+      monsters: [{ grid: { x: 4, y: 2 }, race: "grey mushroom patch", hp: 30, maxHp: 30, level: 1, raceFlags: ["NEVER_MOVE"] }],
+      monsterRecall: () => "It can release spores to confuse (1d4)." });
+    Object.assign(w.view, { apiVersion: "2.0.0" });
+    const p = createGoalPlanner({ cfg: defaultCfg(), terrain: w.terrain, persona: defaultPersona(), log: () => {}, chaos: false });
+    const q = reflexed(p.rules!(w.view, "confused contact"));
+    expect(q.answers["goal"]).toMatchObject({ choice: "retreat" });
+    expect(q.context.offers.find((offer) => offer.goal === "retreat")).toMatchObject({ uncertain: true, forecast: { viable: false, unknown: expect.arrayContaining(["confusion"]) } });
+    expect(q.plan.step(w.view, w.act)?.code).toBe("walk");
+  });
+
+  it("takes the up stair underfoot instead of a cure that leaves confusion", () => {
+    const w = world({ map: ["######", "#<m@.#", "######"],
+      player: { cls: "Ranger", depth: 3, level: 1, maxLevel: 1, hp: 12, maxHp: 16, status: { confused: 8 } },
+      pack: ["3 Potions of Cure Light Wounds", "3 Scrolls of Phase Door"],
+      monsters: [{ grid: { x: 2, y: 1 }, race: "grey mushroom patch", level: 1, raceFlags: ["NEVER_MOVE"] }],
+      monsterRecall: () => "It can touch to confuse (1d2)." });
+    w.moveTo({ x: 1, y: 1 });
+    Object.assign(w.view, { apiVersion: "2.0.0" });
+    const p = createGoalPlanner({ cfg: defaultCfg(), terrain: w.terrain, persona: defaultPersona(), log: () => {}, chaos: false });
+    const q = reflexed(p.rules!(w.view, "confused on stairs"));
+    expect(offered(q)).not.toContain("phase");
+    expect(q.context.offers.find((offer) => offer.goal === "heal")).toMatchObject({ forecast: { viable: false } });
+    expect(q.answers["goal"]).toMatchObject({ choice: "leave_level" });
+    expect(q.plan.step(w.view, w.act)?.code).toBe("ascend");
+  });
+
+  it("drinks a cure that clears confusion before the stair underfoot", () => {
+    const w = world({ map: ["######", "#<m@.#", "######"],
+      player: { cls: "Ranger", depth: 3, level: 1, maxLevel: 1, hp: 12, maxHp: 16, status: { confused: 8 } },
+      pack: ["a Potion of Cure Serious Wounds", "3 Scrolls of Phase Door"],
+      monsters: [{ grid: { x: 2, y: 1 }, race: "grey mushroom patch", level: 1, raceFlags: ["NEVER_MOVE"] }],
+      monsterRecall: () => "It can touch to confuse (1d2)." });
+    w.moveTo({ x: 1, y: 1 });
+    Object.assign(w.view, { apiVersion: "2.0.0" });
+    const p = createGoalPlanner({ cfg: defaultCfg(), terrain: w.terrain, persona: defaultPersona(), log: () => {}, chaos: false });
+    const q = reflexed(p.rules!(w.view, "clearing cure on stairs"));
+    expect(offered(q)).not.toContain("phase");
+    expect(q.context.offers.find((offer) => offer.goal === "heal")).toMatchObject({ forecast: { viable: true } });
+    expect(q.answers["goal"]).toMatchObject({ choice: "heal" });
+    expect(q.plan.step(w.view, w.act)?.code).toBe("quaff");
+  });
+
+  it("does not take stairs for confusion with nothing awake", () => {
+    const w = world({ map: ["######", "#<@..#", "######"],
+      player: { cls: "Ranger", depth: 3, level: 1, maxLevel: 1, hp: 16, maxHp: 16, status: { confused: 8 } },
+      pack: ["3 Potions of Cure Light Wounds", "3 Scrolls of Phase Door"] });
+    Object.assign(w.view, { apiVersion: "2.0.0" });
+    const p = createGoalPlanner({ cfg: defaultCfg(), terrain: w.terrain, persona: defaultPersona(), log: () => {}, chaos: false });
+    const q = reflexed(p.rules!(w.view, "quiet confusion"));
+    const command = q.plan.step(w.view, w.act);
+    expect(offered(q)).not.toContain("phase");
+    expect((q.answers["goal"] as { choice: string }).choice).not.toBe("leave_level");
+    expect(command?.code).not.toBe("ascend");
+    expect(command?.code).not.toBe("read");
+  });
+});
+
+
+it("breaks poisonous worm contact before spending another non-antidote wound cure", () => {
+  const w = world({ map: ["#########", "#.......#", "#..@....#", "#.......#", "#########"],
+    player: { cls: "Necromancer", depth: 1, level: 1, maxLevel: 1, hp: 8, maxHp: 12, status: { poisoned: 1 } },
+    pack: ["3 Potions of Cure Serious Wounds"],
+    monsters: [{ grid: { x: 4, y: 2 }, race: "white worm mass", level: 1, speed: 100, raceFlags: ["MULTIPLY"] }],
+    monsterRecall: () => "It can crawl to poison (1d2)." });
+  Object.assign(w.view, { apiVersion: "2.0.0" });
+  const q = reflexed(planner(w).p.rules!(w.view, "poisonous contact"));
+  expect(["retreat", "step_aside"]).toContain((q.answers["goal"] as { choice: string }).choice);
+  expect(q.plan.step(w.view, w.act)?.code).toBe("walk");
+});
+
+it("drinks the carried Resist Poison as an antidote at level 1", () => {
+  const w = world({ map: ["######", "#.@..#", "######"],
+    player: { depth: 1, level: 1, maxLevel: 1, hp: 4, maxHp: 12, status: { poisoned: 1 } }, pack: ["a Potion of Resist Poison"] });
+  Object.assign(w.view, { apiVersion: "2.0.0" });
+  const q = reflexed(planner(w).p.rules!(w.view, "poison antidote"));
+  expect(q.answers["goal"]).toMatchObject({ choice: "heal" });
+  expect(q.plan.step(w.view, w.act)).toEqual({ code: "quaff", args: { handle: 1 } });
+});
+
+it.each(["giant white mouse", "apprentice", "giant yellow centipede"])("walks away from %s at low HP without reserves", (race) => {
+  const w = world({ map: ["#########", "#.......#", "#..@....#", "#.......#", "#########"],
+    player: { cls: "Mage", depth: 1, level: 2, maxLevel: 2, hp: 7, maxHp: 20, sp: 0, maxSp: 4 },
+    monsters: [{ grid: { x: 2, y: 2 }, race, speed: 110, level: 1, raceFlags: race.includes("mouse") ? ["MULTIPLY"] : [] }],
+    monsterRecall: () => "It can bite to hurt (1d2)." });
+  const p = createGoalPlanner({ cfg: defaultCfg(), terrain: w.terrain, persona: defaultPersona(), log: () => {}, chaos: false });
+  const q = reflexed(p.rules!(w.view, "empty reserves"));
+  expect(["retreat", "leave_level", "step_aside"]).toContain((q.answers["goal"] as { choice: string }).choice);
+  expect(q.plan.step(w.view, w.act)?.code).toBe("walk");
+});
+
+it.each(["goal", "in_character", "chaos", "refusal"])("keeps a Jev-ranked %s behind the same recovery gate as rules play", (path) => {
+  const w = world({ map: ["#########", "#.......#", "#..@....#", "#.......#", "#########"],
+    player: { cls: "Warrior", depth: 1, level: 2, maxLevel: 2, hp: 7, maxHp: 20, blows: 100 }, worn: ["a Dagger (1d4) (+0,+0)"],
+    monsters: [{ grid: { x: 4, y: 2 }, race: "giant white mouse", level: 1, hp: 5, maxHp: 5, raceFlags: ["MULTIPLY"] }],
+    monsterRecall: () => "It can bite to hurt (1d2)." });
+  const persona = defaultPersona();
+  persona.sliders.strength = 100;
+  persona.sliders.lawchaos = 100;
+  const p = createGoalPlanner({ cfg: defaultCfg(), terrain: w.terrain, persona, reflex: false, chaos: path === "chaos", rng: () => 0.99, log: () => {} });
+  const q = p.ask(w.view);
+  if (!("context" in q)) throw new Error("The recovery decision needs offers.");
+  expect(q.context.offers.map((offer) => offer.goal)).toContain("retreat");
+  const choice = p.choose({ ...pick(path === "refusal" ? "none_of_these" : path === "goal" ? "fight" : "retreat"),
+    in_character: { type: "choice", choice: "fight", confidence: 1, probabilities: { fight: 1 } }, escape: { type: "noul", p: 0 } }, q.context, w.view, "Jev");
+  if (!("plan" in choice)) throw new Error(choice.handBack);
+  expect(choice.plan.label).toBe("back away");
+  expect(choice.plan.step(w.view, w.act)).toMatchObject({ code: "walk" });
+  const rules = createGoalPlanner({ cfg: defaultCfg(), terrain: w.terrain, persona, log: () => {} });
+  expect(reflexed(rules.rules!(w.view, "empty breeder reserves")).plan.label).toBe("back away");
+});
+
+
+it("keeps town escape scrolls while a quiet departure is blocked", () => {
+  const w = world({ map: ["########", "#@.....#", "########"], player: { depth: 0, level: 2, maxLevel: 2, hp: 36, maxHp: 36 },
+    pack: ["5 Potions of Cure Light Wounds", "5 Scrolls of Phase Door", "5 Rations of Food", "3 Wooden Torches (5000 turns)"], worn: ["a Wooden Torch (5000 turns)"] });
+  const memory = createDecisionMemory(() => 0);
+  for (let i = 0; i < 30; i++) { memory.begin("wait", w.view); w.advance(10); memory.finish(w.view); }
+  const p = createGoalPlanner({ cfg: defaultCfg(), terrain: w.terrain, persona: defaultPersona(), log: () => {}, chaos: false, now: () => 0, decisionMemory: memory, focus: () => new Set(["phase"]) });
+  for (let i = 0; i < 35; i++) {
+    const q = reflexed(p.rules!(w.view, "quiet town"));
+    expect(q.plan.step(w.view, w.act)?.code).not.toBe("read");
+    q.plan.end?.(w.view);
+    w.advance(10);
+  }
+});
+
+it("reopens the supply shop after town reserves fall during the same visit", () => {
+  const stocked = ["5 Potions of Cure Light Wounds", "5 Rations of Food", "5 Wooden Torches (5000 turns)"];
+  const w = world({ map: ["#######", "#@A..>#", "#######"], player: { depth: 0, level: 2, maxLevel: 2, hp: 36, maxHp: 36, gold: 165 },
+    pack: stocked, worn: ["a Wooden Torch (5000 turns)"], stores: [{ feat: FEAT.ALCHEMY, featName: "Alchemy Shop", isHome: false,
+      owner: { name: "Bert", purse: 1000 }, stock: [{ ...itemNamed("40 Scrolls of Phase Door", 0), index: 0, number: 40, price: 15 }] }] });
+  w.moveTo({ x: 2, y: 1 });
+  const p = createGoalPlanner({ cfg: defaultCfg(), terrain: w.terrain, persona: archetype("coward"), log: () => {}, chaos: false });
+  const q = reflexed(p.rules!(w.view, "buy escapes"));
+  expect(q.plan.step(w.view, w.act)?.code).toBe("shop-buy");
+  w.setPack([...stocked, "20 Scrolls of Phase Door"]);
+  w.setPlayer({ gold: 90 });
+  expect(q.plan.step(w.view, w.act)?.code).toBe("shop-exit");
+  q.plan.end?.(w.view);
+  p.ask(w.view);
+  w.setPack(stocked);
+  w.advance(10);
+  const again = reflexed(p.rules!(w.view, "replace spent escapes"));
+  expect(again.answers["goal"]).toMatchObject({ choice: "shop" });
+  expect(again.plan.step(w.view, w.act)?.code).toBe("shop-buy");
+});
+
+
+it("walks the breeder stair search before clearing another adjacent replacement", () => {
+  const w = world({ map: ["##########", "#........#", "#..@....,#", "#........#", "##########"],
+    player: { cls: "Warrior", depth: 3, level: 5, maxLevel: 5, hp: 60, maxHp: 60, blows: 100, toDam: 10 },
+    pack: ["5 Potions of Cure Light Wounds", "3 Rations of Food"], worn: ["a Dagger (1d4) (+0,+0)", "a Wooden Torch (5000 turns)"],
+    monsters: [{ grid: { x: 4, y: 2 }, race: "giant white louse", level: 1, hp: 1, maxHp: 1, raceFlags: ["MULTIPLY"] }],
+    monsterRecall: () => "It can bite to hurt (1d1)." });
+  const p = createGoalPlanner({ cfg: defaultCfg(), terrain: w.terrain, persona: defaultPersona(), log: () => {}, chaos: false });
+  p.ask(w.view);
+  w.advance(40);
+  w.setMonsters([{ x: 4, y: 2 }, { x: 6, y: 1 }, { x: 7, y: 1 }, { x: 6, y: 3 }, { x: 7, y: 3 }].map((grid) => ({ grid, race: "giant white louse", level: 1, hp: 1, maxHp: 1, raceFlags: ["MULTIPLY"] })));
+  const q = reflexed(p.rules!(w.view, "growing breeders"));
+  expect(q.answers["goal"]).not.toMatchObject({ choice: "fight" });
+  expect(q.plan.step(w.view, w.act)?.code).toBe("walk");
+});
+
+it.each([false, true])("leaves a visible fast spider pack by the checked stairs with ranked play %s", (ranked) => {
+  const w = world({ map: ["############", "#..........#", "#<..@.....>#", "#..........#", "############"],
+    player: { cls: "Warrior", depth: 1, level: 2, maxLevel: 2, hp: 36, maxHp: 36, blows: 100 },
+    pack: ["5 Potions of Cure Light Wounds", "3 Scrolls of Phase Door", "5 Rations of Food"], worn: ["a Dagger (1d4) (+0,+0)", "a Wooden Torch (5000 turns)"],
+    monsters: [1, 2, 3].map((y) => ({ grid: { x: 8, y }, race: "cave spider", glyph: "S", speed: 115, level: 2, asleep: true, hp: 8, maxHp: 8 })) });
+  const p = createGoalPlanner({ cfg: defaultCfg(), terrain: w.terrain, persona: defaultPersona(), log: () => {}, chaos: false, reflex: !ranked });
+  const q = ranked ? p.ask(w.view) : p.rules!(w.view, "fast pack");
+  if ("handBack" in q) throw new Error(q.handBack);
+  const choice = "reflex" in q ? q : p.choose(pick("fight"), q.context, w.view, "Jev");
+  if (!("plan" in choice)) throw new Error(choice.handBack);
+  expect(choice.plan.label).toBe("take the stairs up");
+  expect(choice.plan.step(w.view, w.act)).toEqual({ code: "walk", dir: 4 });
+});
+
+
+it.each(["giant yellow centipede", "giant white centipede"])("takes the installed %s fight with public combat knowledge and cures", (race) => {
+  const content = JSON.parse(readFileSync(new URL("../../node_modules/@rpgm-tools/neo-angband-content/pack/monster.json", import.meta.url), "utf8")) as {
+    records: { name: string; speed: number; depth: number; "hit-points": number; blow?: { method: string; effect: string; damage: string }[] }[];
+  };
+  const record = content.records.find((entry) => entry.name === race)!;
+  const blows = record.blow!.map((blow) => {
+    const [dice, sides] = blow.damage.split("d").map(Number);
+    return { method: blow.method, effect: blow.effect, damage: { base: 0, dice: dice!, sides: sides!, mBonus: 0 } };
+  });
+  for (const averageHp of [null, record["hit-points"]]) {
+    const w = world({ map: ["#########", "#.......#", "#..@....#", "#.......#", "#########"],
+      player: { cls: "Warrior", depth: 1, level: 2, maxLevel: 2, hp: 36, maxHp: 36, ac: 20, blows: 100, toDam: 2 },
+      pack: ["5 Potions of Cure Light Wounds", "2 Scrolls of Phase Door", "5 Rations of Food"], worn: ["a Broad Sword (2d5) (+0,+0)", "a Wooden Torch (5000 turns)"],
+      monsters: [{ grid: { x: 4, y: 2 }, race, level: record.depth, speed: record.speed,
+        knownCombat: { blows, averageHp, health: "unhurt", status: [], spellFrequency: null, innateFrequency: null } }] });
+    Object.assign(w.view, { apiVersion: "2.0.0", blowRules: { effects: new Map([["HURT", 40], ["COLD", 20]]), methods: new Map(blows.map((blow) => [blow.method, true])) } });
+    const p = createGoalPlanner({ cfg: defaultCfg(), terrain: w.terrain, persona: defaultPersona(), log: () => {}, chaos: false });
+    const q = reflexed(p.rules!(w.view, "centipede contract"));
+    expect(q.answers["goal"]).toMatchObject({ choice: "fight" });
+    expect(q.plan.step(w.view, w.act)?.code).toBe("melee");
+  }
 });

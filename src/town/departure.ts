@@ -5,10 +5,11 @@ import { TV } from "../gear/compare.js";
 import { readPack } from "../brain/pack.js";
 import type { Persona } from "../persona/persona.js";
 import type { Terrain } from "../terrain.js";
-import { basketWants, missingEssentials, supplies } from "../strategy/readiness.js";
+import { essentialNeeds, missingEssentials, supplies } from "../strategy/readiness.js";
 import { matchesSupplyName, PRICE_FLOOR, supplyNeeds, type SupplyNeed } from "./needs.js";
 import { shopEntrances } from "./plan.js";
 import { storesFor } from "./shop.js";
+import { LASTING_MEMORY, type StoreMemory } from "./memory.js";
 
 export const EARNING_TURNS = 1000;
 /** The longest an earning trip runs for the most driven persona, in game turns. */
@@ -27,23 +28,18 @@ export function earningTurns(persona: Persona | null): number {
 }
 export const EARNING_LEASH = 6;
 
-/** A small oil reserve lets a caster earn the gold for its missing survival basket. */
+/** A missing basket category cannot hide affordable offense in another shop. */
 export function basketNeeds(view: AgentView, needs: readonly SupplyNeed[], persona: Persona | null = null): SupplyNeed[] {
-  if (missingEssentials(view, persona).length === 0) return [...needs];
-  const stock = supplies(view);
-  const wants = basketWants(persona);
-  return needs.filter((need) => (["healing", "phase", "food", "light"].includes(need.kind) || need.kind === "oil")).map((need) => ({
-    ...need,
-    have: need.kind === "healing" ? stock.cures : need.kind === "phase" ? stock.phase : need.have,
-    want: need.kind === "oil" ? 15 : need.kind === "food" ? 5 : wants[need.kind as keyof typeof wants],
-  }));
+  const essentials = essentialNeeds(view, persona);
+  return essentials.some((need) => need.have < need.want) ? [...essentials, ...needs.filter((need) => !essentials.some((entry) => entry.kind === need.kind))] : [...needs];
 }
 
 export function createDeparture() {
   const shelves = new Map<number, StoreView>();
+  const seenAt = new Map<number, number>();
   let previousDepth = -1;
   let lastTurn = -1;
-  let earning: { turn: number; gold: number; target: number | null; wide: boolean; limit: number } | null = null;
+  let earning: { depth: number; turn: number; gold: number; target: number | null; wide: boolean; limit: number } | null = null;
   let failedAtGold: number | null = null;
   let failedTurn = -1;
   let townPack = "";
@@ -53,6 +49,7 @@ export function createDeparture() {
     const player = view.player();
     if (view.turn() < lastTurn) {
       shelves.clear();
+      seenAt.clear();
       earning = null;
       failedAtGold = null;
       failedTurn = -1;
@@ -84,7 +81,10 @@ export function createDeparture() {
     if (player.depth !== 0 || cell === null || !terrain.isShopEntrance(cell.feat)) return;
     try {
       const store = view.stores().find((entry) => entry.feat === cell.feat);
-      if (store !== undefined) shelves.set(cell.feat, { ...store, featName: terrain.shopName(cell.feat) ?? store.featName });
+      if (store !== undefined) {
+        shelves.set(cell.feat, { ...store, featName: terrain.shopName(cell.feat) ?? store.featName });
+        seenAt.set(cell.feat, view.turn());
+      }
     } catch {
       /* A failed stock read cannot establish that an essential is sold out. */
     }
@@ -94,7 +94,7 @@ export function createDeparture() {
     observe(view, terrain);
     const player = view.player();
     const missing = missingEssentials(view, persona);
-    if (missing.length === 0) return { ready: true, earning: false, reason: "", target: null };
+    if (missing.length === 0) return { ready: true, earning: false, shopping: false, reason: "", target: null };
     const needs = basketNeeds(view, supplyNeeds(view, readPack(view), persona), persona).filter((need) => need.have < need.want);
     const shops = shopEntrances(view, terrain);
     const unknown = shops.some((shop) => !visited.has(shop.feat) && !shelves.has(shop.feat) && needs.some((need) => need.have < need.want && player.gold >= PRICE_FLOOR[need.kind] && storesFor(need.kind).includes(shop.name)));
@@ -107,21 +107,26 @@ export function createDeparture() {
       if (price === null) priced = false;
       else {
         total += price * (need.want - need.have);
-        if (price <= player.gold) affordable = true;
+        if (price <= player.gold && [...shelves.values()].some((store) => !visited.has(store.feat) && storesFor(need.kind).includes(store.featName) &&
+          store.stock.some((item) => item.number > 0 && item.price !== undefined && item.price > 0 && item.price <= player.gold && matchesSupplyName((item as { name?: string }).name ?? "", need.name)))) affordable = true;
       }
     }
     const stock = supplies(view);
     const canEarn = !unknown && !affordable && player.hp === player.maxHp && player.status.poisoned === 0 && player.status.cut === 0 && player.status.blind === 0 && player.status.confused === 0 && stock.food >= 1 && (stock.lastingLight || stock.workingLight && (stock.fuel >= 1 || view.equipment().some((item) => item !== null && item.tval === TV.LIGHT && item.timeout >= earningTurns(persona)))) && (failedAtGold === null || player.gold > failedAtGold || view.turn() - failedTurn >= earningTurns(persona));
-    return { ready: false, earning: canEarn, reason: missing.map((requirement) => requirement.reason).join(", "), target: priced ? total : null };
+    return { ready: false, earning: canEarn, shopping: unknown || affordable, reason: missing.map((requirement) => requirement.reason).join(", "), target: priced ? total : null };
   }
 
   return {
     status,
-    supplyAffordable(view: AgentView, kind: "food" | "healing" | "phase" | "light" | "oil"): boolean {
+    stock(): StoreMemory[] {
+      return [...shelves.values()].map((store) => ({ feat: store.feat, name: store.featName, owner: store.owner?.name ?? null, turn: seenAt.get(store.feat) ?? lastTurn, lifetime: LASTING_MEMORY,
+        stock: store.stock.filter((ware) => ware.price !== undefined && ware.price > 0).map((ware) => ({ name: ware.name ?? "", tval: ware.tval, price: ware.price!, count: ware.number })) }));
+    },
+    supplyAffordable(view: AgentView, kind: "food" | "healing" | "poison" | "phase" | "light" | "oil"): boolean {
       if (view.player().gold < PRICE_FLOOR[kind]) return false;
       const stores = [...shelves.values()].filter((store) => storesFor(kind).includes(store.featName));
       const pattern = kind === "food" ? /Ration|Food|Waybread|Mushroom/i : kind === "healing" ? /Cure (Light|Serious|Critical) Wounds/i :
-        kind === "phase" ? /Phase Door|Teleport/i : kind === "light" ? /Torch|Torches|Lantern|Oil/i : /Flasks? of Oil/i;
+        kind === "poison" ? /Neutralize Poison|Cure Critical Wounds|Healing|Life/i : kind === "phase" ? /Phase Door|Teleport/i : kind === "light" ? /Torch|Torches|Lantern|Oil/i : /Flasks? of Oil/i;
       return stores.length === 0 || stores.some((store) => store.stock.some((item) => item.number > 0 && item.price !== undefined &&
         item.price > 0 && item.price <= view.player().gold && pattern.test((item as { name?: string }).name ?? "")));
     },
@@ -136,13 +141,13 @@ export function createDeparture() {
     begin(view: AgentView, target: number | null, persona: Persona | null = null): void {
       /* A goal already met would end the trip on arrival; the soak's Rogue, with
        * 2 gold, climbed straight back 161 times. The turn limit still ends it. */
-      earning = { turn: view.turn(), gold: view.player().gold, target: target !== null && target > view.player().gold ? target : null, wide: failedAtGold !== null && view.player().gold <= failedAtGold, limit: earningTurns(persona) };
+      earning = { depth: Math.max(1, view.player().depth), turn: view.turn(), gold: view.player().gold, target: target !== null && target > view.player().gold ? target : null, wide: failedAtGold !== null && view.player().gold <= failedAtGold, limit: earningTurns(persona) };
     },
     active: () => earning !== null,
     /** True when the last earning trip came back with no more gold than it set out with. A trip under way keeps the answer it started with. */
     cameBackEmpty: (view: AgentView) => earning !== null ? earning.wide : failedAtGold !== null && view.player().gold <= failedAtGold,
     finished(view: AgentView): boolean {
-      return earning !== null && (view.player().depth > 1 || view.turn() - earning.turn >= earning.limit || earning.target !== null && view.player().gold >= earning.target);
+      return earning !== null && (view.player().depth > earning.depth || view.turn() - earning.turn >= earning.limit || earning.target !== null && view.player().gold >= earning.target);
     },
     observe,
   };

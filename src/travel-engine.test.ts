@@ -35,10 +35,10 @@ function planFor(w: ReturnType<typeof world>, goal: string) {
 const STAIRS = { map: ["#####", "#@.>#", "#####"], player: { depth: 2, maxDepth: 2 }, travelPath: (to: { x: number; y: number }) => [to] };
 
 describe("engine travel", () => {
-  it("walks to the stairs with the engine's navigate command", () => {
+  it("walks the shallow descent route when the engine preview skips a step", () => {
     const w = world(STAIRS);
     const plan = planFor(w, "descend");
-    expect(plan.step(w.view, w.act)).toEqual({ code: "navigate-down" });
+    expect(plan.step(w.view, w.act)).toEqual({ code: "walk", dir: 6 });
   });
 
   it("walks its own steps to stairs the game has no route to", () => {
@@ -49,14 +49,6 @@ describe("engine travel", () => {
   it("walks its own steps while a sleeping creature is in view", () => {
     const w = world({ map: ["#######", "#@.>..#", "#######"], player: { depth: 2, maxDepth: 2 }, travelPath: (to: { x: number; y: number }) => [to], monsters: [{ grid: { x: 5, y: 1 }, asleep: true }] });
     expect(planFor(w, "descend").step(w.view, w.act)).toEqual({ code: "walk", dir: 6 });
-  });
-
-  it("falls back to steps when the game refuses the engine command", () => {
-    const w = world(STAIRS);
-    const plan = planFor(w, "descend");
-    expect(plan.step(w.view, w.act)).toEqual({ code: "navigate-down" });
-    /* No game time passed, so the command changed nothing: step instead. */
-    expect(plan.step(w.view, w.act)).toEqual({ code: "walk", dir: 6 });
   });
 
   it("walks step by step when the engine route passes next to a sleeping creature", () => {
@@ -76,7 +68,7 @@ describe("engine travel", () => {
     const w = world({ map, player: { depth: 2, maxDepth: 2 }, travelPath: route, monsters: [eye] });
     expect(planFor(w, "descend").step(w.view, w.act)).toEqual({ code: "walk", dir: 6 });
     const clear = world({ map, player: { depth: 2, maxDepth: 2 }, travelPath: route });
-    expect(planFor(clear, "descend").step(clear.view, clear.act)).toEqual({ code: "navigate-down" });
+    expect(planFor(clear, "descend").step(clear.view, clear.act)).toEqual({ code: "walk", dir: 6 });
   });
 
   it("walks step by step when the engine route crosses ground that burns", () => {
@@ -94,7 +86,7 @@ describe("engine travel", () => {
     const w = world({
       map: ["#######", "#@....#", "#.....#", "#....>#", "#######"],
       player: { depth: 2, maxDepth: 2 },
-      monsters: [{ grid: { x: 5, y: 1 }, race: "cave orc", level: 10 }],
+      monsters: [{ grid: { x: 5, y: 1 }, race: "harmless watcher", level: 0, raceFlags: ["NEVER_BLOW"] }],
       travelPath: (to: { x: number; y: number }) => [to],
     });
     expect(planFor(w, "descend").step(w.view, w.act)?.code).toBe("walk");

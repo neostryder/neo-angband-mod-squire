@@ -7,7 +7,7 @@
  * vocabulary it is written against has one source.
  */
 
-import type { KnownItem, KnownMonster } from "@rpgm-tools/neo-angband-mod-sdk";
+import type { Api2CombatEvent, KnownItem, KnownMonster } from "@rpgm-tools/neo-angband-mod-sdk";
 import type { AgentView as CoreAgentView, ItemView as CoreItemView, MonsterView as CoreMonsterView, InputSnapshot, ModPluginContext } from "@rpgm-tools/neo-angband-core";
 import { terrainFromRecords, terrainRecords, type Terrain } from "./terrain.js";
 
@@ -38,6 +38,8 @@ export interface BlowRules {
 }
 
 export interface AgentView extends CoreAgentView {
+  characterKey?(): string | null;
+  combatEvents?(): readonly Api2CombatEvent[];
   inventory(): ItemView[];
   quiver?(): ItemView[];
   equipment(): Array<ItemView | null>;

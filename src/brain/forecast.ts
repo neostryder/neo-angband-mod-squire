@@ -1,13 +1,19 @@
 import type { AgentView, MonsterView } from "../host-adapter.js";
-import { key, steps, type Loc } from "../grid.js";
-import { isWalkable, standingOnHarm } from "../map.js";
+import { key, neighbours, steps, type Loc } from "../grid.js";
+import { isClosedDoor, isWalkable, standingOnHarm, knownStairs } from "../map.js";
 import type { Terrain } from "../terrain.js";
 import { deviceFail, readPack } from "./pack.js";
-import { shownName } from "../town/needs.js";
+import { poisonCures, shownName } from "../town/needs.js";
 import { turnEnergy } from "../energy.js";
 import { stateHash } from "./context.js";
-import { attackOptions, targetHp, type AttackContext, type AttackOutcome, type HpRange } from "./combat-kit.js";
+import { attackOptions, healingAmount, targetHp, type AttackContext, type AttackOutcome, type HpRange } from "./combat-kit.js";
 import { inLineOfFire, forecastExposure, type ExposureForecast, type ThreatFacts } from "./threat-model.js";
+import type { Persona } from "../persona/persona.js";
+import { descentPolicy } from "../strategy/readiness.js";
+import { flowFrom } from "../flow.js";
+import { isRoutable } from "../map.js";
+import { meleeApproach } from "../travel.js";
+import { AUTOFIGHT_REACH } from "../missions/autofight.js";
 
 export type DamageLaw = readonly (readonly [number, number])[];
 
@@ -20,6 +26,15 @@ export interface ActionBinding {
 }
 
 export interface TacticalAlternative {
+  readonly hp?: HpRange;
+  readonly hpScenario?: number;
+  readonly horizon?: number;
+  readonly escaped?: boolean;
+  readonly recontact?: number;
+  readonly endpoint?: string;
+  readonly complete?: boolean;
+  readonly healing?: number;
+  readonly winsFight?: boolean;
   readonly meanLoss: number;
   readonly scenarioLoss: number;
   readonly after: number;
@@ -30,14 +45,32 @@ export interface TacticalAlternative {
 }
 
 export function fightAlternative(fight: FightForecast): TacticalAlternative {
-  return { meanLoss: fight.loss.mean, scenarioLoss: fight.loss.upper, after: fight.after, actions: fight.actions, viable: fight.viable, unknown: fight.unknown, ...(Number.isFinite(fight.commands.mean) && !fight.unknown.includes("blows") && !fight.unknown.includes("hp-prior") && fight.loss.mean >= fight.after + fight.loss.upper ? { blocker: "loss" as const } : fight.loss.status > 0 ? { blocker: "status" as const } : {}) };
+  return { hp: fight.hp, hpScenario: fight.hpScenario, horizon: fight.horizon, endpoint: `kill:${String(fight.action.target)}`, complete: fight.complete, recontact: fight.recontact,
+    healing: fight.healing, meanLoss: fight.loss.mean, scenarioLoss: fight.loss.upper, after: fight.after, actions: fight.actions, viable: fight.viable, unknown: fight.unknown, ...(Number.isFinite(fight.commands.mean) && !fight.unknown.includes("blows") && !fight.unknown.includes("hp-prior") && fight.loss.mean >= fight.after + fight.loss.upper ? { blocker: "loss" as const } : fight.loss.status > 0 ? { blocker: "status" as const } : {}) };
 }
 
 export function escapeAlternative(escape: EscapeForecast, actions = 1): TacticalAlternative {
-  return { meanLoss: escape.loss.mean, scenarioLoss: escape.loss.upper, after: escape.after, actions, viable: escape.viable, unknown: escape.loss.unknown };
+  return { horizon: escape.horizon, escaped: escape.escaped, recontact: escape.recontact, endpoint: escape.endpoint, complete: escape.complete,
+    meanLoss: escape.loss.mean, scenarioLoss: escape.loss.upper, after: escape.after, actions, viable: escape.viable, unknown: escape.loss.unknown };
+}
+
+/** Recall must fund the reading action and the longest displayed countdown in place. */
+export function forecastRecall(frame: TacticalFrame, persona: Persona | null): TacticalAlternative {
+  const player = frame.view.player();
+  const horizon = 35;
+  const loss = forecastExposure(frame.view, player.grid, horizon, frame.context.terrain, frame.context.facts);
+  const reserve = player.maxHp * (0.05 + 0.15 * (persona?.sliders.selfpreservation ?? 55) / 100);
+  const viable = player.hp - loss.upper >= reserve && loss.status === 0 && loss.unknown.length === 0;
+  return { horizon, endpoint: "recall:town", complete: viable, escaped: viable, recontact: loss.upper,
+    meanLoss: loss.mean, scenarioLoss: loss.upper, after: player.hp - loss.upper, actions: horizon, viable, unknown: loss.unknown };
 }
 
 export interface FightForecast {
+  readonly approach: number;
+  readonly hpScenario: number;
+  readonly horizon: number;
+  readonly recontact: number;
+  readonly healing: number;
   readonly action: ActionBinding;
   readonly hp: HpRange;
   readonly commands: { readonly low: number; readonly mean: number; readonly high: number };
@@ -53,6 +86,8 @@ export interface FightForecast {
 }
 
 export interface EscapeForecast {
+  readonly horizon: number;
+  readonly endpoint: string;
   readonly loss: ExposureForecast;
   readonly after: number;
   readonly viable: boolean;
@@ -211,43 +246,143 @@ export function forecastFight(frame: TacticalFrame, target: MonsterView, attack:
   const view = frame.view;
   const hp = targetHp(target);
   const distribution = attackLaw(view, attack);
-  const approach = attack.kind === "fight" ? Math.max(0, steps(view.player().grid, target.grid) - 1) : 0;
+  const at = view.player().grid;
+  const terrain = frame.context.terrain;
+  const route = attack.kind !== "fight" || steps(at, target.grid) <= 1 ? [] : terrain === undefined ? null : meleeApproach(view, terrain, target.grid, AUTOFIGHT_REACH);
+  const approach = route === null ? Infinity : route.length + route.filter((grid) => terrain !== undefined && isClosedDoor(view, terrain, grid)).length;
   const low = stationaryTtk(hp.low, distribution.law);
   const mean = stationaryTtk(hp.mean, distribution.law);
-  const high = stationaryTtk(hp.high, distribution.law);
+  /* The population bound remains evidence, while the persona prices a working scenario. */
+  const quantile = frame.context.facts?.quantile ?? 0.85;
+  const scenarioHp = hp.exact ? hp.high : hp.mean + (hp.high - hp.mean) * Math.max(0, 2 * quantile - 1) ** 2;
+  const high = stationaryTtk(scenarioHp, distribution.law);
   const energy = (attack.energy ?? 100) / 100;
   const actions = approach + mean * energy;
-  const horizon = Math.min(4, Math.max(energy, approach + high * energy));
+  const walking = Number.isFinite(actions) ? approach : 0;
+  const combatBudget = Math.max(energy, 4 - walking);
+  const combatHorizon = route === null ? 4 : Math.min(combatBudget, Math.max(energy, high * energy));
+  const meanCombatHorizon = route === null ? 4 : Math.min(combatBudget, Math.max(energy, mean * energy));
+  const horizon = walking + combatHorizon;
+  const monsters = frame.context.facts?.monsters ?? view.monsters().filter((m) => m.visible);
   /* Attacking wakes the target, so its sleeping state cannot discount retaliation. */
-  const facts = { ...frame.context.facts, monsters: [...(frame.context.facts?.monsters ?? view.monsters().filter((m) => m.visible)).filter((m) => m.id !== target.id), { ...target, asleep: false }] };
+  const remaining = monsters.filter((m) => m.id !== target.id);
+  const awake = [...remaining, { ...target, asleep: false }];
+  const facts = { ...frame.context.facts, monsters: awake };
   const one = target.asleep ? forecastExposure(view, view.player().grid, 1, frame.context.terrain, facts) : frame.one;
   const two = target.asleep || !frame.context.facts?.monsters?.some((m) => m.id === target.id) ? forecastExposure(view, view.player().grid, 2, frame.context.terrain, facts) : frame.two;
-  let loss = forecastExposure(view, view.player().grid, horizon, frame.context.terrain, facts);
-  const meanHorizon = Math.min(4, Math.max(energy, approach + mean * energy));
-  if (meanHorizon !== horizon) loss = { ...loss, mean: forecastExposure(view, view.player().grid, meanHorizon, frame.context.terrain, facts).mean };
+  let contact = walking === 0 ? route?.at(-1) ?? at : at;
+  let approachView = view;
+  const exposures: ExposureForecast[] = [];
+  for (const next of walking === 0 ? [] : route ?? []) {
+    if (terrain !== undefined && isClosedDoor(view, terrain, next)) {
+      const { projectionPath: _projectionPath, ...opened } = approachView;
+      approachView = { ...opened, cell: (x, y) => {
+        const cell = opened.cell(x, y);
+        return cell !== null && x === next.x && y === next.y ? { ...cell, passable: true } : cell;
+      } };
+      exposures.push(forecastExposure(approachView, contact, 1, terrain, pursuitFacts(frame, monsters, exposures.length)));
+    }
+    exposures.push(forecastExposure(approachView, next, 1, terrain, pursuitFacts(frame, monsters, exposures.length)));
+    contact = next;
+  }
+  const pursuing = walking === 0 ? facts : pursuitFacts(frame, awake, walking);
+  const contactFacts = walking > 0 && target.asleep && target.visible
+    ? { ...pursuing, monsters: [...pursuing.monsters!.filter((m) => m.id !== target.id), { ...target, asleep: false }] }
+    : pursuing;
+  let loss = forecastExposure(approachView, contact, combatHorizon, terrain, contactFacts);
+  if (meanCombatHorizon !== combatHorizon) loss = { ...loss, mean: forecastExposure(approachView, contact, meanCombatHorizon, terrain, contactFacts).mean };
+  for (const exposure of exposures) {
+    loss = { mean: loss.mean + exposure.mean, upper: loss.upper + exposure.upper,
+      worst: loss.worst === null || exposure.worst === null ? null : loss.worst + exposure.worst,
+      status: Math.max(loss.status, exposure.status), unknown: [...new Set([...loss.unknown, ...exposure.unknown])] };
+  }
   /* A hit clears this whole HP scenario; uncertainty about the population maximum remains in the forecast. */
-  if (attack.minimum !== null && attack.minimum >= hp.high && attack.failure < 1) {
+  if (approach === 0 && attack.minimum !== null && attack.minimum >= hp.high && attack.failure < 1) {
     const rest = forecastExposure(view, view.player().grid, Math.max(energy, Math.min(4, actions)), frame.context.terrain,
       { ...frame.context.facts, monsters: (frame.context.facts?.monsters ?? view.monsters().filter((m) => m.visible)).filter((m) => m.id !== target.id) });
     loss = { ...loss, mean: rest.mean + Math.max(0, one.mean - rest.mean) * attack.failure / (1 - attack.failure) };
   }
   const tail = Number.isFinite(high) ? Math.max(0, approach + high * energy - horizon) : Infinity;
-  const terminal = tail === 0 || two.mean === 0 ? 0 : two.mean / 2 * tail;
-  const meanTail = Number.isFinite(mean) ? Math.max(0, approach + mean * energy - meanHorizon) : Infinity;
-  const meanTerminal = meanTail === 0 || two.mean === 0 ? 0 : two.mean / 2 * meanTail;
+  const meanTail = Number.isFinite(mean) ? Math.max(0, approach + mean * energy - walking - meanCombatHorizon) : Infinity;
+  const tailRate = tail === 0 && meanTail === 0 ? 0 : walking === 0 ? two.mean / 2
+    : forecastExposure(approachView, contact, 2, terrain, contactFacts).mean / 2;
+  const terminal = tail === 0 || tailRate === 0 ? 0 : tailRate * tail;
+  const meanTerminal = meanTail === 0 || tailRate === 0 ? 0 : tailRate * meanTail;
   const upper = loss.upper + terminal * 1.5;
   const limit = resourceLimit(view, attack);
-  const unknown = [...new Set([...loss.unknown, ...(hp.exact ? [] : [hp.prior ? "hp-prior" : "hp-spread"]), ...(attack.accuracyKnown ? [] : ["accuracy"]), ...(distribution.approximate ? ["damage-law"] : []), ...(attack.kind !== "fight" && view.projectionPath === undefined ? ["projection"] : []), ...(attack.kind === "cast_attack" ? ["spell-hit-save"] : []), ...(attack.kind === "aim_wand" && attack.source !== null && !/\(\d+ charges?\)/i.test(attack.source.name) ? ["device-charges"] : []), ...(tail > 0 ? ["terminal-tail"] : [])])];
+  const unknown = [...new Set([...loss.unknown, ...(route === null ? ["approach-route"] : []), ...(hp.exact ? [] : [hp.prior ? "hp-prior" : "hp-spread"]), ...(attack.accuracyKnown ? [] : ["accuracy"]), ...(distribution.approximate ? ["damage-law"] : []), ...(attack.kind !== "fight" && view.projectionPath === undefined ? ["projection"] : []), ...(attack.kind === "cast_attack" ? ["spell-hit-save"] : []), ...(attack.kind === "aim_wand" && attack.source !== null && !/\(\d+ charges?\)/i.test(attack.source.name) ? ["device-charges"] : []), ...(tail > 0 ? ["terminal-tail"] : [])])];
   const reserve = Math.max(2, view.player().maxHp * 0.1);
-  const remaining = (frame.context.facts?.monsters ?? view.monsters().filter((m) => m.visible)).filter((m) => m.id !== target.id);
-  const escape = forecastExposure(view, view.player().grid, 2, frame.context.terrain, pursuitFacts(frame, remaining, Math.min(4, Number.isFinite(actions) ? actions : 4)));
-  const after = view.player().hp - upper - escape.upper;
-  const result: FightForecast = { action, hp, commands: { low, mean, high }, actions,
+  const escape = forecastExposure(approachView, contact, 2, terrain, pursuitFacts(frame, remaining, Math.min(4, Number.isFinite(actions) ? actions : 4)));
+  const untreated = view.player().status.poisoned > 0 && poisonCures(view) === 0;
+  const poisonTail = untreated ? Math.max(0, view.player().status.poisoned - horizon) : 0;
+  const player = view.player();
+  /* Cure turns also expose the character, so only net healing can fund a fight. */
+  const cureView = { ...view, player: () => ({ ...player, hp: 0 }) };
+  const healing = !target.raceFlags.includes("UNIQUE") && !target.raceFlags.includes("MULTIPLY") && loss.status === 0 && one.status === 0 && two.upper + reserve < player.hp && !untreated
+    ? readPack(view).heal.reduce((sum, potion) => {
+      const count = view.inventory().find((item) => item.handle === potion.handle)?.number ?? 0;
+      const restored = Math.min(healingAmount(cureView, potion), Math.max(0, player.maxHp - one.upper - reserve));
+      return sum + count * Math.max(0, restored - one.upper);
+    }, 0) : 0;
+  const required = Math.max(0, upper + escape.upper + poisonTail + reserve - player.hp);
+  const spent = Math.min(healing, required);
+  const after = required > 0 && spent === required ? reserve : player.hp + spent - upper - escape.upper - poisonTail;
+  const result: FightForecast = { action, hp, hpScenario: scenarioHp, healing, approach, horizon, recontact: escape.upper, commands: { low, mean, high }, actions,
     loss: { ...loss, mean: loss.mean + meanTerminal, upper, worst: tail > 0 ? null : loss.worst }, after, reserve,
-    viable: after >= reserve && high <= limit && loss.status === 0 && !loss.unknown.includes("terrain-damage") && Number.isFinite(actions),
+    viable: !(untreated && view.apiVersion.startsWith("2.")) && after >= reserve && high <= limit && loss.status === 0 && !loss.unknown.includes("terrain-damage") && Number.isFinite(actions),
     resources: mean, limit, complete: tail === 0 && hp.high <= 512 && !distribution.approximate && unknown.length === 0, unknown };
   frame.fights.set(cacheKey, result);
   return result;
+}
+
+/** Training uses the same encounter and reinforcement costs as immediate combat. */
+export function assessEncounter(frame: TacticalFrame, target: MonsterView, persona: Persona | null, allowMelee = true) {
+  const view = frame.view;
+  const player = view.player();
+  const policy = descentPolicy(persona);
+  const range = (persona?.sliders.range ?? 50) / 100;
+  const patience = (persona?.sliders.patience ?? 50) / 100;
+  const boldness = (persona?.sliders.boldness ?? 65) / 100;
+  const distance = steps(player.grid, target.grid);
+  const reach = 2 + 16 * (0.25 + range / 2 + boldness / 4);
+  const walls = frame.context.terrain === undefined ? 0 : neighbours(player.grid).filter((at) => (at.x === player.grid.x || at.y === player.grid.y) && !isWalkable(view, frame.context.terrain!, at)).length;
+  const position = walls / 4 * (persona?.sliders.corridors ?? 50) / 100;
+  const cureShare = Math.min(1, policy.appetite / Math.max(0.01, 1 - policy.appetite));
+  const candidates = (["fight", "shoot", "throw_oil", "aim_wand", "cast_attack"] as const).flatMap((kind) =>
+    kind === "fight" && (!allowMelee || frame.context.terrain === undefined || player.status.afraid > 0) ? [] : attackOptions(view, target, kind, frame.context).map((attack) => {
+      const forecast = forecastFight(frame, target, attack);
+      const loss = Math.max(0, forecast.loss.upper - forecast.healing * cureShare);
+      const value = (1 + patience) * (target.level + 1) / Math.max(1, player.level + 1) + position;
+      const cost = loss / Math.max(1, player.hp * policy.risk) + forecast.actions / (10 + 20 * patience) + distance * (1 - range) / 50;
+      return { attack, forecast, loss, value, cost, score: value - cost };
+    })).sort((a, b) => Number(b.forecast.viable) - Number(a.forecast.viable) || b.score - a.score);
+  const best = candidates.find((candidate) => candidate.forecast.viable && candidate.forecast.approach <= reach &&
+    candidate.loss <= player.hp * policy.risk && candidate.score > 0);
+  const useful = target.visible && player.depth > 0 && distance <= reach && best !== undefined;
+  return { useful, best: best ?? null, reach, reason: !target.visible ? "target-not-visible" : distance > reach ? "outside-persona-range" : best === undefined ? "encounter-cost-exceeds-value-or-survival" : "useful-encounter" };
+}
+
+/** Shallow training needs a useful target and a known retreat geometry. */
+export function trainingEncounter(frame: TacticalFrame, persona: Persona | null, allowMelee: (target: MonsterView) => boolean = () => true) {
+  const { view, context } = frame;
+  const player = view.player();
+  if (player.depth <= 0 || player.depth >= 10 || context.terrain === undefined) return null;
+  const terrain = context.terrain;
+  const visible = view.monsters().filter((monster) => monster.visible);
+  if (visible.some((monster) => !monster.asleep && steps(player.grid, monster.grid) <= 1)) return null;
+  const stairs = flowFrom({ goals: knownStairs(view, terrain), canEnter: (at) => isRoutable(view, terrain, at) });
+  const walls = neighbours(player.grid).filter((at) => (at.x === player.grid.x || at.y === player.grid.y) && !isWalkable(view, terrain, at)).length;
+  const caution = ((persona?.sliders.selfpreservation ?? 55) + (persona?.sliders.paranoia ?? 50)) / 200;
+  return visible.filter((target) => !(target.level === 0 && target.glyph === "p") && !target.raceFlags.some((flag) => flag === "UNIQUE" || flag === "MULTIPLY"))
+    .flatMap((target) => {
+      const distance = stairs.distance(target.grid);
+      if (!Number.isFinite(distance) && walls < 2) return [];
+      const encounter = assessEncounter(frame, target, persona, allowMelee(target));
+      if (!encounter.useful || encounter.best === null) return [];
+      const neighbours = visible.filter((other) => other.id !== target.id && !other.asleep && steps(other.grid, target.grid) <= 2).length;
+      const score = encounter.best.score + 1 / (1 + distance) - caution * neighbours;
+      return [{ target, encounter, attack: encounter.best.attack, score }];
+    }).sort((a, b) => b.score - a.score)[0] ?? null;
 }
 
 /** Pursuit advances along a walked escape; a sight break alone does not establish recovery. */
@@ -260,7 +395,7 @@ export function forecastWalk(frame: TacticalFrame, route: readonly Loc[], stair 
   let worst: number | null = 0;
   let status = 0;
   let previous = player.grid;
-  let valid = route.length > 0 && route.length <= 4;
+  let valid = (route.length > 0 || stair) && route.length <= 4;
   for (const [index, at] of route.slice(0, 4).entries()) {
     valid &&= steps(previous, at) === 1 && frame.context.terrain !== undefined && isWalkable(view, frame.context.terrain, at) && !standingOnHarm(view, frame.context.terrain, at);
     const exposure = forecastExposure(view, at, 1, frame.context.terrain, pursuitFacts(frame, monsters, index));
@@ -272,13 +407,42 @@ export function forecastWalk(frame: TacticalFrame, route: readonly Loc[], stair 
   }
   const tile = view.cell(previous.x, previous.y);
   const checkedStair = stair && tile !== null && frame.context.terrain !== undefined && (frame.context.terrain.isUpStair(tile.feat) || frame.context.terrain.isDownStair(tile.feat));
+  const poisonUnknown = checkedStair && player.status.poisoned > 0 && view.apiVersion.startsWith("2.");
+  const poisonHorizon = checkedStair && player.status.poisoned > 0 ? poisonUnknown ? 2 : Math.max(0, player.status.poisoned - route.length - 1) : 0;
   const contact = forecastExposure(view, previous, checkedStair ? 1 : 2, frame.context.terrain, pursuitFacts(frame, monsters, route.length));
   if (checkedStair) { mean += contact.mean; upper += contact.upper; worst = worst === null || contact.worst === null ? null : worst + contact.worst; }
+  if (checkedStair && player.status.poisoned > 0) {
+    /* A level transition removes contact, but it does not cure the carried ailment. */
+    const tail = forecastExposure(view, previous, poisonHorizon, frame.context.terrain, { ...frame.context.facts, monsters: [], unseenDamage: 0 });
+    mean += tail.mean; upper += tail.upper; worst = worst === null || tail.worst === null ? null : worst + tail.worst;
+  }
   const hidden = monsters.every((monster) => monster.raceFlags.includes("NEVER_MOVE") || !inLineOfFire(view, monster.grid, previous));
   const escaped = valid && (checkedStair || hidden && contact.upper === 0 && contact.status === 0);
-  const loss = { mean, upper, worst, status, unknown: escaped ? [] : ["pursuit"] };
-  return { loss, after: player.hp - upper, viable: escaped && player.hp - upper >= Math.max(2, player.maxHp * 0.1) && status === 0,
-    escaped, failure: valid ? 0 : 1, recontact: contact.upper, complete: valid && escaped };
+  const loss = { mean, upper, worst, status, unknown: [...(escaped ? [] : ["pursuit"]), ...(poisonUnknown ? ["poison-duration"] : [])] };
+  return { horizon: route.length + (checkedStair ? 1 : 2) + poisonHorizon, loss, after: player.hp - upper, viable: escaped && player.hp - upper >= Math.max(2, player.maxHp * 0.1) && status === 0,
+    escaped, failure: valid ? 0 : 1, recontact: checkedStair ? 0 : contact.upper, complete: valid && escaped && !poisonUnknown,
+    endpoint: checkedStair ? `stair:${key(previous)}` : escaped ? `recovery:${key(previous)}` : `position:${key(previous)}` };
+}
+
+/** A retreat competes through a checked continuation rather than its first exposed step. */
+export function forecastRetreat(frame: TacticalFrame, first: Loc): { readonly forecast: EscapeForecast; readonly actions: number } {
+  const queue: Loc[][] = [[first]];
+  const seen = new Set([key(frame.view.player().grid), key(first)]);
+  let best = { forecast: forecastWalk(frame, [first]), actions: 1 };
+  for (let index = 0; index < queue.length; index++) {
+    const route = queue[index]!;
+    const at = route.at(-1)!;
+    const tile = frame.view.cell(at.x, at.y);
+    const stair = tile !== null && frame.context.terrain !== undefined && (frame.context.terrain.isUpStair(tile.feat) || frame.context.terrain.isDownStair(tile.feat));
+    const forecast = forecastWalk(frame, route, stair);
+    if (forecast.escaped && (!best.forecast.escaped || forecast.loss.upper < best.forecast.loss.upper)) best = { forecast, actions: route.length + Number(stair) };
+    if (route.length >= 4 || frame.context.terrain === undefined || stair) continue;
+    for (const next of neighbours(at)) {
+      if (seen.has(key(next)) || !isWalkable(frame.view, frame.context.terrain, next) || standingOnHarm(frame.view, frame.context.terrain, next) || frame.view.monsters().some((m) => m.visible && key(m.grid) === key(next))) continue;
+      seen.add(key(next)); queue.push([...route, next]);
+    }
+  }
+  return best;
 }
 
 function pursuitFacts(frame: TacticalFrame, monsters: readonly MonsterView[], actions: number): ThreatFacts {
@@ -303,11 +467,12 @@ export function forecastPhase(frame: TacticalFrame, failure: number | null = 0, 
   const sample = candidates.filter((_, index) => index % Math.max(1, Math.ceil(candidates.length / 16)) === 0).slice(0, 16);
   const exposures = sample.map((at) => forecastExposure(view, at, 2, frame.context.terrain, frame.context.facts));
   const landingMean = exposures.length === 0 ? frame.one.mean : exposures.reduce((sum, e) => sum + e.mean, 0) / exposures.length;
-  const landingUpper = Math.max(player.maxHp * (long ? 0.05 : 0.1), ...exposures.map((e) => e.upper));
+  const scenarios = exposures.map((e) => e.upper).sort((a, b) => a - b);
+  const landingUpper = Math.max(player.maxHp * (long ? 0.05 : 0.1), scenarios[Math.max(0, Math.ceil(scenarios.length * (frame.context.facts?.quantile ?? 0.85)) - 1)] ?? 0);
   const p = failure ?? 0.5;
   const upper = Math.max(landingUpper, p > 0 ? frame.one.upper : 0);
-  return { loss: { mean: (1 - p) * landingMean + p * frame.one.mean, upper, worst: null, status: p > 0 ? frame.one.status : 0, unknown: ["landing", ...(p > 0 ? frame.one.unknown : []), ...(failure === null ? ["escape-failure"] : [])] },
-    after: player.hp - upper, viable: player.hp - upper >= Math.max(2, player.maxHp * 0.1) && !(p > 0 && frame.one.unknown.includes("terrain-damage")), escaped: false, failure, recontact: landingUpper, complete: false };
+  return { horizon: 2, loss: { mean: (1 - p) * landingMean + p * frame.one.mean, upper, worst: null, status: p > 0 ? frame.one.status : 0, unknown: ["landing", ...(p > 0 ? frame.one.unknown : []), ...(failure === null ? ["escape-failure"] : [])] },
+    after: player.hp - upper, viable: player.hp - upper >= Math.max(2, player.maxHp * 0.1) && !(p > 0 && frame.one.unknown.includes("terrain-damage")), escaped: false, failure, recontact: landingUpper, complete: false, endpoint: long ? "teleport:unknown" : "phase:unknown" };
 }
 
 export interface HealForecast {
@@ -321,13 +486,14 @@ export interface HealForecast {
 }
 
 /** A cure must improve a following terminal action rather than merely survive its own turn. */
-export function forecastHeal(frame: TacticalFrame, amount: number, failure = 0, mana = 0, curedStatus = frame.view.player().status): HealForecast {
+export function forecastHeal(frame: TacticalFrame, amount: number, failure = 0, mana = 0, curedStatus = frame.view.player().status, consumedHandle?: number): HealForecast {
   const player = frame.view.player();
   const healed = Math.min(player.maxHp, player.hp + amount);
-  const curedView: AgentView = { ...frame.view, player: () => ({ ...player, status: curedStatus }) };
+  const inventory = frame.view.inventory().flatMap((item) => item.handle !== consumedHandle ? [item] : item.number > 1 ? [{ ...item, number: item.number - 1 }] : []);
+  const curedView: AgentView = { ...frame.view, inventory: () => inventory, player: () => ({ ...player, status: curedStatus }) };
   const cureExposure = forecastExposure(curedView, player.grid, 1, frame.context.terrain, frame.context.facts);
   const after = healed - cureExposure.upper;
-  const futureView: AgentView = { ...frame.view, player: () => ({ ...player, hp: Math.max(0, after), sp: Math.max(0, player.sp - mana), status: curedStatus }) };
+  const futureView: AgentView = { ...curedView, player: () => ({ ...player, hp: Math.max(0, after), sp: Math.max(0, player.sp - mana), status: curedStatus }) };
   const futureContext = { ...frame.context, facts: pursuitFacts(frame, frame.context.facts?.monsters ?? frame.view.monsters().filter((m) => m.visible), 1) };
   const future = tacticalFrame(futureView, futureContext);
   const target = frame.view.monsters().find((m) => m.visible && !m.asleep);
@@ -342,6 +508,7 @@ export function forecastHeal(frame: TacticalFrame, amount: number, failure = 0, 
   ];
   const escape = escapes.sort((a, b) => Number(b.viable) - Number(a.viable) || b.after - a.after)[0] ?? { ...forecastPhase(future, 1), viable: false };
   const recovery = forecastExposure(futureView, player.grid, 2, frame.context.terrain, { ...futureContext.facts, creaturesOnly: true });
-  return { net: healed - player.hp - cureExposure.mean, loss: cureExposure, recovery: recovery.upper === 0 && recovery.status === 0, kill, escape, after,
-    viable: after > 0 && !cureExposure.unknown.includes("terrain-damage") && (failure === 0 || player.hp > frame.one.upper) && (recovery.upper === 0 && recovery.status === 0 || kill?.viable === true || escape.viable && (readPack(futureView).phase.length > 0 || readPack(futureView).teleport.length > 0 || readPack(futureView).escapeSpell.length > 0)) };
+  const poisonSafe = curedStatus.poisoned === 0 || !frame.view.apiVersion.startsWith("2.") && after > curedStatus.poisoned;
+  return { net: healed - player.hp - cureExposure.mean, loss: cureExposure, recovery: poisonSafe && recovery.upper === 0 && recovery.status === 0, kill, escape, after,
+    viable: poisonSafe && after > 0 && !cureExposure.unknown.includes("terrain-damage") && (failure === 0 || player.hp > frame.one.upper) && (recovery.upper === 0 && recovery.status === 0 || kill?.viable === true || escape.viable && (readPack(futureView).phase.length > 0 || readPack(futureView).teleport.length > 0 || readPack(futureView).escapeSpell.length > 0)) };
 }

@@ -10,7 +10,7 @@
 import type { AgentView, ItemView, MonsterView } from "../host-adapter.js";
 import { shownName } from "../town/needs.js";
 import { bestBallAim, clearShot, hitProbability, incomingDamage, type ThreatFacts } from "./threat-model.js";
-import { readPack, type PackItem, type CastableSpell } from "./pack.js";
+import { carriedStacks, readPack, type PackItem, type CastableSpell } from "./pack.js";
 import { steps } from "../grid.js";
 import type { Terrain } from "../terrain.js";
 import { failBand, targetShare } from "./bands.js";
@@ -110,7 +110,7 @@ export function attackOutcome(view: AgentView, target: MonsterView, kind: Attack
     : view.inspectItem?.(source.handle)?.text ?? "";
   if (kind === "fight") {
     const weapon = view.equipment().find((item) => item !== null && [6, 7, 8, 9].includes(item.tval));
-    if (steps(player.grid, target.grid) <= 1 && player.status.afraid === 0 && weapon !== undefined && weapon !== null) {
+    if (player.status.afraid === 0 && weapon !== undefined && weapon !== null) {
       const name = shownName(weapon) ?? "";
       damage = player.blows < 100 ? null : weaponDamage(name, player.toDam, player.blows / 100);
       const dice = /\((\d+)d\d+\)/.exec(name);
@@ -155,7 +155,7 @@ export function attackOutcome(view: AgentView, target: MonsterView, kind: Attack
   if (kind === "fight") {
     const weapon = view.equipment().find((w) => w !== null && [6, 7, 8, 9].includes(w.tval));
     const combat = weapon === null || weapon === undefined ? null : view.inspectItem?.(weapon.handle)?.combat;
-    if (combat?.damage !== null && combat?.damage !== undefined && steps(player.grid, target.grid) <= 1) damage = combat.damage.normal;
+    if (combat?.damage !== null && combat?.damage !== undefined) damage = combat.damage.normal;
   }
   if (kind !== "fight" && !clearShot(view, target) && !(kind === "cast_attack" && /ball|orb|cloud|storm/i.test(source?.name ?? ""))) failure = 1;
   const targetAc = /(?:armor|armour)(?: rating)?(?: of|:)\s*(\d+)/i.exec(view.monsterRecall?.(target.raceIndex)?.text ?? "");
@@ -178,7 +178,7 @@ export function attackOutcome(view: AgentView, target: MonsterView, kind: Attack
   const energy = kind === "shoot" ? Math.max(1, Math.trunc(1000 / Math.max(10, player.shots))) : kind === "fight" && player.blows >= 100 ? Math.floor(100 / blowEnergy) * blowEnergy : 100;
   /* Extra shots improve sustained damage, but one firing command releases only one missile. */
   const killingDamage = kind === "shoot" && damage !== null ? player.shots > 0 ? damage * 10 / player.shots : null : damage;
-  return { kind, source, damage, minimum, failure, accuracyKnown, hpRange, energy, kill: killingDamage !== null && hpRange.high > 0 && killingDamage >= hpRange.high,
+  return { kind, source, damage, minimum, failure, accuracyKnown, hpRange, energy, kill: (kind !== "fight" || steps(player.grid, target.grid) <= 1) && killingDamage !== null && hpRange.high > 0 && killingDamage >= hpRange.high,
     manaReserve: escapeMana(view), fuelReserve: !player.objectFlags.includes("NO_FUEL") && !player.classFlags.includes("UNLIGHT") && view.equipment().some((item) => item !== null && /\bLantern\b/i.test(shownName(item) ?? "")) ? 1 : 0 };
 }
 
@@ -205,8 +205,7 @@ export function attackAllowed(view: AgentView, target: MonsterView, outcome: Att
 }
 
 function oilCount(view: AgentView): number {
-  const quiver = (view as { quiver?: () => ItemView[] }).quiver?.() ?? [];
-  return [...view.inventory(), ...quiver].reduce((sum, item) => sum + (/\bFlasks? of Oil\b/i.test(shownName(item) ?? "") ? item.number : 0), 0);
+  return carriedStacks(view).reduce((sum, item) => sum + (/\bFlasks? of Oil\b/i.test(shownName(item) ?? "") ? item.number : 0), 0);
 }
 
 export function attackOptions(view: AgentView, target: MonsterView, kind: AttackKind, context: AttackContext = {}): AttackOutcome[] {
@@ -236,7 +235,9 @@ export function healingStatus(view: AgentView, source: PackItem | CastableSpell)
   const status = { ...view.player().status };
   if (!("handle" in source)) return status;
   const name = source.name;
-  if (/Cure Light Wounds/i.test(name)) {
+  if (/Neutralize Poison|Resist Poison/i.test(name)) {
+    status.poisoned = 0;
+  } else if (/Cure Light Wounds/i.test(name)) {
     status.blind = 0;
     if (!view.apiVersion.startsWith("2.")) {
       status.cut = Math.max(0, status.cut - 20);
@@ -267,21 +268,29 @@ export function healingAmount(view: AgentView, source: PackItem | CastableSpell 
   const dice = fixed === null ? null : /^(?:(\d+)\+)?(\d+)d\d+$/.exec(fixed[1]!);
   const minimum = dice === null ? Number(fixed?.[1] ?? 0) : Number(dice[1] ?? 0) + Number(dice[2]);
   if (fixed !== null || fraction !== null) return Math.min(missing, Math.max(minimum, Math.floor(missing * Number(fraction?.[1] ?? fixed?.[2] ?? 0) / 100)));
-  if ("sidx" in source || !/\bPotions? of\b/i.test(source.name)) return 0;
+  if ("sidx" in source || !/\bPotions? of\b/i.test(source.name) || /Neutralize Poison|Resist Poison/i.test(source.name)) return 0;
   const fallback = /\bLife\b|\*Healing\*/i.test(source.name) ? [1200, 0]
     : /\bHealing\b/i.test(source.name) ? [300, 35]
-      : /\bCritical\b/i.test(source.name) ? [30, 25]
-        : /\bSerious\b/i.test(source.name) ? [25, 20] : [15, 15];
+      : /\bCritical\b/i.test(source.name) ? [60, 0]
+        : /\bSerious\b/i.test(source.name) ? [40, 0] : [20, 0];
   return Math.min(missing, Math.max(fallback[0]!, Math.floor(missing * fallback[1]! / 100)));
 }
 
 export function healingPotion(view: AgentView, incoming: number): PackItem | undefined {
-  const potions = [...readPack(view).heal].sort((a, b) => a.power - b.power);
+  const antidotes = view.inventory().flatMap((item) => {
+    const name = shownName(item) ?? "";
+    return /\bPotions? of (Neutralize Poison|Resist Poison)\b/i.test(name) ? [{ handle: item.handle, name, power: 0 }] : [];
+  });
+  const potions = [...readPack(view).heal, ...antidotes].sort((a, b) => a.power - b.power);
   const hp = view.player().hp;
-  return potions.find((potion) => {
+  if (view.player().status.poisoned > 0) {
+    const antidote = potions.find((potion) => healingStatus(view, potion).poisoned === 0 && hp + healingAmount(view, potion) > incoming);
+    if (antidote !== undefined) return antidote;
+  }
+  return potions.filter((potion) => potion.power > 0).find((potion) => {
     const amount = healingAmount(view, potion);
     return hp + amount > incoming && (amount >= incoming || incoming >= hp && amount > incoming / 3);
-  }) ?? potions.at(-1);
+  }) ?? potions.filter((potion) => potion.power > 0).at(-1);
 }
 
 export function healingSpell(view: AgentView, incoming: number): CastableSpell | undefined {

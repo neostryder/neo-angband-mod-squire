@@ -8,8 +8,8 @@
     "api": ">=2.7.0 <3.0.0",
     "runtime": "in-process",
     "engine": {
-      "range": ">=1.23.0-beta.5",
-      "because": "Squire uses the controller arming snapshot from mod API 2.7.0, which ships with Neo Angband 1.23.0-beta.5."
+      "range": ">=1.23.0-beta.6",
+      "because": "Squire uses the controller arming snapshot from mod API 2.7.0, which ships with Neo Angband 1.23.0-beta.6."
     },
     "dependencies": {
       "required": {

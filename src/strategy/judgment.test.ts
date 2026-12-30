@@ -8,13 +8,28 @@ import { archetype, defaultPersona, type Persona } from "../persona/persona.js";
 import { readPack } from "../brain/pack.js";
 import { supplyNeeds } from "../town/needs.js";
 import { shoppingList } from "../town/shop.js";
-import { judgmentsFor, purchaseCandidates, purchaseOrder, townChance, townReason, type PurchaseKind } from "./judgment.js";
+import { judgmentsFor, restockPlan, purchaseCandidates, purchaseOrder, townChance, townReason, type PurchaseKind } from "./judgment.js";
 import { drive, pursuitsFor, readinessExtra } from "./pursuits.js";
 import { missingEssentials } from "./readiness.js";
 import { createStrategy } from "./review.js";
 import { candidateAims } from "./aims.js";
 
 const ROOM = ["#####", "#.@.#", "#####"];
+
+it("plans affordable quantities jointly and invalidates satisfied or unavailable purchases", () => {
+  const w = world({ map: ROOM, player: { depth: 2, gold: 35 }, pack: ["5 Rations of Food", "2 Wooden Torches (5000 turns)"], worn: ["a Wooden Torch (5000 turns)"] });
+  const memory = [{ feat: 7, name: "Alchemy Shop", owner: null, turn: w.view.turn(), lifetime: 1000, stock: [
+    { name: "a Potion of Cure Light Wounds", tval: 26, price: 20, count: 5 }, { name: "a Scroll of Phase Door", tval: 25, price: 15, count: 5 },
+  ] }];
+  const plan = restockPlan(w.view, defaultPersona(), memory);
+  expect(plan.cost).toBe(35);
+  expect(plan.purchases.map((purchase) => [purchase.kind, purchase.quantity, purchase.price, purchase.confidence])).toEqual([["healing", 1, 20, 1], ["phase", 1, 15, 1]]);
+  expect(restockPlan(w.view, defaultPersona(), [{ ...memory[0]!, stock: [] }], plan).purchases).toEqual([]);
+  w.setPack(["5 Rations of Food", "2 Wooden Torches (5000 turns)", "a Potion of Cure Light Wounds", "a Scroll of Phase Door"]);
+  expect(restockPlan(w.view, defaultPersona(), memory, plan).purchases).toEqual([]);
+  w.setPlayer({ gold: 0 });
+  expect(restockPlan(w.view, defaultPersona(), memory).cost).toBe(0);
+});
 
 function seeded(seed: number): () => number {
   let s = seed >>> 0;
@@ -36,7 +51,7 @@ function shortKit() {
   return world({
     map: ROOM,
     player: { depth: 6, maxDepth: 6, level: 12, maxLevel: 12, hp: 90, maxHp: 90, gold: 400, light: 1 },
-    pack: ["a Scroll of Word of Recall", "3 Potions of Cure Light Wounds", "2 Scrolls of Phase Door", "5 Rations of Food", "2 Wooden Torches (5000 turns)"],
+    pack: ["a Scroll of Word of Recall", "3 Potions of Cure Light Wounds", "2 Scrolls of Phase Door", "5 Rations of Food", "2 Wooden Torches (5000 turns)", "3 Potions of Neutralize Poison"],
     worn: ["a Wooden Torch (5000 turns)"],
   });
 }
@@ -206,14 +221,14 @@ describe("town readiness reads drive", () => {
     expect(readinessExtra(archetype("berserker"))).toBe(0);
     expect(readinessExtra(null)).toBe(1);
     expect(readinessExtra(archetype("tourist"))).toBe(2);
-    const w = world({ map: ROOM, player: { depth: 0, light: 1 }, pack: ["a Potion of Cure Light Wounds", "a Scroll of Phase Door", "2 Rations of Food", "a Wooden Torch (5000 turns)"], worn: ["a Wooden Torch (5000 turns)"] });
+    const w = world({ map: ROOM, player: { depth: 0, light: 1 }, pack: ["3 Potions of Cure Light Wounds", "3 Scrolls of Phase Door", "5 Flasks of Oil", "2 Rations of Food", "a Wooden Torch (5000 turns)"], worn: ["a Wooden Torch (5000 turns)"] });
     expect(missingEssentials(w.view, archetype("berserker"))).toEqual([]);
-    expect(missingEssentials(w.view, archetype("tourist")).map((need) => need.kind)).toEqual(expect.arrayContaining(["healing", "phase", "food"]));
+    expect(missingEssentials(w.view, archetype("tourist")).map((need) => need.kind)).toEqual(expect.arrayContaining(["protection", "food"]));
   });
 
   it("keeps today's wants and wording for the default persona", () => {
     const w = world({ map: ROOM, player: { depth: 0, light: 0 } });
     expect(missingEssentials(w.view, defaultPersona()).map((need) => need.reason)).toEqual(missingEssentials(w.view).map((need) => need.reason));
-    expect(missingEssentials(w.view).map((need) => need.reason)).toEqual(expect.arrayContaining(["two healing potions", "two usable Phase Doors", "two food units"]));
+    expect(missingEssentials(w.view).map((need) => need.reason)).toEqual(expect.arrayContaining(["three healing potions", "three usable Phase Doors", "two food units"]));
   });
 });

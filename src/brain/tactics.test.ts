@@ -67,6 +67,12 @@ describe("low-confidence fallback", () => {
 });
 
 describe("pruning dominated options", () => {
+  it("keeps Phase Door when a cheaper retreat only buys another exposed turn", () => {
+    const forecast = { meanLoss: 0, scenarioLoss: 0, after: 20, actions: 1, viable: false, unknown: ["pursuit"], escaped: false, complete: false, recontact: 5, endpoint: "position:2,1" };
+    const retreat = offer("retreat", { risk: 0, cost: 0, progress: 1, survival: 20, forecast });
+    const phase = offer("phase", { risk: 0.2, cost: 1, progress: 0.6, survival: 16, forecast: { ...forecast, scenarioLoss: 4, endpoint: "phase:unknown", recontact: 4 } });
+    expect(pruneDominated([retreat, phase], true).pruned).toEqual([]);
+  });
   it("drops an attack another beats on every count, and keeps one that wins anywhere", () => {
     const fight = offer("fight", { risk: 0.2, cost: 0, progress: 0.8, survival: 10 });
     const oil = offer("throw_oil", { risk: 0.2, cost: 1, progress: 0.6, survival: 10 });

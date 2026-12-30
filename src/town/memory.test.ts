@@ -215,7 +215,7 @@ describe("shop memory", () => {
   });
 
   it("offers one visit to an unvisited mapped shop even with a full supply basket", () => {
-    const w = suppliedWorld({ map: ["#####", "#@.W#", "#####"], player: { depth: 0, gold: 0 } });
+    const w = suppliedWorld({ map: ["#####", "#@.W#", "#####"], player: { depth: 0, gold: 0 }, pack: ["6 Flasks of Oil"] });
     const steering = () => ({ aims: [], tripAllowed: () => true, storeMemory: [] });
     const planner = createGoalPlanner({ cfg: defaultCfg(), terrain: w.terrain, log: () => {}, strategy: steering });
     expect(planner.ask(w.view).context?.offers.some((offer) => offer.goal === "shop")).toBe(true);

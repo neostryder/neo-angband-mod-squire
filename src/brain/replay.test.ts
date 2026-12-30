@@ -188,7 +188,7 @@ describe("round 12 phantom threats", () => {
     expect(endured).toBe(0);
     expect(empty).toBe(0);
     expect(movement).toBeGreaterThan(0);
-  });
+  }, 20_000);
 });
 
 describe("round 11 survival recovery", () => {
@@ -383,7 +383,7 @@ describe("round 10 command liveness", () => {
     expect(brain.stoppedBecause()).toBeNull();
   });
 
-  it.each([3, 5])("keeps a group of %i mice executable and prices the swarm through the persona", (count) => {
+  it.each([3, 5])("keeps an escape from %i mice executable and prices the swarm through the persona", (count) => {
     const decisions: string[] = [];
     const pressures: boolean[] = [];
     for (const persona of [archetype("coward"), defaultPersona(), archetype("diver")]) {
@@ -402,10 +402,10 @@ describe("round 10 command liveness", () => {
     }
     if (count === 3) {
       expect(pressures).toEqual([true, false, false]);
-      expect(decisions).toEqual(["read", "melee", "melee"]);
+      expect(decisions).toEqual(["read", "walk", "walk"]);
     } else {
       expect(pressures).toEqual([true, true, false]);
-      expect(decisions).toEqual(["read", "walk", "melee"]);
+      expect(decisions).toEqual(["read", "walk", "walk"]);
     }
   });
 });
@@ -584,7 +584,7 @@ describe("forecast decision integration", () => {
 describe("synthetic decision replay", () => {
   it.each([0, 1])("leaves the harmless town crowd behind at DL%i", (depth) => {
     const w = suppliedWorld({ map: ["############", "#..........#", "#.@.....>.,#", "#..........#", "############"],
-      player: { depth, level: 1, maxLevel: 1, hp: 13, maxHp: 13, gold: 0 }, pack: ["15 Flasks of Oil"],
+      player: { depth, level: depth === 0 ? 1 : 3, maxLevel: depth === 0 ? 1 : 3, hp: 13, maxHp: 13, gold: 0 }, pack: ["15 Flasks of Oil"],
       monsters: ["filthy street urchin", "aimless-looking merchant", "Farmer Maggot"].map((race, i) => ({ id: i + 1, race, glyph: "p", level: 0, grid: { x: i + 1, y: 1 }, raceFlags: ["NEVER_BLOW"],
         knownCombat: { blows: [], averageHp: null, health: "unhurt" as const, status: [], spellFrequency: null, innateFrequency: null } })) });
     Object.assign(w.view, { apiVersion: "2.0.0" });

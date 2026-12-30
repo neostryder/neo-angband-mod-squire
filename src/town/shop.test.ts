@@ -7,6 +7,8 @@ import { world } from "../harness.js";
 import { supplyNeeds, type SupplyNeed } from "./needs.js";
 import { mightBeSpecial, saleFits, sellList, shoppingList, storesFor } from "./shop.js";
 import { TV } from "../gear/compare.js";
+import { basketNeeds } from "./departure.js";
+import { inventoryFacts } from "../strategy/readiness.js";
 
 function ware(name: string, index: number, price: number, number: number): StoreItemView {
   return { ...itemNamed(name, 0), index, price, number } as StoreItemView;
@@ -17,6 +19,49 @@ function alchemy(stock: StoreItemView[]): StoreView {
 }
 
 describe("shop choices", () => {
+  it("buys a smaller balanced kit at displayed prices before spare stacks", () => {
+    const needs: SupplyNeed[] = [
+      { kind: "healing", name: "Cure Light Wounds", want: 3, have: 0, essential: true },
+      { kind: "phase", name: "Phase Door", want: 3, have: 0, essential: true },
+    ];
+    const store = alchemy([ware("a Potion of Cure Light Wounds", 0, 20, 20), ware("a Scroll of Phase Door", 1, 15, 20)]);
+    const list = shoppingList(needs, store, 50, defaultPersona());
+    expect(list.find((entry) => entry.kind === "healing")?.quantity).toBe(1);
+    expect(list.find((entry) => entry.kind === "phase")?.quantity).toBe(2);
+  });
+  it("buys caster fallback oil while an unrelated recovery purchase remains unaffordable", () => {
+    const w = world({ map: ["@"], player: { depth: 0, cls: "Mage", gold: 9 }, worn: ["a Wooden Torch (5000 turns)"] });
+    const needs = basketNeeds(w.view, supplyNeeds(w.view, readPack(w.view), defaultPersona()), defaultPersona());
+    const store = { ...alchemy([ware("5 Flasks of Oil", 0, 3, 5)]), featName: "General Store" };
+    expect(shoppingList(needs, store, 9, defaultPersona())).toEqual([{ index: 0, quantity: 3, kind: "oil", name: "5 Flasks of Oil" }]);
+  });
+  it("counts quivered arrows before budgeting the remaining stack at the shown price", () => {
+    const w = world({ map: ["###", "#@#", "###"], player: { depth: 0, gold: 17 }, worn: ["a Short Bow"] });
+    Object.assign(w.view, { quiver: () => [{ ...itemNamed("19 Arrows (1d4) (+0,+0)", 200), number: 19 }] });
+    const needs = supplyNeeds(w.view, readPack(w.view), defaultPersona()).filter((need) => need.kind === "ammo");
+    const store = { ...alchemy([ware("40 Arrows (1d4) (+0,+0)", 0, 2, 40)]), featName: "General Store" };
+    expect(shoppingList(needs, store, 17, defaultPersona())).toEqual([
+      { index: 0, quantity: 1, kind: "ammo", name: "40 Arrows (1d4) (+0,+0)" },
+    ]);
+  });
+
+  it.each([
+    { handles: [], have: 6, stacks: [15] },
+    { handles: [15], have: 6, stacks: [15] },
+    { handles: [15, 16], have: 12, stacks: [15, 16] },
+  ])("counts carried arrows with quiver handles $handles", ({ handles, have, stacks }) => {
+    const w = world({ map: ["@"], player: { depth: 0 }, worn: ["a Short Bow"] });
+    const arrows = (handle: number) => ({ ...itemNamed("6 Arrows", handle), itemKey: `gear:${String(handle)}` });
+    const view = { ...w.view, inventory: () => [arrows(15)], quiver: () => handles.map(arrows) };
+    const pack = readPack(view);
+    const needs = supplyNeeds(view, pack, defaultPersona()).filter((need) => need.kind === "ammo");
+    const store = { ...alchemy([ware("40 Arrows", 0, 2, 40)]), featName: "General Store" };
+    expect(needs).toMatchObject([{ want: 20, have }]);
+    expect(pack.ammo.map((item) => item.handle)).toEqual(stacks);
+    expect(inventoryFacts(view).offense.missiles).toBe(have);
+    expect(shoppingList(needs, store, 40, defaultPersona())).toMatchObject([{ quantity: 20 - have }]);
+  });
+
   it("follows the real general and alchemy stock categories", () => {
     expect(storesFor("food")).toEqual(["General Store"]);
     expect(storesFor("healing")).toEqual(["Alchemy Shop"]);
@@ -25,9 +70,9 @@ describe("shop choices", () => {
 
   it("buys healing and phase before recall and keeps the total within gold", () => {
     const needs: SupplyNeed[] = [
-      { kind: "healing", name: "Cure Light Wounds", want: 5, have: 0 },
+      { kind: "healing", name: "Cure Light Wounds", want: 2, have: 0, essential: true },
       { kind: "recall", name: "Word of Recall", want: 1, have: 0 },
-      { kind: "phase", name: "Phase Door", want: 5, have: 0 },
+      { kind: "phase", name: "Phase Door", want: 2, have: 0, essential: true },
     ];
     const store = alchemy([
       ware("a Potion of Cure Light Wounds", 0, 20, 8),
@@ -35,8 +80,8 @@ describe("shop choices", () => {
       ware("a Scroll of Word of Recall", 2, 40, 4),
     ]);
     const list = shoppingList(needs, store, 65, null);
-    expect(list.map((item) => item.kind)).toEqual(["healing", "phase"]);
-    expect(list[0]).toMatchObject({ kind: "healing", index: 0, quantity: 2 });
+    expect(list.map((item) => item.kind)).toEqual(["phase", "healing"]);
+    expect(list[0]).toMatchObject({ kind: "phase", index: 1, quantity: 2 });
     expect(list.reduce((sum, item) => sum + item.quantity * (store.stock[item.index]?.price ?? 0), 0)).toBeLessThanOrEqual(65);
     const saver = defaultPersona();
     saver.sliders.savings = 100;
@@ -54,22 +99,32 @@ describe("shop choices", () => {
     const w = world({ map: ["@"], player: { cls: "Warrior", level: 1, depth: 0, gold: 65 }, pack: ["a Ration of Food", "a Wooden Torch"] });
     const store = alchemy([ware("a Potion of Cure Light Wounds", 0, 20, 10), ware("a Scroll of Phase Door", 1, 18, 10), ware("a Scroll of Word of Recall", 2, 125, 10)]);
     const needs = supplyNeeds(w.view, readPack(w.view), null);
-    expect(needs.find((n) => n.kind === "healing")?.want).toBe(6);
-    const list = shoppingList(needs, store, 65, null);
-    expect(list.map((item) => item.kind)).toEqual(["healing", "phase"]);
-    expect(list.reduce((sum, item) => sum + item.quantity * store.stock[item.index]!.price!, 0)).toBe(58);
+    expect(needs.find((n) => n.kind === "healing")?.want).toBe(3);
+    const list = shoppingList(basketNeeds(w.view, needs), store, 65, null);
+    expect(list.map((item) => item.kind)).toEqual(["phase", "healing"]);
+    expect(list.reduce((sum, item) => sum + item.quantity * store.stock[item.index]!.price!, 0)).toBe(56);
   });
 
   it("keeps purchases within both the gold and each displayed stock stack", () => {
     const needs: SupplyNeed[] = [
-      { kind: "healing", name: "Cure Light Wounds", want: 6, have: 0 },
-      { kind: "phase", name: "Phase Door", want: 5, have: 0 },
+      { kind: "healing", name: "Cure Light Wounds", want: 2, have: 0, essential: true },
+      { kind: "phase", name: "Phase Door", want: 2, have: 0, essential: true },
     ];
     const store = alchemy([ware("a Potion of Cure Light Wounds", 0, 20, 1), ware("a Potion of Cure Light Wounds", 1, 20, 1), ware("a Scroll of Phase Door", 2, 18, 1)]);
     const list = shoppingList(needs, store, 100, null);
-    expect(list.map((item) => item.index)).toEqual([0, 1, 2]);
-    expect(shoppingList(needs, store, 37, null).map((item) => item.kind)).toEqual(["healing"]);
-    expect(shoppingList(needs, store, 38, null).map((item) => item.kind)).toEqual(["healing", "phase"]);
+    expect(list.map((item) => item.index)).toEqual([2, 0, 1]);
+    expect(shoppingList(needs, store, 37, null).map((item) => item.kind)).toEqual(["phase"]);
+    expect(shoppingList(needs, store, 38, null).map((item) => item.kind)).toEqual(["phase", "healing"]);
+  });
+
+  it("counts a critical wound potion toward healing and poison protection without buying it twice", () => {
+    const needs: SupplyNeed[] = [
+      { kind: "healing", name: "Cure Light Wounds", want: 2, have: 0, essential: true },
+      { kind: "poison", name: "Neutralize Poison", want: 1, have: 0, essential: true },
+    ];
+    const store = alchemy([ware("2 Potions of Cure Critical Wounds", 0, 100, 2)]);
+    expect(shoppingList(needs, store, 300, null)).toEqual([{ index: 0, quantity: 2, kind: "healing", name: "2 Potions of Cure Critical Wounds" }]);
+    expect(shoppingList(needs, store, 100, null)).toEqual([{ index: 0, quantity: 1, kind: "healing", name: "2 Potions of Cure Critical Wounds" }]);
   });
 
   it("sells only an unfavoured extra weapon at a high selling setting", () => {

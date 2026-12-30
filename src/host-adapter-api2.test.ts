@@ -343,6 +343,38 @@ function records(): Record<string, readonly JsonRecord[]> {
 }
 
 describe("viewWorld under API 2", () => {
+  it("keeps composed records across input waits and retries an unavailable table", async () => {
+    const w = scene();
+    let known = knownFrom(w);
+    const api = fakeApi({ world: known }).api;
+    const tables = records();
+    let trapUnavailable = true;
+    const readRecords = vi.fn((file: string) => file === "trap" && trapUnavailable ? refused() : ok(tables[file] ?? []));
+    const readWorld = vi.fn(() => ok(known));
+    const mod = { ...api, meta: { log: () => {} }, content: { ...api.content, records: readRecords }, view: { ...api.view, world: readWorld,
+      character: () => ok({ key: "hero" }), options: () => ok({ birth: {} }), player: () => ok({ autoplayed: true }) } } as unknown as ModApi2;
+    const bridge = createBridge(mod);
+    const input = { token: known.token, phase: "play", prompt: null } as Api2InputState;
+    bridge.setInput(input);
+    const first = await bridge.readWorld();
+    expect(readRecords).toHaveBeenCalledTimes(6);
+    trapUnavailable = false;
+    w.setPlayer({ hp: 7 });
+    known = knownFrom(w);
+    bridge.setInput({ ...input, token: { ...input.token, revision: input.token.revision + 1 } });
+    const second = await bridge.readWorld();
+    expect(second?.player().hp).toBe(7);
+    expect(first?.player().hp).not.toBe(7);
+    expect(readRecords.mock.calls.slice(6)).toEqual([["trap"]]);
+    bridge.setInput({ ...input, token: { ...input.token, revision: input.token.revision + 2 } });
+    await bridge.readWorld();
+    expect(readWorld).toHaveBeenCalledTimes(3);
+    expect(readRecords).toHaveBeenCalledTimes(7);
+    bridge.setInput({ ...input, token: { epoch: input.token.epoch + 1, revision: 0 } });
+    await bridge.readWorld();
+    expect(readRecords).toHaveBeenCalledTimes(13);
+  });
+
   it("indexes occupants and retains cells only within the current snapshot", async () => {
     const w = scene();
     const known = knownFrom(w);
@@ -373,6 +405,25 @@ describe("viewWorld under API 2", () => {
     expect(read).toHaveBeenCalledTimes(2);
   });
 
+  it("refreshes gold and inventory after a timeless trade under the same token", async () => {
+    const w = scene();
+    let known = knownFrom(w);
+    const api = fakeApi({ world: known, records: records() }).api;
+    const mod = { ...api, meta: { log: () => {} }, view: { ...api.view, world: () => ok(known),
+      character: () => ok({ key: "hero" }), options: () => ok({ birth: {} }), player: () => ok({ autoplayed: true }) } } as unknown as ModApi2;
+    const bridge = createBridge(mod);
+    bridge.setInput({ token: known.token, phase: "store", prompt: null } as Api2InputState);
+    const first = (await bridge.readWorld())!;
+    w.setPlayer({ gold: 200 });
+    w.setPack(["2 Rations of Food"]);
+    known = knownFrom(w);
+    bridge.host.recordCommandResult!("shop-buy", true, first.turn());
+    const next = (await bridge.readWorld())!;
+    expect(next.turn()).toBe(first.turn());
+    expect(next.player().gold).toBe(200);
+    expect(next.inventory().some((item) => item.name?.includes("Rations of Food") && item.number === 2)).toBe(true);
+  });
+
   it("invalidates an unchanged input snapshot when a combat event arrives", async () => {
     const known = knownFrom(scene());
     const api = fakeApi({ world: known, records: records() }).api;
@@ -387,7 +438,11 @@ describe("viewWorld under API 2", () => {
     const first = await bridge.readWorld();
     expect(await bridge.readWorld()).toBe(first);
     listeners.get("combat-outcome")!({ attacker: "unseen", target: "player", kind: "melee", hit: true, died: false, grid: { x: 1, y: 1 }, playerDamage: 1 });
-    expect(await bridge.readWorld()).not.toBe(first);
+    const changed = await bridge.readWorld();
+    expect(changed).not.toBe(first);
+    expect(changed?.characterKey?.()).toBe("hero");
+    expect(changed?.combatEvents?.()).toMatchObject([{ playerDamage: 1 }]);
+    expect(first?.combatEvents?.()).toEqual([]);
     const reads = mod.view as { world: () => Promise<{ ok: true; value: KnownWorldData }> };
     let finish: ((result: { ok: true; value: KnownWorldData }) => void) | undefined;
     reads.world = () => new Promise((resolve) => { finish = resolve; });

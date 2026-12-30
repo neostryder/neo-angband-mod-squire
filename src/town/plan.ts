@@ -2,7 +2,7 @@
 
 import type { AgentView, ItemView } from "../host-adapter.js";
 import type { Plan } from "../brain/brain.js";
-import { readPack } from "../brain/pack.js";
+import { carriedStacks, readPack } from "../brain/pack.js";
 import { PACK_LIMIT } from "../brain/items.js";
 import { key, type Loc } from "../grid.js";
 import { flowFrom, stepDown } from "../flow.js";
@@ -17,9 +17,10 @@ import { missingEssentials } from "../strategy/readiness.js";
 import { aimPurchase, aimStores, unaimedUpgradePurchase } from "./aims-shop.js";
 import { matchesSupplyName, PRICE_FLOOR, shownName, supplyNeeds } from "./needs.js";
 import { basketNeeds } from "./departure.js";
-import { homeSpares, homeWithdrawal, saleFits, sellList, shoppingList, storesFor, STARTER_TARGETS } from "./shop.js";
+import { homeSpares, homeWithdrawal, saleFits, sellList, shoppingList, storesFor } from "./shop.js";
 import { emptyFlourishes, trophyHandles, type Flourishes } from "../learning/family-ways.js";
-import { stockConfidence, type StoreMemory } from "./memory.js";
+import { stockConfidence, wareName, type StoreMemory } from "./memory.js";
+import { writeRecord } from "../memory/log.js";
 import { createHomeMemory, type HomeStock } from "./home.js";
 import type { Steering } from "../strategy/steer.js";
 import type { PurchaseKind } from "../strategy/judgment.js";
@@ -88,8 +89,11 @@ export function neededEntrances(view: AgentView, terrain: Terrain, persona: Pers
   }).sort((a, b) => {
     const rank = (shop: ShopEntrance): number => {
       if (shop.name === "Home") return -1;
-      const starter = Object.entries(STARTER_TARGETS).findIndex(([kind, target]) => needs.some((need) => need.kind === kind && need.have < Math.min(need.want, target) && gold >= PRICE_FLOOR[need.kind] && storesFor(need.kind).includes(shop.name)));
-      return starter >= 0 ? starter : shop.name === "Alchemy Shop" ? 4 : shop.name === "General Store" ? 5 : shop.name === "Black Market" ? 7 : 6;
+      const prices = needs.filter((need) => need.have < need.want && need.essential && storesFor(need.kind).includes(shop.name)).map((need) => {
+        const memory = memories?.find((entry) => entry.feat === shop.feat && stockConfidence(entry, view.turn()) > 0);
+        return memory === undefined ? PRICE_FLOOR[need.kind] : Math.min(...memory.stock.filter((item) => item.count > 0 && matchesSupplyName(item.name, need.name)).map((item) => item.price));
+      });
+      return Math.min(...prices, shop.name === "Black Market" ? 10000 : 1000);
     };
     return rank(a) - rank(b);
   });
@@ -98,8 +102,16 @@ export function neededEntrances(view: AgentView, terrain: Terrain, persona: Pers
 /** Turns a town trip waits for a creature to clear the only way to a shop before skipping that shop for the visit. */
 const BLOCKED_WAIT_TURNS = 5;
 
+export interface TownPurchase {
+  readonly trip: string | null;
+  readonly name: string;
+  readonly quantity: number;
+  readonly price: number;
+  readonly spent: number;
+}
+
 /** Re-read the entered shop after each command; buying can move its stock slots. */
-export function townTripPlan(terrain: Terrain, persona: Persona | null, visited: Set<number> = new Set(), log: (line: string) => void = () => {}, aims: readonly Aim[] = [], flourishes: () => Flourishes = emptyFlourishes, strategy?: () => Steering, purchaseOrder?: () => readonly PurchaseKind[] | null, home?: HomeStock, saveHome?: (stock: HomeStock) => void): Plan {
+export function townTripPlan(terrain: Terrain, persona: Persona | null, visited: Set<number> = new Set(), log: (line: string) => void = () => {}, aims: readonly Aim[] = [], flourishes: () => Flourishes = emptyFlourishes, strategy?: () => Steering, purchaseOrder?: () => readonly PurchaseKind[] | null, home?: HomeStock, saveHome?: (stock: HomeStock) => void, telemetry?: { readonly character: number; trip(): string | null; purchased(purchase: TownPurchase): void }): Plan {
   const progress = newProgress(0);
   /* An aim is bought for once per trip: its list was ranked before the trip,
    * so after one purchase it would still ask for more of the same. */
@@ -119,9 +131,26 @@ export function townTripPlan(terrain: Terrain, persona: Persona | null, visited:
   const refusedSteps = new Set<string>();
   let lastWalk: { from: string; to: string } | null = null;
   let searchSteps = 0;
+  let purchaseId = 0;
+  let pendingPurchase: { id: string; trip: string | null; name: string; quantity: number; price: number; have: number; gold: number } | null = null;
+  const count = (view: AgentView, name: string) => {
+    const purchasedName = wareName(name.replace(/\s+\{unseen\}$/iu, ""));
+    return carriedStacks(view).reduce((sum, item) => sum + (wareName(shownName(item) ?? "") === purchasedName ? item.number : 0), 0);
+  };
+  function observePurchase(view: AgentView): void {
+    if (pendingPurchase === null) return;
+    const before = pendingPurchase;
+    pendingPurchase = null;
+    const purchase = { trip: before.trip, name: before.name, quantity: Math.min(before.quantity, Math.max(0, count(view, before.name) - before.have)), price: before.price, spent: Math.max(0, before.gold - view.player().gold) };
+    writeRecord(log, { event: "town-purchase", id: before.id, character: telemetry?.character ?? 0, turn: view.turn(), depth: view.player().depth,
+      ...purchase, requested: before.quantity, result: purchase.quantity > 0 ? "inventory-gained" : "no-inventory-gain" });
+    if (purchase.quantity > 0) telemetry?.purchased(purchase);
+  }
   return {
     label: "shop for supplies",
+    end(view) { if (view !== undefined) observePurchase(view); },
     step(view, act) {
+      observePurchase(view);
       if (view.player().depth !== 0) return null;
       const at = view.player().grid;
       if (lastWalk !== null && key(at) === lastWalk.from) refusedSteps.add(lastWalk.to);
@@ -131,7 +160,8 @@ export function townTripPlan(terrain: Terrain, persona: Persona | null, visited:
       const currentAims = current?.aims ?? aims;
       const homeNow = homeMemory.current();
       const first = neededEntrances(view, terrain, persona, visited, currentAims, flourishes(), current?.storeMemory, homeNow)[0];
-      const suppliesFirst = (first?.name === "Alchemy Shop" || first?.name === "General Store") && first.feat !== cell?.feat;
+      const suppliesFirst = (first?.name === "Alchemy Shop" || first?.name === "General Store") && first.feat !== cell?.feat &&
+        !["Alchemy Shop", "General Store"].includes(terrain.shopName(cell?.feat ?? -1) ?? "");
       /* A command that moved no item and no gold will not start working on a later step. */
       const unchanged = pending !== null && cell !== null && pending.feat === cell.feat && pending.snapshot === packSnapshot(view);
       pending = null;
@@ -162,6 +192,13 @@ export function townTripPlan(terrain: Terrain, persona: Persona | null, visited:
          * the surplus from a deep pack can ride home. */
         const trade = (command: ReturnType<typeof act.shopBuy>): ReturnType<typeof act.shopBuy> => {
           pending = { feat: cell.feat, snapshot: packSnapshot(view) };
+          if (command.code === "shop-buy" && !store.isHome) {
+            const index = command.args?.["index"];
+            const quantity = command.args?.["quantity"];
+            const ware = store.stock.find((item) => item.index === index);
+            if (ware !== undefined && typeof quantity === "number") pendingPurchase = { id: `buy${String(view.turn())}:${String(++purchaseId)}`, trip: telemetry?.trip() ?? null,
+              name: shownName(ware) ?? "unknown ware", quantity, price: ware.price ?? 0, have: count(view, shownName(ware) ?? ""), gold: view.player().gold };
+          }
           return command;
         };
         if (store.isHome) {
@@ -203,8 +240,22 @@ export function townTripPlan(terrain: Terrain, persona: Persona | null, visited:
         }
         const order = purchaseOrder?.() ?? null;
         const needs = basketNeeds(view, supplyNeeds(view, pack, persona, flourishes().darkLesson), persona);
-        const starterPending = Object.entries(STARTER_TARGETS).some(([kind, target]) => needs.some((need) => need.kind === kind && need.have < Math.min(need.want, target)));
-        const list = shoppingList(needs, store, view.player().gold, persona, order);
+        const starterPending = needs.some((need) => need.essential && need.have < need.want);
+        const otherShops = shopEntrances(view, terrain).filter((shop) => shop.feat !== cell.feat && !visited.has(shop.feat));
+        const openingReserve = view.player().level <= 5 && view.player().maxDepth < 5 ? needs.reduce((sum, need) => {
+          const shop = otherShops.find((entrance) => storesFor(need.kind).includes(entrance.name));
+          if (shop === undefined || need.have >= need.want) return sum;
+          const memory = current?.storeMemory?.find((entry) => entry.feat === shop.feat && stockConfidence(entry, view.turn()) > 0);
+          const price = memory === undefined ? PRICE_FLOOR[need.kind] : Math.min(...memory.stock.filter((item) => item.count > 0 && matchesSupplyName(item.name, need.name)).map((item) => item.price));
+          const quantity = need.kind === "healing" || need.kind === "phase" ? Math.max(0, 1 - need.have) : need.essential ? need.want - need.have : 0;
+          return sum + (Number.isFinite(price) ? quantity * price : 0);
+        }, 0) : 0;
+        const firstCurrent = needs.filter((need) => need.essential && need.have === 0 && storesFor(need.kind).includes(store.featName)).reduce((sum, need) => {
+          const price = Math.min(...store.stock.filter((item) => item.number > 0 && item.price !== undefined && item.price > 0 && matchesSupplyName(shownName(item) ?? "", need.name)).map((item) => item.price!));
+          return sum + (Number.isFinite(price) ? price : 0);
+        }, 0);
+        const held = Math.min(openingReserve, Math.max(0, view.player().gold - firstCurrent));
+        const list = shoppingList(needs, store, Math.max(0, view.player().gold - held), persona, order);
         const purchase = list[0];
         /* With the supplies settled, the gold on hand can fund the top aim, unless the persona chose to keep it. */
         const saving = order !== null && order.includes("save") && order.indexOf("save") < (order.includes("gear") ? order.indexOf("gear") : order.length);
@@ -237,27 +288,29 @@ export function townTripPlan(terrain: Terrain, persona: Persona | null, visited:
         log(`shop: done in the ${store.featName} with ${String(view.player().gold)} gold (${shelf})`);
         return act.shopExit();
       }
-      const next = neededEntrances(view, terrain, persona, visited, currentAims, flourishes(), current?.storeMemory, homeMemory.current())[0];
+      const entrances = neededEntrances(view, terrain, persona, visited, currentAims, flourishes(), current?.storeMemory, homeMemory.current());
+      const next = entrances[0];
       if (next === undefined) {
         log("shop: no shop left with anything needed");
         return null;
       }
       /* Walk around a townsperson where the streets allow it. */
       const occupied = (grid: { readonly x: number; readonly y: number }) => view.monsters().some((monster) => monster.visible && monster.grid.x === grid.x && monster.grid.y === grid.y);
-      const travel = travelTo({ view, act, terrain, cfg: defaultCfg(), progress, log: () => {} }, [next], occupied);
+      const approaches = entrances.filter((entrance) => entrance.feat === next.feat);
+      const travel = travelTo({ view, act, terrain, cfg: defaultCfg(), progress, log: () => {} }, approaches, occupied);
       if (travel.kind === "step") {
         waited.delete(next.feat);
         return travel.command;
       }
-      if (travel.kind === "unreachable" && searchSteps < 100) {
+      if (travel.kind === "unreachable") {
         /* Mapped shop doors can be disconnected from the streets remembered after a respawn. */
         const enter = (grid: Loc) => {
           const square = view.cell(grid.x, grid.y);
           return square !== null && (square.known || square.inView) && square.passable && !square.trap &&
             !terrain.isHarmful(square.feat) && !occupied(grid) && !refusedSteps.has(key(grid));
         };
-        const direct = flowFrom({ goals: [next], canEnter: enter });
-        const candidates = frontiers(view, terrain).filter((grid) => !searched.has(`${String(next.feat)}:${key(grid)}`) && enter(grid));
+        const direct = flowFrom({ goals: approaches, canEnter: enter });
+        const candidates = searchSteps >= 100 ? [] : frontiers(view, terrain).filter((grid) => !searched.has(`${String(next.feat)}:${key(grid)}`) && enter(grid));
         searched.add(`${String(next.feat)}:${key(at)}`);
         const field = Number.isFinite(direct.distance(at)) ? direct : flowFrom({ goals: candidates.filter((grid) => key(grid) !== key(at)), canEnter: enter });
         const direction = stepDown(field, at, (grid) => enter(grid) && (isWalkable(view, terrain, grid) || view.cell(grid.x, grid.y)?.inView === true));
@@ -293,9 +346,7 @@ function shownMatch(item: { readonly name?: string | null }, wanted: string): bo
 
 /** Pack and quiver lines plus gold, so a refused trade is visible on the next step. */
 function packSnapshot(view: AgentView): string {
-  /* Ammo taken from the home lands in the quiver, which the pack list leaves out. */
-  const quiver = (view as { quiver?: () => ItemView[] }).quiver?.() ?? [];
-  const pack = [...view.inventory(), ...quiver].map((item) => `${String(item.handle)}:${shownName(item) ?? ""}:${String(item.number)}`).join(",");
+  const pack = carriedStacks(view).map((item) => `${String(item.handle)}:${shownName(item) ?? ""}:${String(item.number)}`).sort().join(",");
   return `${String(view.player().gold)}|${pack}`;
 }
 

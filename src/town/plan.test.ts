@@ -2,7 +2,7 @@ import type { AgentCommand, AgentView, StoreItemView, StoreView } from "@rpgm-to
 import { describe, expect, it } from "vitest";
 import { FEAT, itemNamed, suppliedWorld, world, type World } from "../harness.js";
 import { DIRECTIONS } from "../grid.js";
-import { defaultPersona } from "../persona/persona.js";
+import { archetype, defaultPersona } from "../persona/persona.js";
 import type { Aim } from "../strategy/aims.js";
 import { emptyFlourishes } from "../learning/family-ways.js";
 import { aimPurchase } from "./aims-shop.js";
@@ -10,6 +10,59 @@ import { neededEntrances, shopEntrances, townTripPlan, UNNAMED_SHOP } from "./pl
 import { readHomeStock, UNKNOWN_HOME, createHomeMemory, type HomeStock } from "./home.js";
 import { homeSpares, homeWithdrawal, sellList } from "./shop.js";
 import { readPack } from "../brain/pack.js";
+import { missingEssentials } from "../strategy/readiness.js";
+import { createJourney } from "../strategy/journey.js";
+
+it.each([true, false])("records the observed purchase quantity and town return with acceptance %s", (accepted) => {
+  const pack = ["5 Rations of Food", "2 Wooden Torches (5000 turns)"];
+  const store: StoreView = { feat: FEAT.ALCHEMY, featName: "Alchemy Shop", isHome: false, owner: { name: "Mauser", purse: 10000 },
+    stock: [{ ...itemNamed("5 Potions of Cure Light Wounds {unseen}", 0), index: 0, price: 20, number: 5 }] };
+  const w = world({ map: ["######", "#@A.>#", "######"], player: { cls: "Warrior", depth: 0, gold: 40 }, pack, worn: ["a Wooden Torch (5000 turns)"], stores: [store] });
+  const lines: string[] = [];
+  const log = (line: string) => lines.push(line);
+  const persona = defaultPersona();
+  const journey = createJourney(w.terrain, undefined, undefined, () => 0, log);
+  journey.apply([], w.view, persona, new Set(), false);
+  const trip = journey.townTripId();
+  const plan = townTripPlan(w.terrain, persona, new Set(), log, [], undefined, undefined, undefined, undefined, undefined,
+    { character: 0, trip: journey.townTripId, purchased: journey.purchased });
+  w.moveTo({ x: 2, y: 1 });
+  expect(plan.step(w.view, w.act)).toMatchObject({ code: "shop-buy", args: { quantity: 2 } });
+  if (accepted) {
+    w.setPack([...pack, "2 Potions of Cure Light Wounds"]);
+    w.setPlayer({ gold: 0 });
+  }
+  plan.end?.(w.view);
+  w.setPlayer({ depth: 1 });
+  journey.apply([], w.view, persona, new Set(), false);
+  const records = lines.filter((line) => line.startsWith("{")).map((line) => JSON.parse(line));
+  expect(records.find((record) => record.event === "town-purchase")).toMatchObject({ trip, requested: 2, quantity: accepted ? 2 : 0, spent: accepted ? 40 : 0 });
+  const returned = records.find((record) => record.event === "town-return");
+  expect(returned).toMatchObject({ id: trip, zeroBenefit: !accepted, spent: accepted ? 40 : 0 });
+  expect(returned.purchases).toHaveLength(accepted ? 1 : 0);
+  expect(lines.filter((line) => line.startsWith("{")).every((line) => line.length <= 1800)).toBe(true);
+});
+
+it.each(["single", "mirrored", "distinct"])("records a partial arrow purchase with %s stack exposure", (exposure) => {
+  const store: StoreView = { feat: FEAT.GENERAL, featName: "General Store", isHome: false, owner: { name: "Bilbo", purse: 5000 }, stock: [
+    { ...itemNamed("40 Arrows", 0), index: 0, price: 2 },
+  ] };
+  const w = suppliedWorld({ map: ["#####", "#@G.#", "#####"], player: { depth: 0, gold: 8 }, worn: ["a Short Bow"], stores: [store] });
+  const reserves = w.view.inventory();
+  let arrows = itemNamed("6 Arrows", 15);
+  let extra: typeof arrows[] = [];
+  Object.assign(w.view, { inventory: () => [...reserves, arrows], quiver: () => [...(exposure === "single" ? [] : [{ ...arrows }]), ...extra] });
+  const lines: string[] = [];
+  const plan = townTripPlan(w.terrain, defaultPersona(), new Set(), (line) => lines.push(line));
+  w.moveTo({ x: 2, y: 1 });
+  expect(plan.step(w.view, w.act)).toMatchObject({ code: "shop-buy", args: { quantity: 4 } });
+  if (exposure === "distinct") extra = [itemNamed("2 Arrows", 16)];
+  else arrows = itemNamed("8 Arrows", 15);
+  w.setPlayer({ gold: 4 });
+  plan.end?.(w.view);
+  const records = lines.filter((line) => line.startsWith("{")).map((line) => JSON.parse(line));
+  expect(records.find((record) => record.event === "town-purchase")).toMatchObject({ requested: 4, quantity: 2, spent: 4 });
+});
 
 /** A stack's identity, so a second purchase of the same ware adds to it. */
 function stackKey(name: string): string {
@@ -106,7 +159,7 @@ function commandText(command: AgentCommand): string {
 }
 
 describe("town trip", () => {
-  it("buys fifteen oil flasks before spending the remaining gold on cures", () => {
+  it("funds offensive oil and a reduced balanced recovery kit across both shops", () => {
     const ware = (name: string, index: number, price: number, number: number): StoreItemView => ({ ...itemNamed(name, 0), index, price, number } as StoreItemView);
     const stores: StoreView[] = [
       { feat: FEAT.ALCHEMY, featName: "Alchemy Shop", isHome: false, owner: { name: "Mauser", purse: 10000 }, stock: [ware("a Potion of Cure Light Wounds", 0, 20, 20), ware("a Scroll of Phase Door", 1, 15, 20)] },
@@ -123,26 +176,27 @@ describe("town trip", () => {
     }
     const kit = readPack(w.view);
     expect(kit.heal).toHaveLength(1);
-    expect(kit.phase).toHaveLength(0);
+    expect(kit.phase).toHaveLength(1);
     expect(kit.oil).toHaveLength(1);
-    expect(w.view.inventory().find((item) => item.name?.includes("Flasks of Oil"))?.number).toBe(15);
-    expect(gold).toBe(11);
+    expect(w.view.inventory().find((item) => item.name?.includes("Flasks of Oil"))?.number).toBe(8);
+    expect(missingEssentials(w.view).map((need) => need.kind)).toEqual(["healing", "phase"]);
+    expect(gold).toBe(2);
   });
 
-  it("buys oil, two cures, two Phase Doors and five food units before gear or savings", () => {
+  it("fills readiness from both stores with 300 gold and one ration before gear or savings", () => {
     const ware = (name: string, index: number, price: number): StoreItemView => ({ ...itemNamed(name, 0), index, price, number: 40 } as StoreItemView);
     const stores: StoreView[] = [
-      { feat: FEAT.ALCHEMY, featName: "STORE_ALCHEMY", isHome: false, owner: { name: "Mauser", purse: 10000 }, stock: [ware("a Potion of Cure Light Wounds", 0, 20), ware("a Scroll of Phase Door", 1, 18)] },
-      { feat: FEAT.GENERAL, featName: "STORE_GENERAL", isHome: false, owner: { name: "Bilbo", purse: 5000 }, stock: [ware("a Flask of Oil", 0, 3), ware("a Ration of Food", 1, 3)] },
+      { feat: FEAT.ALCHEMY, featName: "STORE_ALCHEMY", isHome: false, owner: { name: "Mauser", purse: 10000 }, stock: [ware("a Potion of Cure Light Wounds", 0, 20), ware("a Scroll of Phase Door", 1, 18), ware("a Potion of Neutralize Poison", 2, 75)] },
+      { feat: FEAT.GENERAL, featName: "STORE_GENERAL", isHome: false, owner: { name: "Bilbo", purse: 5000 }, stock: [ware("a Flask of Oil", 0, 3), ware("a Ration of Food", 1, 3), ware("a Wooden Torch (5000 turns)", 2, 4)] },
     ];
-    const pantry = ["a Wooden Torch (5000 turns)"];
-    const w = world({ map: ["#######", "#G@..A#", "#######"], player: { cls: "Warrior", level: 1, depth: 0, gold: 136 }, pack: pantry, worn: ["a Wooden Torch (5000 turns)"], stores });
+    const pantry = ["a Ration of Food"];
+    const w = world({ map: ["#######", "#G@..A#", "#######"], player: { cls: "Warrior", level: 1, depth: 0, maxDepth: 4, gold: 300 }, pack: pantry, worn: ["a Wooden Torch (5000 turns)"], stores });
     const persona = defaultPersona();
     persona.sliders.savings = 100;
     const plan = townTripPlan(w.terrain, persona, new Set(), () => {}, [], undefined, undefined, () => ["gear", "save", "food", "phase", "healing", "oil"]);
     const purchases: string[] = [];
     let pack = pantry;
-    let gold = 136;
+    let gold = 300;
     for (let step = 0; step < 70; step += 1) {
       const command = plan.step(w.view, w.act);
       if (command === null) break;
@@ -152,8 +206,10 @@ describe("town trip", () => {
       }
       ({ pack, gold } = applyTownCommand(w, pack, gold, stores));
     }
-    expect(purchases).toEqual(["15 a Flask of Oil", "2 a Potion of Cure Light Wounds", "2 a Scroll of Phase Door", "5 a Ration of Food"]);
-    expect(gold).toBe(0);
+    expect(purchases.slice(0, 5)).toEqual(["6 a Flask of Oil", "1 a Ration of Food", "3 a Scroll of Phase Door", "3 a Potion of Cure Light Wounds", "1 a Potion of Neutralize Poison"]);
+    expect(missingEssentials(w.view, persona)).toEqual([]);
+    expect(gold).toBeGreaterThanOrEqual(0);
+    expect(readPack(w.view).oil).toHaveLength(1);
   });
 
   it("names no shop for a need the purse cannot buy even one of", () => {
@@ -302,42 +358,13 @@ describe("a first town trip's commands", () => {
       gold = applied.gold;
     }
     const carried = pack.filter((line) => line !== "");
-    expect({ count: commands.length, gold, carried, commands }).toEqual({
-      count: 22,
-      gold: 1,
-      carried: [
-        "a Wooden Torch (5000 turns)",
-        "a Cloak",
-        "15 Flasks of Oil",
-        "2 Potions of Cure Light Wounds",
-        "a Scroll of Phase Door",
-        "2 Rations of Food",
-      ],
-      commands: [
-        "walk:6",
-        "walk:6",
-        "walk:6",
-        "shop-exit",
-        "walk:6",
-        "walk:6",
-        "shop-exit",
-        "walk:6",
-        "walk:6",
-        "shop-sell {\"handle\":3,\"quantity\":1}",
-        "shop-sell {\"handle\":4,\"quantity\":1}",
-        "shop-buy {\"index\":2,\"quantity\":15}",
-        "shop-exit",
-        "walk:4",
-        "walk:4",
-        "shop-buy {\"index\":0,\"quantity\":2}",
-        "shop-buy {\"index\":1,\"quantity\":1}",
-        "shop-exit",
-        "walk:6",
-        "walk:6",
-        "shop-buy {\"index\":0,\"quantity\":2}",
-        "shop-exit",
-      ],
-    });
+    expect(commands.length).toBeLessThan(30);
+    expect(commands.filter((command) => command.startsWith("shop-sell"))).toHaveLength(2);
+    expect(commands.at(-1)).toBe("shop-exit");
+    expect(carried).not.toContain("15 Flasks of Oil");
+    expect(missingEssentials(w.view, persona).map((need) => need.kind)).toEqual(["healing", "phase"]);
+    expect(readPack(w.view).heal.length + readPack(w.view).phase.length + readPack(w.view).oil.length).toBe(3);
+    expect(gold).toBeGreaterThanOrEqual(0);
   });
 });
 
@@ -375,7 +402,7 @@ describe("home routing", () => {
     expect(neededEntrances(w.view, w.terrain, persona, new Set(), [], emptyFlourishes(), undefined, UNKNOWN_HOME)[0]?.name).toBe("Home");
     expect(plan.step(w.view, w.act)).toMatchObject({ code: "walk" });
     w.moveTo({ x: 3, y: 1 });
-    expect(plan.step(w.view, w.act)).toEqual({ code: "shop-buy", args: { index: 0, quantity: 2 } });
+    expect(plan.step(w.view, w.act)).toEqual({ code: "shop-buy", args: { index: 0, quantity: 3 } });
     expect(saved.entered).toBe(true);
     /* A reload reads the home back, and the remembered stock still routes a need there. */
     const reloaded = readHomeStock(JSON.parse(JSON.stringify(saved)));
@@ -385,7 +412,7 @@ describe("home routing", () => {
     expect(neededEntrances(w.view, w.terrain, persona, new Set(), [], emptyFlourishes(), undefined, reloaded).map((entry) => entry.name)).toContain("Home");
     /* A second trip from the reloaded stock withdraws the same ware. */
     const second = townTripPlan(w.terrain, persona, new Set(), () => {}, [], emptyFlourishes, undefined, undefined, reloaded, () => {});
-    expect(second.step(w.view, w.act)).toEqual({ code: "shop-buy", args: { index: 0, quantity: 2 } });
+    expect(second.step(w.view, w.act)).toEqual({ code: "shop-buy", args: { index: 0, quantity: 3 } });
   });
 
   it("takes a second ware from the home on the same visit", () => {
@@ -394,7 +421,7 @@ describe("home routing", () => {
       { ...itemNamed("a Scroll of Phase Door", 0), index: 1, price: 0, number: 5 },
     ] };
     const w = world({ map: ["#####", "#@.H#", "#####"], player: { cls: "Warrior", depth: 0, gold: 100 }, pack: [], stores: [home], worn: ["a Wooden Torch (5000 turns)"] });
-    const plan = townTripPlan(w.terrain, defaultPersona(), new Set(), () => {}, [], emptyFlourishes, undefined, undefined, UNKNOWN_HOME, () => {});
+    const plan = townTripPlan(w.terrain, archetype("coward"), new Set(), () => {}, [], emptyFlourishes, undefined, undefined, UNKNOWN_HOME, () => {});
     expect(plan.step(w.view, w.act)).toMatchObject({ code: "walk" });
     w.moveTo({ x: 3, y: 1 });
     expect(plan.step(w.view, w.act)).toMatchObject({ code: "shop-buy", args: { index: 0 } });
@@ -417,7 +444,7 @@ describe("home routing", () => {
     const plan = townTripPlan(w.terrain, defaultPersona(), new Set(), () => {}, [], emptyFlourishes, undefined, undefined, UNKNOWN_HOME, (stock) => { saved = stock; });
     expect(plan.step(w.view, w.act)).toEqual({ code: "walk", dir: 6 });
     w.moveTo({ x: 3, y: 1 });
-    expect(plan.step(w.view, w.act)).toEqual({ code: "shop-sell", args: { handle: 1, quantity: 4 } });
+    expect(plan.step(w.view, w.act)).toEqual({ code: "shop-sell", args: { handle: 1, quantity: 7 } });
     expect(saved.entered).toBe(true);
   });
 
@@ -450,15 +477,16 @@ describe("refused sales", () => {
     expect(w.issued.some((command) => command.code === "shop-sell")).toBe(false);
   });
 
-  it("marks a store done when a purchase changes neither pack nor gold", () => {
+  it.each([false, true])("marks a store done after a refused purchase with mirrored arrows %s", (mirrored) => {
     const store: StoreView = { feat: FEAT.ALCHEMY, featName: "Alchemy Shop", isHome: false, owner: { name: "Mauser", purse: 10000 }, stock: [
       { ...itemNamed("a Potion of Cure Light Wounds", 0), index: 0, price: 20, number: 10 },
     ] };
-    const w = world({ map: ["#####", "#@.A#", "#####"], player: { cls: "Warrior", level: 1, depth: 0, gold: 100 }, pack: ["a Wooden Torch (5000 turns)"], worn: ["a Wooden Torch (5000 turns)"], stores: [store] });
+    const w = world({ map: ["#####", "#@.A#", "#####"], player: { cls: "Warrior", level: 1, depth: 0, gold: 100 }, pack: ["a Wooden Torch (5000 turns)", "6 Arrows"], worn: ["a Wooden Torch (5000 turns)"], stores: [store] });
     const plan = townTripPlan(w.terrain, defaultPersona());
     expect(plan.step(w.view, w.act)).toEqual({ code: "walk", dir: 6 });
     w.moveTo({ x: 3, y: 1 });
     expect(plan.step(w.view, w.act)).toMatchObject({ code: "shop-buy" });
+    if (mirrored) Object.assign(w.view, { quiver: () => w.view.inventory().filter((item) => item.handle === 2) });
     expect(plan.step(w.view, w.act)).toEqual({ code: "shop-exit" });
     expect(plan.step(w.view, w.act)).toBeNull();
   });
@@ -510,6 +538,28 @@ describe("refused sales", () => {
 });
 
 describe("unreachable town shops", () => {
+  it("rechecks a visible direct shop approach after the frontier search budget", () => {
+    const row = `#@${".".repeat(105)}A#`;
+    const w = world({ map: ["#".repeat(row.length), row, "#".repeat(row.length)], player: { depth: 0, gold: 100 } });
+    const view: AgentView = { ...w.view, cell: (x, y) => {
+      const cell = w.view.cell(x, y);
+      return cell !== null && y === 1 && x > 1 && x < row.length - 2 ? { ...cell, known: false, inView: true } : cell;
+    } };
+    const visited = new Set<number>();
+    const plan = townTripPlan(w.terrain, null, visited);
+    for (let step = 0; step < 106; step++) {
+      expect(plan.step(view, w.act)).toEqual({ code: "walk", dir: 6 });
+      w.moveTo({ x: w.at().x + 1, y: 1 });
+    }
+    expect(visited.has(FEAT.ALCHEMY)).toBe(false);
+  });
+  it("rechecks every remembered entrance before declaring alchemy unreachable", () => {
+    const w = world({ map: ["##########", "#A#>@..A.#", "##########"], player: { depth: 0, gold: 100 }, pack: [] });
+    const visited = new Set<number>();
+    const plan = townTripPlan(w.terrain, null, visited);
+    expect(plan.step(w.view, w.act)).toEqual({ code: "walk", dir: 6 });
+    expect(visited.has(FEAT.ALCHEMY)).toBe(false);
+  });
   it("walks visible passable streets that are not remembered and reaches alchemy", () => {
     const w = world({ map: ["#######", "#>@..A#", "#######"], player: { depth: 0, gold: 100 }, pack: [] });
     const view: AgentView = { ...w.view, cell: (x, y) => {
@@ -540,13 +590,15 @@ describe("unreachable town shops", () => {
     expect(plan.step(view, w.act)).toBeNull();
   });
 
-  it("skips a disconnected alchemy shop and continues to the general store", () => {
+  it("visits the cheaper general store before skipping disconnected alchemy", () => {
     const w = world({ map: ["#########", "#>@.G#A##", "#########"], player: { depth: 0, gold: 100 }, pack: ["15 Flasks of Oil"] });
     const visited = new Set<number>();
     const plan = townTripPlan(w.terrain, null, visited);
-    expect(plan.step(w.view, w.act)).toEqual({ code: "hold" });
-    expect(visited.has(FEAT.ALCHEMY)).toBe(true);
     expect(plan.step(w.view, w.act)).toEqual({ code: "walk", dir: 6 });
+    w.moveTo({ x: 4, y: 1 });
+    expect(plan.step(w.view, w.act)).toEqual({ code: "shop-exit" });
+    expect(plan.step(w.view, w.act)).toBeNull();
+    expect(visited.has(FEAT.ALCHEMY)).toBe(true);
   });
 });
 

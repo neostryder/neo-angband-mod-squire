@@ -144,7 +144,7 @@ describe("brain", () => {
     p.watchdog = (_view, decision) => { if (decision) decisions += 1; return null; };
     const brain = createBrain({ backend: JEV, planner: p, rulesOnly: true, tally: createTally({ perSessionUsd: 0, perDayUsd: 0 }), send: () => { throw new Error("unexpected request"); }, token: () => null, now: () => 0, log: () => {}, status: () => {} });
     for (let tick = 0; tick < 20; tick += 1) brain.controller(view, act);
-    expect(decisions).toBe(11);
+    expect(decisions).toBe(20);
   });
   it("leaves victory with the host and issues no further command", () => {
     const r = rig({ planner: planner(() => walks(1)), results: [], view: { player: () => ({ dead: false, winner: true }) } as AgentView });
@@ -159,8 +159,9 @@ describe("brain", () => {
     { available: true, dead: true },
   ])("keeps host ownership through readiness blocks and death ($available, death $dead)", async ({ available, dead }) => {
     const release = vi.fn();
+    const logs: string[] = [];
     const host: SquireHost = {
-      log: () => {},
+      log: (line) => logs.push(line),
       /* A game older than the floor has no release; the cast stands in for it. */
       controller: { setStatus: () => {}, markNondeterministic: () => {}, ...(available ? { release } : {}) } as NonNullable<SquireHost["controller"]>,
       net: {
@@ -180,7 +181,8 @@ describe("brain", () => {
     controller(w.view, w.act);
     controller(w.view, w.act);
     expect(release).not.toHaveBeenCalled();
-    expect(rt.brain()?.state()).toBe(dead ? "stopped" : "asking");
+    if (dead) expect(logs.some((line) => line.includes('"event":"death-actions"'))).toBe(true);
+    expect(dead ? ["stopped"] : ["asking", "running"]).toContain(rt.brain()?.state());
     expect(rt.brain()?.stoppedBecause()).toBe(dead ? "The character has died." : null);
   });
 
@@ -240,7 +242,7 @@ describe("brain", () => {
     const r = rig({ planner: planner(() => walks(1)), results: [down, answered()] });
     r.tick();
     await flush();
-    expect(r.tick()).toBeNull();
+    expect(r.tick()).toEqual(WALK);
     expect(r.brain.state()).toBe("running");
     r.advance(BACKOFF_MS[0]! - 1);
     expect(r.tick()).toEqual(WALK);
@@ -450,6 +452,19 @@ describe("nothing pre-submitted", () => {
 });
 
 describe("reflexes", () => {
+  it("executes the first synchronous rule command in the decision tick and accounts for refusal", () => {
+    const ends: PlanEnd[] = [];
+    const p = planner(() => walks(1));
+    p.rules = () => ({ reflex: "routine", plan: walks(1), context: null, answers: {} });
+    const brain = createBrain({ backend: JEV, planner: p, rulesOnly: true,
+      tally: createTally({ perSessionUsd: 0, perDayUsd: 0 }), send: () => { throw new Error("unexpected request"); },
+      token: () => null, now: () => 0, log: () => {}, status: () => {},
+      gauge: () => ({ turn: 1, hp: 10, depth: 1 }), onPlanEnd: (end) => ends.push(end) });
+    expect(brain.controller(view, act)).toEqual(WALK);
+    expect(brain.controller(view, act)).toEqual(WALK);
+    expect(ends[0]).toMatchObject({ commands: 1, refused: 1 });
+  });
+
   it.each(["session", "day"])("plays under a %s spend cap and resumes when it allows requests", async (kind) => {
     const caps = { perSessionUsd: kind === "session" ? 0.001 : 0, perDayUsd: kind === "day" ? 0.001 : 0 };
     let now = new Date(2026, 8, 30, 12).getTime();
@@ -504,9 +519,8 @@ describe("reflexes", () => {
       status: () => {},
       onDecision: (record) => decisions.push(`${record.reflex ?? "asked"}: ${record.outcome}`),
     });
-    expect(brain.controller(view, act)).toBeNull();
-    expect(brain.state()).toBe("running");
     expect(brain.controller(view, act)).toEqual(WALK);
+    expect(brain.state()).toBe("running");
     expect(decisions).toEqual(["routine upkeep: walk 1"]);
   });
 });
@@ -798,5 +812,58 @@ describe("plan completion hooks", () => {
       r.tick();
     }
     expect(ended).toHaveBeenCalledTimes(1);
+  });
+});
+
+
+describe("Jev failure evidence and retry", () => {
+  it("distinguishes missing keys, HTTP refusals, limits and transport failures", async () => {
+    const replies: Awaited<ReturnType<NetLike["request"]>>[] = [
+      { ok: false, code: "secret-missing", problem: "private detail" },
+      ...[401, 403, 429].map((status) => ({ ok: true as const, status, headers: {}, body: "" })),
+      { ok: false, code: "unreachable", problem: "private detail" },
+    ];
+    const causes = [];
+    for (const reply of replies) {
+      const result = await ask({ transport: "relay", request: async () => reply }, JEV, REQUEST, () => 0);
+      causes.push(result.ok ? "ok" : result.failure.cause);
+    }
+    expect(causes).toEqual(["host-secret-missing", "HTTP 401", "HTTP 403", "HTTP 429", "transport-unreachable"]);
+  });
+
+  it("logs changed causes once and retries transient failures after shared backoff", async () => {
+    let now = 0;
+    const logs: string[] = [];
+    const request = vi.fn<NetLike["request"]>()
+      .mockResolvedValueOnce({ ok: true, status: 401, headers: {}, body: "" })
+      .mockResolvedValueOnce({ ok: true, status: 401, headers: {}, body: "" })
+      .mockResolvedValueOnce({ ok: true, status: 429, headers: { "retry-after": "3" }, body: "" })
+      .mockRejectedValueOnce(new Error("private transport detail"))
+      .mockResolvedValueOnce({ ok: true, status: 503, headers: {}, body: "" })
+      .mockResolvedValue({ ok: true, status: 200, headers: {}, body: GOOD_BODY });
+    const rt = createRuntime({ log: (line) => logs.push(line), net: { transport: "page", request,
+      secrets: { storage: "page", has: async () => ({ present: true }), set: async () => ({ ok: true, storage: "page" }),
+        delete: async () => ({ ok: true }), fromEnv: async () => ({ ok: true, storage: "page" }) } } }, { store: memoryStore(), now: () => now });
+    expect((await rt.send(REQUEST)).ok).toBe(false);
+    const cached = await rt.send(REQUEST);
+    expect(!cached.ok && cached.failure.cached).toBe(true);
+    expect(request).toHaveBeenCalledTimes(1);
+    for (const time of [1000, 3000, 6000, 14000]) { now = time; expect((await rt.send(REQUEST)).ok).toBe(false); }
+    now = 30000;
+    expect((await rt.send(REQUEST)).ok).toBe(true);
+    expect(request).toHaveBeenCalledTimes(6);
+    const evidence = logs.filter((line) => line.startsWith("Jev request"));
+    expect(evidence).toHaveLength(5);
+    for (const cause of ["HTTP 401", "HTTP 429", "transport-exception", "HTTP 503", "recovered"]) expect(evidence.join(" ")).toContain(cause);
+    expect(logs.join(" ")).not.toContain("private transport detail");
+    request.mockResolvedValueOnce({ ok: false, code: "secret-missing", problem: "private credential detail" });
+    expect((await rt.send(REQUEST)).ok).toBe(false);
+    const count = request.mock.calls.length;
+    expect((await rt.send(REQUEST)).ok).toBe(false);
+    expect(request).toHaveBeenCalledTimes(count);
+    await rt.setJevKey("test-placeholder");
+    expect((await rt.send(REQUEST)).ok).toBe(true);
+    expect(logs.join(" ")).not.toContain("test-placeholder");
+    expect(logs.join(" ")).not.toContain("private credential detail");
   });
 });

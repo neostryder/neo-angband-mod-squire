@@ -13,7 +13,8 @@
  */
 
 import type { Api2CombatEvent, Api2CreateCharacter, Api2CommandEvent, Api2Driver, Api2InputState, Api2HealEvent, Api2RunEndEvent, JsonValue, ModApi2 } from "@rpgm-tools/neo-angband-mod-sdk";
-import type { AgentView, ModNet, RunReport } from "@rpgm-tools/neo-angband-core";
+import type { ModNet, RunReport } from "@rpgm-tools/neo-angband-core";
+import type { AgentView } from "../host-adapter.js";
 import { viewWorld, watchMessages, type MessageFeed } from "../host-adapter-api2.js";
 import { createEncounterCapture, type EncounterFrame } from "../journal.js";
 import { netFromApi2 } from "./net.js";
@@ -93,7 +94,24 @@ export function createBridge(mod: ModApi2): Bridge {
   let worldVersion = 0;
   let feed: MessageFeed | null = null;
   const capture = createEncounterCapture();
+  let combatEvents: Api2CombatEvent[] = [];
   const stops: (() => Promise<void>)[] = [];
+  let contentRecords = new Map<string, ReturnType<ModApi2["content"]["records"]>>();
+  const content = { ...mod.content, records(file: string) {
+    /* A composed table has no input revision. Failed reads can recover at the next wait. */
+    const cache = contentRecords;
+    const existing = cache.get(file);
+    if (existing !== undefined) return existing;
+    const pending = mod.content.records(file).then((result) => {
+      if (!result.ok) cache.delete(file);
+      return result;
+    }, (error: unknown) => {
+      cache.delete(file);
+      throw error;
+    });
+    cache.set(file, pending);
+    return pending;
+  } };
 
   const kept = <T,>(call: Promise<{ readonly ok: boolean } & ({ readonly ok: true; readonly value: T } | object)>, onValue: (value: T) => void): Promise<void> =>
     call.then((result) => { if (result.ok) onValue((result as { value: T }).value); }, unit);
@@ -114,22 +132,27 @@ export function createBridge(mod: ModApi2): Bridge {
   };
 
   const refreshCharacter = async (): Promise<void> => {
-    await kept(mod.view.character(), (value) => { key = value.key; });
-    await kept(mod.view.options(), (value) => { birth = Object.entries(value.birth).map(([name, on]) => ({ name, value: on })); });
-    await kept(mod.view.player(), (value) => { autoplayed = value.autoplayed; });
+    await Promise.all([
+      kept(mod.view.character(), (value) => { key = value.key; }),
+      kept(mod.view.options(), (value) => { birth = Object.entries(value.birth).map(([name, on]) => ({ name, value: on })); }),
+      kept(mod.view.player(), (value) => { autoplayed = value.autoplayed; }),
+    ]);
   };
 
   const readWorld = async (): Promise<AgentView | null> => {
     const token = input === null ? null : JSON.stringify(input.token);
     if (!worldDirty && world !== null && token !== null && token === worldToken) return world;
     const version = worldVersion;
-    const read = await viewWorld(mod, { ...(feed === null ? {} : { messages: feed }), capture: (frame, prepared) => capture.frame(frame, key, prepared) });
+    const read = await viewWorld({ view: mod.view, events: mod.events, content }, { ...(feed === null ? {} : { messages: feed }), capture: (frame, prepared) => capture.frame(frame, key, prepared) });
     if (read !== null) {
-      world = read;
+      const identity = key;
+      const events = combatEvents;
+      combatEvents = [];
+      world = { ...read, characterKey: () => identity, combatEvents: () => events };
       worldToken = token;
       worldDirty = version !== worldVersion;
     }
-    return read;
+    return read === null ? null : world;
   };
 
   const host: Api2Host = {
@@ -163,7 +186,12 @@ export function createBridge(mod: ModApi2): Bridge {
     },
     viewNow: () => world,
     encounterFrames: () => capture.frames(),
-    recordCommandResult: (code, ok, turnAtSubmit) => capture.event({ kind: "result", value: { code, ok, turnAtSubmit } }),
+    recordCommandResult: (code, ok, turnAtSubmit) => {
+      /* Store trades change stock and gold without spending a game turn. */
+      worldDirty = true;
+      worldVersion++;
+      capture.event({ kind: "result", value: { code, ok, turnAtSubmit } });
+    },
     readWorld: async () => {
       if (!worldDirty && world !== null && input !== null && JSON.stringify(input.token) === worldToken) return world;
       await refreshCharacter();
@@ -184,13 +212,17 @@ export function createBridge(mod: ModApi2): Bridge {
       stops.push(() => feed?.stop() ?? Promise.resolve());
       subscribe("driver-changed", (event) => { driver = event; });
       subscribe("player-command", (value) => { worldDirty = true; worldVersion++; capture.event({ kind: "command", value }); });
-      subscribe("combat-outcome", (value) => { worldDirty = true; worldVersion++; capture.event({ kind: "combat", value }); });
+      subscribe("combat-outcome", (value) => { worldDirty = true; worldVersion++; combatEvents.push(value); capture.event({ kind: "combat", value }); });
       subscribe("heal", (value) => { worldDirty = true; worldVersion++; capture.event({ kind: "heal", value }); });
       subscribe("run-end", (value) => { worldDirty = true; worldVersion++; capture.event({ kind: "boundary", value: { report: value.report !== null } }); });
       await readWorld();
     },
     readWorld: host.readWorld,
-    setInput(next) { input = next; driver = next.driver; },
+    setInput(next) {
+      if (input !== null && input.token.epoch !== next.token.epoch) contentRecords = new Map();
+      input = next;
+      driver = next.driver;
+    },
     autoplayed: () => autoplayed,
     driver: () => driver,
     async dispose() {

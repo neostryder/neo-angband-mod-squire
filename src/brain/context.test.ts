@@ -22,7 +22,7 @@ function requestFor(spec: WorldSpec, options: Options = {}, supplied = true, war
 const ROOM = ["##########", "#........#", "#..@.....#", "#........#", "#.......>#", "##########"];
 
 const SCENARIOS: readonly [string, () => ReturnType<typeof requestFor>][] = [
-  ["town with a full pack", () => requestFor({ map: ROOM, player: { depth: 0, gold: 900 }, pack: ["5 Flasks of Oil", "2 Scrolls of Word of Recall"] })],
+  ["town with a full pack", () => requestFor({ map: ROOM, player: { depth: 0, gold: 900 }, pack: ["6 Flasks of Oil", "2 Scrolls of Word of Recall"] })],
   ["poisoned at low HP with no potions", () => requestFor({ map: ROOM, player: { depth: 3, hp: 6, maxHp: 30, status: { poisoned: 5 } }, monsters: [{ grid: { x: 5, y: 2 }, race: "Grip, Farmer Maggot's Dog", level: 2 }] }, {}, false)],
   ["a unique in view", () => requestFor({ map: ROOM, player: { depth: 5 }, monsters: [{ grid: { x: 7, y: 2 }, race: "Bullroarer the Hobbit", level: 10, raceFlags: ["UNIQUE"], unique: true, speed: 120 }] })],
   ["a breeder level", () => requestFor({ map: ROOM, player: { depth: 2 }, monsters: [3, 4, 5].map((x) => ({ grid: { x, y: 4 }, race: "giant white mouse", level: 1, raceFlags: ["MULTIPLY"] })) })],

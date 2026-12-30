@@ -53,6 +53,8 @@ Fixed.
 - [Visible] **Squire identifies unknown runes on its worn gear with Identify Rune.** It reads the scroll or casts the spell when an unknown rune leaves the character unprepared for what its persona plans next. It skips this while blind, without a scroll or spell, or short of mana, and it drops a try the game refuses.
 
 ### Changed
+
+- [Visible] [Compatibility] The mod now requires Neo Angband 1.23.0-beta.6 or later.
 - [Visible] [Balance] Squire derives descent floors, supplies, route risk, training time, stair refreshes and its depth schedule from the persona. The default ranged starter kit can enter DL2 at character level 1.
 - [Visible] Squire raises exploration pressure during quiet pacing, discounts local delays and walks toward executable ground beyond recent positions. Stationary creatures block their own squares; refused gear and floor piles stay excluded for the level.
 - [Visible] [Balance] **Backing away or moving to a better square stops after three steps.** Squire looks at the fight again from there. A walk to the stairs still goes all the way.
@@ -76,6 +78,12 @@ Fixed.
 - [Visible] **Inherited superstitions now apply to a whole item class.** If an ancestor dies or loses a quarter of its maximum hit points right after using an unknown scroll, potion, wand, rod, staff, or mushroom, the heir is slow to try unknown items of that class. The heir gets over it once it learns a kind in the class without using one, and the persona decides how strongly it holds on.
 
 ### Fixed
+- [Visible] [Balance] A Ranger who is short of ammunition before a shallow descent now picks up known ammunition that fits the equipped launcher when a checked route leads to it.
+- [Visible] [Balance] When a Ranger is recovering ammunition, Squire can now pick out the ammunition that fits its launcher from a known pile of several objects.
+- [Visible] Squire's diagnostic log now says when an unsafe wait or an unresolved encounter is holding back a descent.
+- [Visible] [Balance] A confused Squire standing on an up stair in the dungeon now takes it when a monster is awake beside it and a cure would still leave it in danger. If the cure looks good enough, the Squire uses that first.
+- [Visible] [Balance] Squire now buys the amount it planned, up to the store's maximum, and counts bought scrolls and potions even when the shop's label says {unseen}.
+- [Visible] [Balance] Squire now counts an ammunition stack shown in both the pack and quiver once, and includes damage it can take while approaching a fight.
 - [Visible] [Compatibility] **Squire's panel now appears under mod API 2.** The panel docks on the right and opens on Setup, where you can pick Squire's model and set a Jev API key. The consent screen lists one more permission, ui:region.create.
 - [Visible] **Squire now plays characters started from its title row, roll-on heirs, and Ctrl-Z characters on Neo Angband 1.23.0-beta.4 and later.** These builds ask the player's consent before a mod may drive the game, and Squire never asked, so the new character stood in town and Ctrl-Z did not offer Squire. Squire now asks for the keyboard permission and for live engine access, which it uses only to read the autoplayer mark on the save that Ctrl-Z needs. If a permission is missing, Squire says so in the game log.
 - [Visible] Squire reuses bounded creature reach maps, damage forecasts and map scans within each game snapshot so route planning no longer repeats whole-floor threat searches for each grid.

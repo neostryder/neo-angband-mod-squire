@@ -3,6 +3,152 @@ import type { ChaosRecord } from "../brain/chaos.js";
 import type { RegretRecord } from "../brain/regret.js";
 import type { KvStore } from "./kv.js";
 
+/** Related parts retain their fields because the host truncates individual log lines. */
+export function writeRecord(log: (line: string) => void, record: Readonly<Record<string, unknown>>): void {
+  const encode = (value: unknown) => JSON.stringify(value, (_key, entry: unknown) => typeof entry === "number" ? Number.isFinite(entry) ? Math.round(entry * 1000) / 1000 : "unknown" : entry);
+  const names = new Set(["event", "id", "character", "frame", "token", "turn", "depth", "levelId"]);
+  const base = Object.fromEntries(Object.entries(record).filter(([name]) => names.has(name)));
+  let index = 0;
+  let part: Record<string, unknown> = { ...base, part: index };
+  const fits = (value: unknown) => encode(value).length <= 1800;
+  const flush = () => {
+    if (Object.keys(part).length <= Object.keys(base).length + 1) return;
+    log(encode(part));
+    part = { ...base, part: ++index };
+  };
+  for (const [name, value] of Object.entries(record)) {
+    if (names.has(name)) continue;
+    if (fits({ ...part, [name]: value })) { part[name] = value; continue; }
+    flush();
+    if (fits({ ...part, [name]: value })) { part[name] = value; continue; }
+    if (Array.isArray(value)) {
+      for (const [rowIndex, row] of value.entries()) {
+        const rows = [...(part[name] as unknown[] | undefined ?? []), row];
+        if (!fits({ ...part, [name]: rows })) flush();
+        if (fits({ ...part, [name]: [row] })) part[name] = [...(part[name] as unknown[] | undefined ?? []), row];
+        else {
+          const json = encode(row);
+          for (let offset = 0; offset < json.length; offset += 500) {
+            part = { ...base, part: index, field: name, row: rowIndex, offset, json: json.slice(offset, offset + 500) };
+            flush();
+          }
+        }
+      }
+    } else {
+      const json = encode(value);
+      for (let offset = 0; offset < json.length; offset += 500) {
+        part = { ...base, part: index, field: name, offset, json: json.slice(offset, offset + 500) };
+        flush();
+      }
+    }
+  }
+  flush();
+}
+
+type DiagnosticRecord = Readonly<Record<string, unknown>>;
+
+const diagnosticSessions = new WeakMap<(line: string) => void, { definitions: Map<string, string>; schemaWritten: boolean }>();
+
+/** The signature describes a choice rather than the clock that evaluated it. */
+function decisionSignature(record: DiagnosticRecord): string {
+  const coarse = (value: unknown, step: number) => typeof value === "number" && Number.isFinite(value) ? Math.round(value / step) * step : value;
+  const sorted = (rows: unknown[][]) => rows.sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)));
+  const candidates = Array.isArray(record.candidates) ? sorted(record.candidates.map((row: unknown[]) => record.event === "offer-set"
+    ? [row[0], coarse(row[1], 0.25), coarse(row[2], 5), coarse(row[3], 5), row[4]]
+    : [row[0], coarse(row[1], 5), row[2]])) : [];
+  const requirements = Array.isArray(record.requirements) ? sorted(record.requirements.map((row: Record<string, unknown>) => [row.name, row.accepted, row.satisfiable])) : record.unmet;
+  return JSON.stringify({ character: record.character, depth: record.depth, levelId: record.levelId, destination: record.destination,
+    decision: record.decision, allowed: record.allowed, actionable: record.actionable, routeChecked: record.routeChecked,
+    reason: record.reason, candidates, requirements, blockers: Array.isArray(record.blockers) ? [...record.blockers].sort() : record.blockers,
+    exclusions: Array.isArray(record.exclusions) ? sorted(record.exclusions.map((row: unknown[]) => [...row])) : record.exclusions });
+}
+
+export function createDiagnosticLog(log: (line: string) => void, now: () => number = Date.now) {
+  const session = diagnosticSessions.get(log) ?? { definitions: new Map<string, string>(), schemaWritten: false };
+  diagnosticSessions.set(log, session);
+  const definitions = session.definitions;
+  const intern = (field: string, value: unknown): string => {
+    const text = JSON.stringify(value);
+    let hash = 2166136261;
+    for (let index = 0; index < text.length; index++) hash = Math.imul(hash ^ text.charCodeAt(index), 16777619);
+    let id = `${field === "text" ? "q" : "w"}${(hash >>> 0).toString(36)}`;
+    while (definitions.has(id) && definitions.get(id) !== text) id += "x";
+    if (!definitions.has(id)) {
+      definitions.set(id, text);
+      writeRecord(log, { event: field === "text" ? "diagnostic-source" : "diagnostic-context", id, [field]: value });
+    }
+    return id;
+  };
+  const write = (record: DiagnosticRecord): void => {
+    if (!["descent-decision", "town-decision", "offer-set", "level-arrival"].includes(String(record.event))) { writeRecord(log, record); return; }
+    if (!session.schemaWritten) {
+      session.schemaWritten = true;
+      writeRecord(log, { event: "diagnostic-schema", id: "diagnostics1", unmet: ["name", "value", "threshold", "satisfiable", "source"] });
+    }
+    const { requirements, sources, unmet, blockers, persona: _persona, quirks: _quirks, frame: _frame, token: _token, levelId: _levelId,
+      levelMinutes: _minutes, levelTurns: _turns, restlessness: _restlessness, part: _part, ...rest } = record;
+    const rows = Array.isArray(requirements) ? requirements as Record<string, unknown>[] : [];
+    const gaps = Array.isArray(unmet) ? unmet as Record<string, unknown>[] : rows.filter((row) => !row.accepted);
+    const pending: Record<string, unknown>[] = [...gaps, ...(Array.isArray(blockers) ? blockers.filter((name) => !gaps.some((row) => row.name === name)).map((name) => ({ name, value: 0, threshold: 1 })) : [])];
+    const compact = pending.map((gap) => {
+      const row = rows.find((row) => row.name === gap.name) ?? gap;
+      const why = row.why ?? (Array.isArray(sources) && typeof row.source === "number" ? sources[row.source] : undefined);
+      return [gap.name, gap.value, gap.effective ?? gap.threshold, row.satisfiable ?? null, typeof why === "string" ? intern("text", why) : null];
+    });
+    const compactRecord: Record<string, unknown> = { ...rest };
+    if (compactRecord.weights !== undefined) compactRecord.weights = intern("weights", compactRecord.weights);
+    if (Array.isArray(compactRecord.exclusions)) compactRecord.exclusions = compactRecord.exclusions.map((row: unknown[]) => [row[0], typeof row[1] === "string" ? intern("text", row[1]) : row[1]]);
+    if (!compactRecord.repeats) { delete compactRecord.repeats; delete compactRecord.firstTurn; delete compactRecord.lastTurn; }
+    writeRecord(log, { event: rest.event, id: rest.id, character: rest.character, turn: rest.turn, depth: rest.depth, unmet: compact, ...compactRecord });
+  };
+  let routine: { signature: string; at: number } | null = null;
+  const counters = new Map(["descent-decision", "town-decision", "offer-set"].map((event) => [event, { emitted: 0, suppressed: 0 }]));
+  const takeCounters = (): Record<string, { emitted: number; suppressed: number }> => {
+    const result = Object.fromEntries([...counters].map(([event, count]) => [event, { ...count }]));
+    for (const count of counters.values()) { count.emitted = 0; count.suppressed = 0; }
+    return result;
+  };
+  const decisions = new Map<string, { signature: string; at: number; turn: number; repeats: number; firstTurn: unknown; lastTurn: unknown }>();
+  const repeat = (event: string, turn: number, scale: number): boolean => {
+    const previous = decisions.get(event);
+    if (previous === undefined || turn < previous.turn || now() - previous.at >= 30000 * scale) return false;
+    if (previous.repeats === 0) previous.firstTurn = turn;
+    previous.repeats += 1;
+    const count = counters.get(event);
+    if (count !== undefined) count.suppressed += 1;
+    previous.lastTurn = turn;
+    previous.turn = turn;
+    return true;
+  };
+  return {
+    repeat,
+    write,
+    takeCounters,
+    actionCommand(record: DiagnosticRecord, situation: string, exploreStep: boolean): boolean {
+      const signature = JSON.stringify([record.character, record.depth, record.levelId, record.goal, record.command, situation]);
+      if (exploreStep && routine?.signature === signature && now() - routine.at < 1000) return false;
+      routine = exploreStep ? { signature, at: now() } : null;
+      writeRecord(log, record);
+      return true;
+    },
+    decision(record: DiagnosticRecord, scale: number, emit: (record: DiagnosticRecord) => void = write): void {
+      const event = String(record.event);
+      const signature = decisionSignature(record);
+      const previous = decisions.get(event);
+      const turn = Number(record.turn);
+      const same = previous?.signature === signature && turn >= previous.turn;
+      if (same && repeat(event, turn, scale)) return;
+      emit({ ...record, repeats: same ? previous.repeats : 0,
+        firstTurn: same && previous.repeats > 0 ? previous.firstTurn : record.turn,
+        lastTurn: same && previous.repeats > 0 ? previous.lastTurn : record.turn,
+        ...(!same && previous !== undefined && previous.repeats > 0 ? { previousRepeats: { count: previous.repeats, firstTurn: previous.firstTurn, lastTurn: previous.lastTurn } } : {}) });
+      const count = counters.get(event);
+      if (count !== undefined) count.emitted += 1;
+      decisions.set(event, { signature, at: now(), turn, repeats: 0, firstTurn: record.turn, lastTurn: record.turn });
+    },
+  };
+}
+
 export interface LoggedDecision {
   readonly id: string;
   readonly runId: string;

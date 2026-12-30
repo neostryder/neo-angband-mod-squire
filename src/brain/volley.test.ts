@@ -213,8 +213,9 @@ describe("combat outcomes and escape reserves", () => {
     expect(attackOutcome(w.view, w.view.monsters()[0]!, "cast_attack", readPack(w.view).attackSpell[0]!).damage).toBe(5.5);
   });
 
-  it("stops an oil volley at the last lantern refill", () => {
+  it.each([false, true])("stops an oil volley at the last lantern refill with mirrored oil %s", (mirrored) => {
     const w = world({ map: CORRIDOR, pack: ["2 Flasks of Oil"], worn: ["a Lantern (7000 turns)"], monsters: [{ grid: { x: 5, y: 1 } }], projectionPath: (to) => [to] });
+    if (mirrored) Object.assign(w.view, { quiver: () => w.view.inventory().map((item) => ({ ...item })) });
     const p = planner(w);
     const choice = p.choose(pick("throw_oil"), asked(p.ask(w.view)).context, w.view);
     if (!("plan" in choice)) throw new Error("expected a plan");
