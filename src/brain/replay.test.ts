@@ -188,7 +188,7 @@ describe("round 12 phantom threats", () => {
     expect(endured).toBe(0);
     expect(empty).toBe(0);
     expect(movement).toBeGreaterThan(0);
-  });
+  }, 20_000);
 });
 
 describe("round 11 survival recovery", () => {

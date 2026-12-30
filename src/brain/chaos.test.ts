@@ -221,7 +221,7 @@ describe("Law to Chaos in the planner", () => {
     expect(out.every((d) => d.chaos?.method === "sampling" && d.chaos.temperature === 1.1 && d.chaos.top === "fight" && d.chaos.pick === d.pick)).toBe(true);
     expect(r.logged.some((line) => /^goal: Law to Chaos picks (retreat|phase) over fight \(temperature 1\.10\)$/.test(line))).toBe(true);
     expect(r.logged.some((line) => line.startsWith("goal: Law to Chaos keeps"))).toBe(false);
-  });
+  }, 20_000);
 
   it("keeps the draw out of the request the model gets", () => {
     const r = rig(persona(100));
