@@ -14,6 +14,7 @@
  * the model is asked again about the new situation.
  */
 
+import type { DecisionSheet } from "../decision/candidates.js";
 import type { AgentActions, AgentCommand, AgentView, ItemView, MonsterView, PlayerView } from "../host-adapter.js";
 import type { SquireContext } from "../context.js";
 import type { Mission } from "../mission.js";
@@ -363,6 +364,8 @@ export interface GoalDigest {
   chaos?: ChaosRecord;
   /** The goal gate's price for the pick and whether it would act or did, when the pick cost more than a safer option of its class. Kept for the decision log, never sent. */
   regret?: RegretRecord;
+  /** The candidates, their costs and the one draw behind the pick, when the shared decision policy made it. Kept locally, never sent. */
+  decision?: DecisionSheet;
 }
 
 function withoutDescent<T extends Readonly<Record<string, number>>>(dist: T): Record<string, number> {

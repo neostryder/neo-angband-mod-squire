@@ -164,15 +164,15 @@ function stepsBand(steps2) {
 function stepsText(steps2) {
   return `${String(steps2)} step${steps2 === 1 ? "" : "s"} (${stepsBand(steps2)})`;
 }
-function failBand(percent) {
-  if (percent <= 0) return "never fails";
-  if (percent <= 5) return "reliable";
-  if (percent <= 20) return "usually works";
-  if (percent <= 40) return "unreliable";
+function failBand(percent2) {
+  if (percent2 <= 0) return "never fails";
+  if (percent2 <= 5) return "reliable";
+  if (percent2 <= 20) return "usually works";
+  if (percent2 <= 40) return "unreliable";
   return "likely to fail";
 }
-function failText(percent) {
-  return `${String(percent)}% chance to fail (${failBand(percent)})`;
+function failText(percent2) {
+  return `${String(percent2)}% chance to fail (${failBand(percent2)})`;
 }
 function turnsBand(turns) {
   if (turns <= 1) return "at once";
@@ -760,14 +760,14 @@ function autofight(fixedTarget, checkedApproach = false) {
           return null;
         }
       }
-      const chosen = pickTarget(ctx.view.monsters(), at, options);
-      if (chosen === null) {
+      const chosen2 = pickTarget(ctx.view.monsters(), at, options);
+      if (chosen2 === null) {
         return {
           reason: "nothing-to-do",
           detail: "There is nothing in sight to fight."
         };
       }
-      targetId = chosen.id;
+      targetId = chosen2.id;
       return null;
     },
     step(ctx) {
@@ -1089,14 +1089,14 @@ function createSquire(options) {
   const controller = (view, act) => {
     if (finished !== null) return null;
     if (mission === null) {
-      const chosen = chooseMission(cfg, view.player().grid, view.monsters());
-      if (chosen === null) {
+      const chosen2 = chooseMission(cfg, view.player().grid, view.monsters());
+      if (chosen2 === null) {
         return finish({
           reason: "nothing-to-do",
           detail: "Every errand is switched off in Squire's settings."
         });
       }
-      mission = chosen;
+      mission = chosen2;
       progress = newProgress(view.player().depth);
       const ctx2 = { view, act, terrain, cfg, progress, log };
       const declined = mission.begin(ctx2);
@@ -1775,6 +1775,7 @@ function createBrain(deps) {
       const reason = recoveryPending ?? (state.kind === "asking" ? "the decision request is pending; the watchdog remains active" : state.kind === "running" ? "the next plan is ready to execute on the next tick" : state.kind === "waiting" ? "the retry deadline is pending; the watchdog remains active" : "the planner has no running action");
       deps.log(`controller issued no command: ${reason}.`);
     }
+    if (command !== null) deps.onCommand?.(command, view);
     return command;
   };
   return {
@@ -3820,8 +3821,8 @@ function assessShallowTravel(view, persona, context) {
       context.resupply === null ? "no-valuable-purchase-route" : null
     )
   ];
-  const chosen = candidates.filter((row2) => row2.removed === null && Number.isFinite(row2.cost)).sort((a, b) => a.cost - b.cost)[0]?.action ?? "reassess";
-  return { chosen, candidates, weights, debt, hard, training };
+  const chosen2 = candidates.filter((row2) => row2.removed === null && Number.isFinite(row2.cost)).sort((a, b) => a.cost - b.cost)[0]?.action ?? "reassess";
+  return { chosen: chosen2, candidates, weights, debt, hard, training };
 }
 function assessDescent(view, depth2, persona, context) {
   const policy = descentPolicy(persona);
@@ -5878,14 +5879,14 @@ function judge(view, at, item, strict = false, ammunition = null) {
   return { gold, sellable, useful, value, name, unknown, money: false, sensed: false, critical };
 }
 function judgeKnown(view, entry, ammunition = null) {
-  const look = entry.visibility === "seen" ? view.inspectKnownFloorItem?.(entry.ref) : void 0;
-  if (look?.status === "stale") return null;
+  const look2 = entry.visibility === "seen" ? view.inspectKnownFloorItem?.(entry.ref) : void 0;
+  if (look2?.status === "stale") return null;
   if (entry.sensed) {
     return { gold: false, sellable: false, useful: false, value: null, name: entry.money ? "unseen treasure" : "an unseen object", unknown: true, money: entry.money, sensed: true, critical: false };
   }
   const name = entry.item.name;
   const unknown = unknownFlavour(entry.item.tval, name);
-  const value = unknown || look?.status !== "seen" ? null : valueIn(look.inspection.text);
+  const value = unknown || look2?.status !== "seen" ? null : valueIn(look2.inspection.text);
   const gold = entry.item.tval === TV_GOLD;
   const critical = !unknown && (ammunition?.(name) ?? false);
   const useful = critical || !unknown && USEFUL.some((pattern) => pattern.test(name));
@@ -5923,8 +5924,8 @@ function floorTarget(view, terrain, saving, persona = null) {
       const away = steps(at, here);
       for (const verdict of verdicts) {
         const fetch = wanted(verdict, saving);
-        const look = !fetch && remembered3 && looksAt(verdict, saving, persona, away);
-        if (!fetch && !look) continue;
+        const look2 = !fetch && remembered3 && looksAt(verdict, saving, persona, away);
+        if (!fetch && !look2) continue;
         const tier = foodUrgent && isFood(verdict.name) ? 0 : verdict.critical ? 1 : 2;
         if (tier < bestTier || tier === bestTier && away < bestAway) {
           bestTier = tier;
@@ -5937,7 +5938,7 @@ function floorTarget(view, terrain, saving, persona = null) {
             sellable: verdict.sellable,
             useful: verdict.useful,
             value: verdict.value,
-            ...remembered3 ? { known: true, look, sensed: verdict.sensed } : {}
+            ...remembered3 ? { known: true, look: look2, sensed: verdict.sensed } : {}
           };
         }
       }
@@ -7949,8 +7950,8 @@ function allowedGoals(band, offers) {
   if (band === "stay") return null;
   const escapes = offers.filter((o) => OUT_CLASSES.has(classOf2(o.goal))).map((o) => o.goal);
   const safe = offers.filter((o) => SAFE_CLASSES.has(classOf2(o.goal))).map((o) => o.goal);
-  const chosen = band === "get_out" && escapes.length > 0 ? escapes : safe;
-  return chosen.length === 0 ? null : /* @__PURE__ */ new Set([...chosen, "none_of_these"]);
+  const chosen2 = band === "get_out" && escapes.length > 0 ? escapes : safe;
+  return chosen2.length === 0 ? null : /* @__PURE__ */ new Set([...chosen2, "none_of_these"]);
 }
 function escapeQuestion(facts) {
   return {
@@ -8364,9 +8365,9 @@ function createLevelPacing() {
       if (progress) useful = turn;
       const budget = levelBudget(player.level, persona);
       const expired = player.depth > 0 && (exhausted || turn - useful >= budget || turn - entered >= 4 * budget);
-      const review = expired && !exhausted;
+      const review2 = expired && !exhausted;
       exhausted = expired;
-      return { expired, review, fresh, anchor, known, turns: turn - entered, explored: known - arrivalKnown };
+      return { expired, review: review2, fresh, anchor, known, turns: turn - entered, explored: known - arrivalKnown };
     }
   };
 }
@@ -9813,7 +9814,7 @@ function createJourney(terrain, unseenDanger, levelsPersist = () => false, now =
   function canTrain(view) {
     return returnReason === null && encounterExit === null && !breederLevel && !recallWaiting(view);
   }
-  function apply(offers, view, persona, visited, recalling, widen = false, chosen = null, training) {
+  function apply(offers, view, persona, visited, recalling, widen = false, chosen2 = null, training) {
     widened = widen;
     footOffered = false;
     reassessOffered = false;
@@ -9822,9 +9823,9 @@ function createJourney(terrain, unseenDanger, levelsPersist = () => false, now =
     observe(view);
     const player = playerSnapshot(view);
     recallDepth = recalling ? player.depth : -1;
-    if (player.depth > 0 && chosen !== null && returnReason === null) {
-      returnPlan = typeof chosen === "string" ? null : chosen;
-      returnReason = typeof chosen === "string" ? chosen : `purchases: ${chosen.purchases.map((purchase) => purchase.name).join(", ")}`;
+    if (player.depth > 0 && chosen2 !== null && returnReason === null) {
+      returnPlan = typeof chosen2 === "string" ? null : chosen2;
+      returnReason = typeof chosen2 === "string" ? chosen2 : `purchases: ${chosen2.purchases.map((purchase) => purchase.name).join(", ")}`;
       chosenReturn = true;
       resolveTown(view);
     }
@@ -10840,8 +10841,8 @@ function chaosChoice(answer2, allowed, source) {
   if (source === null) return { pick: answer2.choice, record: null };
   const dist = Object.fromEntries(allowed.filter((key2) => key2 !== "none_of_these").map((key2) => [key2, answer2.probabilities[key2] ?? 0]));
   if (ranked(dist)[0]?.[0] !== answer2.choice) return { pick: answer2.choice, record: null };
-  const drawn = chaosPick(dist, source);
-  return { pick: drawn.pick ?? answer2.choice, record: drawn.record };
+  const drawn2 = chaosPick(dist, source);
+  return { pick: drawn2.pick ?? answer2.choice, record: drawn2.record };
 }
 function chaosNote(record6) {
   if (record6.method === "sampling") return `temperature ${(record6.temperature ?? 0).toFixed(2)}`;
@@ -13532,10 +13533,10 @@ function createCharacterPlanner(options, character, records) {
     }
     return null;
   }
-  function ownChoice(full2, view, without = settleLoop(full2)) {
+  function ownChoice(full2, view, without2 = settleLoop(full2)) {
     const s = situationNow(view);
     const persona = personaOf();
-    const rest = without === null ? full2.offers : full2.offers.filter((offer2) => offer2.goal !== without);
+    const rest = without2 === null ? full2.offers : full2.offers.filter((offer2) => offer2.goal !== without2);
     const digest = rest.length === 0 || rest.length === full2.offers.length ? full2 : { ...full2, offers: rest };
     if (digest !== full2 && full2.loop !== void 0) full2.loop = { ...full2.loop, fellBack: true };
     const preferred = proceduralPick(digest.offers, s.hpShare);
@@ -13560,7 +13561,7 @@ function createCharacterPlanner(options, character, records) {
       const focus = options.focus?.() ?? null;
       const fresh = offersFor(s, cfg, terrain, persona, visitedShops, triedStudies, false, recalling, true);
       if (!recalling && s.target === null && !reachableFrontier(view, terrain) && decisionMemory.canRefresh(view, persona) && s.awake.length === 0 && s.unseenDamage === 0 && view.player().depth > 0 && preparationNow(view, view.player().depth + 1, persona).length > 0) fresh.push({ goal: "leave_level", criteria: "Refresh the level by a checked up staircase to find more experience.", risk: 0.02, survival: view.player().hp });
-      const progress = decisionMemory.withhold(journey.apply(fresh, view, persona, visitedShops, recalling, true), view, persona).filter((next) => next.goal !== "descend" && next.goal !== "wait" && next.goal !== without && !refreshHeld(next, s, view, persona) && (focus === null || focus.has(next.goal)) && !failingFallback(next.goal) && !refused.has(next.goal) && !stalled.has(next.goal) && (next.goal !== "explore" || s.hpShare >= escapeShare(persona, view.player().level))).sort((a, b) => Number(b.goal === "rest") - Number(a.goal === "rest") || Number(b.goal === "leave_level") - Number(a.goal === "leave_level") || a.risk - b.risk)[0];
+      const progress = decisionMemory.withhold(journey.apply(fresh, view, persona, visitedShops, recalling, true), view, persona).filter((next) => next.goal !== "descend" && next.goal !== "wait" && next.goal !== without2 && !refreshHeld(next, s, view, persona) && (focus === null || focus.has(next.goal)) && !failingFallback(next.goal) && !refused.has(next.goal) && !stalled.has(next.goal) && (next.goal !== "explore" || s.hpShare >= escapeShare(persona, view.player().level))).sort((a, b) => Number(b.goal === "rest") - Number(a.goal === "rest") || Number(b.goal === "leave_level") - Number(a.goal === "leave_level") || a.risk - b.risk)[0];
       if (progress !== void 0) {
         offeredWiden = true;
         exploreUnleashed = progress.goal === "explore";
@@ -14331,9 +14332,9 @@ var SHARES = {
 var SHARE_WORDS = Object.keys(SHARES).sort((a, b) => b.length - a.length).join("|");
 function readHpLine(text) {
   const t = text.toLowerCase();
-  const percent = new RegExp(String.raw`${BELOW}\s+(\d{1,3})\s*(?:%|percent)`).exec(t);
-  if (percent !== null) {
-    const value = Number(percent[1]) / 100;
+  const percent2 = new RegExp(String.raw`${BELOW}\s+(\d{1,3})\s*(?:%|percent)`).exec(t);
+  if (percent2 !== null) {
+    const value = Number(percent2[1]) / 100;
     return value > 0 && value <= 1 ? { kind: "share", value } : null;
   }
   const words = new RegExp(String.raw`${BELOW}\s+(${SHARE_WORDS})\b`).exec(t) ?? new RegExp(String.raw`\b(${SHARE_WORDS})\s+(?:hp|hit points|health)\b`).exec(t);
@@ -16211,13 +16212,13 @@ function createStrategy(deps) {
       }
       if (args.mine === generation) {
         longStamp = args.longDue.stamp;
-        const drawn = longSent.why === "" ? chaosChoice(longSent.answer, args.pursuits.map((pursuit) => pursuit.kind), chaosSource()) : null;
-        const picked2 = args.pursuits.find((pursuit) => pursuit.kind === (drawn?.pick ?? choiceOf(longSent.answer))) ?? args.pursuits[0];
+        const drawn2 = longSent.why === "" ? chaosChoice(longSent.answer, args.pursuits.map((pursuit) => pursuit.kind), chaosSource()) : null;
+        const picked2 = args.pursuits.find((pursuit) => pursuit.kind === (drawn2?.pick ?? choiceOf(longSent.answer))) ?? args.pursuits[0];
         if (picked2 !== void 0) {
           takeLong(picked2, args.longDue.trigger, args.turn, args.depth);
           const by = longSent.why === "" && choiceOf(longSent.answer) !== null ? ` ${longSent.backend} ranked them.` : ` It kept the heaviest one, because ${longSent.why === "" ? "none of the options was chosen" : longSent.why}.`;
           deps.log(longLog(args.longDue.trigger, picked2.label, by));
-          chaosLog("long-term", drawn?.record, (kind) => args.pursuits.find((pursuit) => pursuit.kind === kind)?.label ?? kind);
+          chaosLog("long-term", drawn2?.record, (kind) => args.pursuits.find((pursuit) => pursuit.kind === kind)?.label ?? kind);
         }
       }
     }
@@ -16259,17 +16260,17 @@ function createStrategy(deps) {
       }
     }
     if (nearSent !== null && nearReason !== null) {
-      const drawn = nearSent.why === "" ? chaosChoice(nearSent.answer, args.nearList.map((item) => item.kind), chaosSource()) : null;
-      const picked2 = args.nearList.find((item) => item.kind === drawn?.pick) ?? pickNear(args.nearList, nearSent.answer !== null ? { near_goal: nearSent.answer } : {});
+      const drawn2 = nearSent.why === "" ? chaosChoice(nearSent.answer, args.nearList.map((item) => item.kind), chaosSource()) : null;
+      const picked2 = args.nearList.find((item) => item.kind === drawn2?.pick) ?? pickNear(args.nearList, nearSent.answer !== null ? { near_goal: nearSent.answer } : {});
       if (picked2 !== null) {
-        const model = nearSent.why === "" && (drawn !== null || choiceOf(nearSent.answer) === picked2.kind);
+        const model = nearSent.why === "" && (drawn2 !== null || choiceOf(nearSent.answer) === picked2.kind);
         const by = model ? ` ${nearSent.backend} ranked them.` : ` It kept the first one, because ${nearSent.why === "" ? "none of the options was chosen" : nearSent.why}.`;
         if (nearHold !== null && nearHold.id !== picked2.kind) push("near", nearHold, "abandoned", nearReason, args.turn, args.depth, null);
         const danger2 = picked2.danger === void 0 ? {} : { danger: picked2.danger };
         if (nearHold === null || nearHold.id !== picked2.kind) nearHold = { id: picked2.kind, label: picked2.label, detail: picked2.detail, trigger: nearReason, turn: args.turn, depth: args.depth, ...danger2 };
         else nearHold = { id: nearHold.id, label: picked2.label, detail: picked2.detail, trigger: nearReason, turn: nearHold.turn, depth: nearHold.depth, ...danger2 };
         deps.log(nearLog(nearReason, picked2.label, by));
-        chaosLog("near-term", drawn?.record, (kind) => args.nearList.find((item) => item.kind === kind)?.label ?? kind);
+        chaosLog("near-term", drawn2?.record, (kind) => args.nearList.find((item) => item.kind === kind)?.label ?? kind);
       }
     }
   }
@@ -16964,7 +16965,7 @@ function createOrders(deps) {
   let counter = 0;
   let lastTurn = 0;
   let lastDepth = 0;
-  let review = null;
+  let review2 = null;
   let arrived = false;
   let generation = 0;
   let inFlight = Promise.resolve();
@@ -17259,7 +17260,7 @@ function createOrders(deps) {
       const p = view.player();
       if (p.dead) return;
       const turn = view.turn();
-      if (turn < lastTurn) review = null;
+      if (turn < lastTurn) review2 = null;
       const levelMoved = p.depth !== lastDepth ? 1 : 0;
       if (levelMoved === 1) arrived = true;
       const persona_ = persona();
@@ -17286,8 +17287,8 @@ function createOrders(deps) {
       }
       lastTurn = turn;
       lastDepth = p.depth;
-      const due = reviewDue(review, { depth: p.depth, level: p.level, turn });
-      review = { depth: p.depth, level: p.level, reviewTurn: due === null ? review?.reviewTurn ?? turn : turn };
+      const due = reviewDue(review2, { depth: p.depth, level: p.level, turn });
+      review2 = { depth: p.depth, level: p.level, reviewTurn: due === null ? review2?.reviewTurn ?? turn : turn };
       if (due !== null) reviewNow(view);
     },
     decided(goal, view) {
@@ -17338,8 +17339,8 @@ function createOrders(deps) {
       criteria[NONE] = "None of these carries it out.";
       for (const i of now) {
         asked.push(i.id);
-        const told = i.source === "channel" ? said(i) : `The patron told the squire: "${i.text}".`;
-        out[`order_${i.id}`] = { type: "choice", instructions: `${told} Which option best carries that out?`, criteria: { ...criteria } };
+        const told2 = i.source === "channel" ? said(i) : `The patron told the squire: "${i.text}".`;
+        out[`order_${i.id}`] = { type: "choice", instructions: `${told2} Which option best carries that out?`, criteria: { ...criteria } };
       }
       return out;
     },
@@ -17376,7 +17377,7 @@ function createOrders(deps) {
     reset() {
       items = [];
       counter = 0;
-      review = null;
+      review2 = null;
       arrived = false;
       generation += 1;
       corrected.clear();
@@ -19658,6 +19659,383 @@ function createShadow(options) {
   };
 }
 
+// src/decision/evidence.ts
+var EVIDENCE_VERSION = 1;
+var RECENT = 40;
+var NOTABLE = 16;
+var COMMANDS_HEAD = 3;
+var COMMANDS_TAIL = 5;
+var WRITE_EVERY = 20;
+var KEPT_REPORTS = 12;
+var SESSION_IDLE_MS = 10 * 6e4;
+var OPEN_KEY = (character) => `squire/session/${character}/open`;
+var REPORT_PREFIX = "squire/postmortem/";
+function look(view) {
+  const p = view.player();
+  const awake2 = view.monsters().filter((m) => m.visible && !m.asleep);
+  const reach2 = (x, y) => Math.max(Math.abs(x - p.grid.x), Math.abs(y - p.grid.y));
+  return {
+    turn: view.turn(),
+    depth: p.depth,
+    hp: p.hp,
+    maxHp: p.maxHp,
+    gold: p.gold,
+    exp: p.exp,
+    at: `${String(p.grid.x)},${String(p.grid.y)}`,
+    dead: p.dead,
+    won: p.winner,
+    near: awake2.filter((m) => reach2(m.grid.x, m.grid.y) <= 1).map((m) => m.race),
+    awake: [...new Set(awake2.map((m) => m.race))]
+  };
+}
+function between(a, b) {
+  return { turns: b.turn - a.turn, hp: b.hp - a.hp, depth: b.depth - a.depth, gold: b.gold - a.gold, exp: b.exp - a.exp, moved: a.at !== b.at || a.depth !== b.depth };
+}
+function noEffect(seen) {
+  return seen.turns === 0 && seen.hp === 0 && seen.depth === 0 && seen.gold === 0 && seen.exp === 0 && !seen.moved;
+}
+function pinned2(sight) {
+  const kinds = [...new Set(sight.near)];
+  if (kinds.length === 1) return kinds[0];
+  return kinds.length === 0 && sight.awake.length === 1 ? sight.awake[0] : null;
+}
+function answered(record6) {
+  const goal = record6.answers["goal"];
+  return record6.reflex !== void 0 || record6.model === null && record6.usage.inputTokens === 0 || goal?.type !== "choice" ? null : { choice: goal.choice, confidence: goal.confidence, probabilities: goal.probabilities };
+}
+function exclusionsOf(context) {
+  if (context === null) return [];
+  if (context.decision !== void 0) return context.decision.excluded.map((row2) => `${row2.goal}: ${row2.why}`);
+  let audit;
+  try {
+    audit = context.audit;
+  } catch {
+    audit = void 0;
+  }
+  return (audit ?? "").split(/HP \d+: |\. Forecast /)[1]?.split("; ").filter((row2) => row2.includes("=excluded") || row2.includes("=dominated")).slice(0, 24) ?? [];
+}
+function createEvidence(character, deps) {
+  let open = null;
+  let recent = [];
+  let notable = [];
+  let current2 = null;
+  let last = null;
+  let waiting = null;
+  let unwritten = 0;
+  let writes = Promise.resolve();
+  function begin2(seen) {
+    const at = deps.now();
+    recent = [];
+    notable = [];
+    current2 = null;
+    waiting = null;
+    open = {
+      v: EVIDENCE_VERSION,
+      id: `${character()}/${at.toString(36)}`,
+      character: character(),
+      startedAt: at,
+      startedTurn: seen.turn,
+      startedDepth: seen.depth,
+      endedAt: null,
+      end: null,
+      endReason: null,
+      deepest: seen.depth,
+      last: { at, turn: seen.turn, depth: seen.depth, hp: seen.hp, maxHp: seen.maxHp },
+      counts: { decisions: 0, bySource: { model: 0, rules: 0, reflex: 0, recovery: 0 }, commands: 0, accepted: 0, rejected: 0, noEffect: 0 },
+      goals: {},
+      recent,
+      notable
+    };
+  }
+  function snapshot2() {
+    return open === null ? null : { ...open, recent: [...recent], notable: [...notable] };
+  }
+  function write() {
+    const value = snapshot2();
+    if (value === null) return;
+    unwritten = 0;
+    writes = writes.then(() => deps.store.set(OPEN_KEY(value.character), value)).catch(() => {
+    });
+  }
+  function count2(patch) {
+    if (open !== null) open.counts = { ...open.counts, ...patch };
+  }
+  function settle2(seen) {
+    if (current2 === null) return;
+    if (seen.hp < current2.worst.hp) current2.worst = { hp: seen.hp, cause: pinned2(seen) ?? (last === null ? null : pinned2(last)) };
+    if (waiting === null) return;
+    const { index, from } = waiting;
+    waiting = null;
+    const command = current2.commands[index];
+    if (command === void 0) return;
+    const observed = between(from, seen);
+    current2.commands[index] = { ...command, observed };
+    if (open !== null && noEffect(observed)) count2({ noEffect: open.counts.noEffect + 1 });
+  }
+  function finish(end, seen) {
+    if (current2 === null || open === null) return;
+    const { start, worst, ...draft } = current2;
+    const after = seen ?? last ?? start;
+    const observed = between(start, after);
+    const outcome = { ...observed, stop: end.stop, reason: end.reason, commands: end.commands, refused: end.refused, cause: worst.hp < start.hp ? worst.cause : null, died: after.dead };
+    const kept = draft.commands.length > COMMANDS_HEAD + COMMANDS_TAIL ? [...draft.commands.slice(0, COMMANDS_HEAD), ...draft.commands.slice(-COMMANDS_TAIL)] : draft.commands;
+    const done2 = { ...draft, commands: kept, outcome };
+    current2 = null;
+    waiting = null;
+    recent.push(done2);
+    if (recent.length > RECENT) recent.shift();
+    if (outcome.died || observed.depth !== 0 || worst.hp - start.hp <= -0.25 * Math.max(1, start.maxHp) || outcome.refused > 0) {
+      notable.push(done2);
+      if (notable.length > NOTABLE) notable.splice(notable.reduce((least, row2, index) => (row2.outcome?.hp ?? 0) > (notable[least].outcome?.hp ?? 0) ? index : least, 0), 1);
+    }
+    const name = done2.pick ?? "recover";
+    const tally = open.goals[name] ?? { decisions: 0, commands: 0, refused: 0, turns: 0, hpLost: 0 };
+    open.goals = { ...open.goals, [name]: { decisions: tally.decisions + 1, commands: tally.commands + end.commands, refused: tally.refused + end.refused, turns: tally.turns + Math.max(0, observed.turns), hpLost: tally.hpLost + Math.max(0, start.hp - worst.hp) } };
+    deps.onOutcome?.(done2);
+    unwritten += 1;
+    if (unwritten >= WRITE_EVERY) write();
+  }
+  const self = {
+    observe(view) {
+      const seen = look(view);
+      if (open !== null && deps.now() - open.last.at > SESSION_IDLE_MS) self.end("timeout", "Nothing happened for ten minutes.");
+      if (open !== null && open.character !== character()) self.end("interrupted", "Another character took over.");
+      settle2(seen);
+      last = seen;
+      if (open !== null) {
+        open.last = { at: deps.now(), turn: seen.turn, depth: seen.depth, hp: seen.hp, maxHp: seen.maxHp };
+        open.deepest = Math.max(open.deepest, seen.depth);
+      }
+    },
+    decided(record6, view) {
+      const seen = view === null ? last : look(view);
+      if (seen === null) return;
+      if (open === null) begin2(seen);
+      if (current2 !== null) finish({ stop: "interrupted", reason: "another decision replaced it", commands: current2.commandCount, refused: 0, hpBefore: null, hpAfter: null }, seen);
+      const context = record6.context;
+      const selection = context?.decision?.selection;
+      const answer2 = answered(record6);
+      const source = record6.model !== null || answer2 !== null ? "model" : context?.decision !== void 0 ? context.decision.kind : /^recovery|deadline expired/i.test(record6.reflex ?? "") ? "recovery" : "reflex";
+      const goal = record6.answers["goal"];
+      const counts = open.counts;
+      current2 = {
+        n: counts.decisions + 1,
+        at: deps.now(),
+        turn: seen.turn,
+        depth: seen.depth,
+        hp: seen.hp,
+        maxHp: seen.maxHp,
+        creatures: seen.awake,
+        ...context?.decision === void 0 ? {} : { frame: context.decision.frame },
+        source,
+        model: record6.model,
+        ...record6.reflex === void 0 ? {} : { reflex: record6.reflex },
+        candidates: context?.decision?.candidates ?? (context?.offers ?? []).map((offer) => ({ id: offer.goal, goal: offer.goal, risk: offer.risk, ...offer.forecast === void 0 ? {} : { forecastLoss: offer.forecast.scenarioLoss } })),
+        exclusions: exclusionsOf(context),
+        answer: answer2,
+        pick: selection === void 0 ? context?.fallback ?? context?.trace?.pick ?? (goal?.type === "choice" ? goal.choice : null) : context.decision.goal,
+        ...selection === void 0 ? {} : { selection },
+        intention: record6.outcome,
+        commands: [],
+        commandCount: 0,
+        outcome: null,
+        start: seen,
+        worst: { hp: seen.hp, cause: null }
+      };
+      count2({ decisions: counts.decisions + 1, bySource: { ...counts.bySource, [source]: counts.bySource[source] + 1 } });
+    },
+    command(command, view) {
+      const seen = look(view);
+      last = seen;
+      if (open === null || current2 === null) return;
+      count2({ commands: open.counts.commands + 1 });
+      if (current2.commands.length >= 64) current2.commands.splice(COMMANDS_HEAD, 1);
+      current2.commands.push({ code: command.code, turn: seen.turn });
+      current2.commandCount += 1;
+      waiting = { index: current2.commands.length - 1, from: seen };
+    },
+    result(code, accepted, _turn) {
+      if (open === null) return;
+      count2(accepted ? { accepted: open.counts.accepted + 1 } : { rejected: open.counts.rejected + 1 });
+      if (current2 === null || waiting === null) return;
+      const command = current2.commands[waiting.index];
+      if (command === void 0) return;
+      current2.commands[waiting.index] = { ...command, accepted, ...code === command.code ? {} : { submitted: code } };
+    },
+    planEnded(end) {
+      finish(end, last);
+    },
+    end(why, reason, view) {
+      if (open === null) return null;
+      if (view !== void 0 && view !== null) self.observe(view);
+      if (open === null) return null;
+      if (current2 !== null) finish({ stop: "interrupted", reason, commands: current2.commandCount, refused: 0, hpBefore: null, hpAfter: null }, last);
+      open.endedAt = deps.now();
+      open.end = why;
+      open.endReason = reason;
+      const done2 = snapshot2();
+      open = null;
+      const kept = Promise.resolve(deps.onSession?.(done2));
+      writes = writes.then(() => kept).then(() => deps.store.delete(OPEN_KEY(done2.character))).catch(() => {
+      });
+      return done2;
+    },
+    session: snapshot2,
+    async recover(id) {
+      const stored = await deps.store.get(OPEN_KEY(id)).catch(() => void 0);
+      if (stored === void 0 || stored === null || stored.v !== EVIDENCE_VERSION || stored.end !== null) return null;
+      if (open !== null && open.id === stored.id) return null;
+      const done2 = { ...stored, endedAt: stored.last.at, end: "interrupted", endReason: "The game closed before Squire gave the keyboard back." };
+      await deps.onSession?.(done2);
+      if (open === null) await deps.store.delete(OPEN_KEY(id)).catch(() => {
+      });
+      return done2;
+    },
+    async flush() {
+      if (open !== null) write();
+      await writes;
+    }
+  };
+  return self;
+}
+async function keepReport(store, id, report) {
+  await store.set(`${REPORT_PREFIX}${id}`, report);
+  const keys = await store.keys(REPORT_PREFIX);
+  const when = (key2) => Number.parseInt(key2.slice(key2.lastIndexOf("/") + 1), 36) || 0;
+  for (const key2 of keys.sort((a, b) => when(b) - when(a)).slice(KEPT_REPORTS)) await store.delete(key2);
+}
+async function reports(store) {
+  const keys = await store.keys(REPORT_PREFIX);
+  return Promise.all(keys.map((key2) => store.get(key2)));
+}
+
+// src/decision/select.ts
+var INFLUENCE_CAP = 1.5;
+var TOTAL_CAP = 3;
+var FLOOR = 1e-6;
+function clamp2(value, cap2) {
+  return Number.isFinite(value) ? Math.max(-cap2, Math.min(cap2, value)) : 0;
+}
+function normalized2(dist, ids = Object.keys(dist)) {
+  const weights = ids.map((id) => [id, Math.max(FLOOR, Number.isFinite(dist[id]) ? dist[id] : 0)]);
+  const total = weights.reduce((sum, [, weight]) => sum + weight, 0);
+  return Object.fromEntries(weights.map(([id, weight]) => [id, weight / total]));
+}
+function influenced(base, influences, temperature) {
+  const start = normalized2(base);
+  const ids = Object.keys(start);
+  if (ids.length === 0) return {};
+  const scores = ids.map((id) => {
+    const shift = influences.reduce((sum, influence) => influence.owner === "code" ? sum + clamp2(influence.shifts[id] ?? 0, INFLUENCE_CAP) : sum, 0);
+    return Math.log(start[id]) + clamp2(shift, TOTAL_CAP);
+  });
+  const best = Math.max(...scores);
+  if (temperature < LAWFUL_TEMPERATURE) {
+    const top = ids[scores.indexOf(best)];
+    return Object.fromEntries(ids.map((id) => [id, id === top ? 1 : 0]));
+  }
+  const weights = scores.map((score) => Math.exp((score - best) / temperature));
+  const total = weights.reduce((sum, weight) => sum + weight, 0);
+  return Object.fromEntries(ids.map((id, index) => [id, weights[index] / total]));
+}
+function drawn(probabilities, roll) {
+  const ids = Object.keys(probabilities).sort();
+  let left = roll;
+  let last;
+  for (const id of ids) {
+    const p = probabilities[id];
+    if (p <= 0) continue;
+    last = id;
+    left -= p;
+    if (left < 0) return id;
+  }
+  return last;
+}
+function without(selection, names) {
+  const kept = selection.influences.filter((influence) => !names.includes(influence.name));
+  const probabilities = influenced(selection.base, kept, selection.temperature);
+  const top = Object.entries(probabilities).sort((a, b) => b[1] - a[1])[0]?.[0] ?? selection.pick;
+  return { probabilities, pick: selection.roll === null ? top : drawn(probabilities, selection.roll) ?? top };
+}
+
+// src/decision/postmortem.ts
+var POSTMORTEM_VERSION = 1;
+var REVIEWED = 8;
+function review(row2) {
+  const selection = row2.selection;
+  const played = selection?.probabilities[selection.pick] ?? 0;
+  const influences = (selection?.influences ?? []).filter((influence) => influence.owner === "code").map((influence) => {
+    const again = without(selection, [influence.name]);
+    return { name: influence.name, kind: influence.kind, odds: { played, without: again.probabilities[selection.pick] ?? 0 }, changed: again.pick !== selection.pick, pickWithout: again.pick };
+  });
+  return {
+    n: row2.n,
+    turn: row2.turn,
+    depth: row2.depth,
+    known: { hp: row2.hp, maxHp: row2.maxHp, creatures: row2.creatures },
+    candidates: row2.candidates,
+    exclusions: row2.exclusions,
+    intention: row2.intention,
+    source: row2.source,
+    answer: row2.answer,
+    pick: row2.pick,
+    probabilities: selection?.probabilities ?? row2.answer?.probabilities ?? null,
+    roll: selection?.roll ?? null,
+    commands: row2.commands,
+    commandCount: row2.commandCount,
+    outcome: row2.outcome,
+    influences,
+    toldToModel: (selection?.influences ?? []).filter((influence) => influence.owner === "model").map((influence) => influence.name),
+    untested: row2.candidates.filter((candidate2) => candidate2.goal !== row2.pick).map((candidate2) => ({ goal: candidate2.goal, forecastLoss: candidate2.forecastLoss ?? null, basis: "forecast" }))
+  };
+}
+function percent(value) {
+  return `${String(Math.round(value * 100))}%`;
+}
+function plural(n, word) {
+  return `${String(n)} ${word}${n === 1 ? "" : "s"}`;
+}
+var ENDINGS = {
+  "handed back": "The player has the keyboard",
+  quit: "The game was closed",
+  timeout: "The session went quiet",
+  interrupted: "The session was cut off",
+  death: "The character died",
+  victory: "The character won"
+};
+function told(row2) {
+  const out = row2.outcome;
+  const result = out === null ? "The outcome was not seen." : `It lasted ${plural(row2.commandCount, "command")} and ${plural(Math.max(0, out.turns), "game turn")}; hit points changed by ${String(out.hp)}${out.depth === 0 ? "" : ` and the level by ${String(out.depth)}`}.`;
+  const blame = out === null || out.hp >= 0 ? "" : out.cause === null ? " What caused the loss is unknown." : ` The ${out.cause} was the only creature that could have caused the loss.`;
+  const why = row2.answer !== null ? `The model answered ${row2.answer.choice} (${percent(row2.answer.probabilities[row2.answer.choice] ?? row2.answer.confidence)})` : "Squire chose by its own rules";
+  const odds = row2.pick !== null && row2.probabilities?.[row2.pick] !== void 0 ? `, and ${row2.pick} was taken at ${percent(row2.probabilities[row2.pick])}` : `, and ${row2.pick ?? "a recovery"} was taken`;
+  const swayed = row2.influences.filter((influence) => influence.changed).map((influence) => `Without ${influence.name} the same draw picks ${influence.pickWithout}.`).join(" ");
+  return `Turn ${String(row2.turn)}, level ${String(row2.depth)}, ${String(row2.known.hp)} of ${String(row2.known.maxHp)} hit points: ${why}${odds}. ${result}${blame}${swayed === "" ? "" : ` ${swayed}`}`;
+}
+function chosen(session) {
+  const tail = session.recent.slice(-3);
+  const seen = new Set(tail.map((row2) => row2.n));
+  const costly = session.notable.filter((row2) => !seen.has(row2.n)).sort((a, b) => (a.outcome?.hp ?? 0) - (b.outcome?.hp ?? 0) || b.n - a.n).slice(0, REVIEWED - tail.length);
+  return [...costly, ...tail].sort((a, b) => a.n - b.n);
+}
+function postmortem(session) {
+  const end = session.end ?? "interrupted";
+  const reviews = chosen(session).map(review);
+  const { counts } = session;
+  const span = { turns: session.last.turn - session.startedTurn, minutes: Math.max(0, (session.endedAt ?? session.last.at) - session.startedAt) / 6e4, from: session.startedDepth, to: session.last.depth, deepest: session.deepest };
+  const busiest = Object.entries(session.goals).sort((a, b) => b[1].turns - a[1].turns)[0];
+  const costliest = Object.entries(session.goals).filter(([, row2]) => row2.hpLost > 0).sort((a, b) => b[1].hpLost - a[1].hpLost)[0];
+  const lines2 = [
+    `${ENDINGS[end]}: ${session.endReason ?? "no reason was given"}`,
+    `${plural(counts.decisions, "decision")} (${String(counts.bySource.model)} by a model, ${String(counts.decisions - counts.bySource.model)} without one) and ${plural(counts.commands, "command")} over ${plural(span.turns, "game turn")}, from level ${String(span.from)} to level ${String(span.to)}, deepest ${String(span.deepest)}.`,
+    ...counts.rejected + counts.noEffect === 0 ? [] : [`The game refused ${plural(counts.rejected, "command")}, and ${plural(counts.noEffect, "command")} changed nothing the character could see.`],
+    ...busiest === void 0 ? [] : [`Most game time went to ${busiest[0]} (${plural(busiest[1].turns, "game turn")}).`],
+    ...costliest === void 0 ? [] : [`Most hit points were lost during ${costliest[0]} (${String(costliest[1].hpLost)}).`],
+    ...reviews.map(told)
+  ];
+  return { v: POSTMORTEM_VERSION, id: session.id, character: session.character, end, reason: session.endReason ?? "", span, counts, goals: session.goals, reviews, lines: lines2 };
+}
+
 // src/runtime.ts
 var CHARACTER_FORMAT = "neo-angband/squire/character";
 var MOD_VERSION = "0.2.0";
@@ -19734,6 +20112,24 @@ function createRuntime(host, options = {}) {
   const shadow = createShadow({ net: host.net ?? null, rows: layaRows, install: logLoaded.then(() => installId(store)), runId: character.runId, now, log: host.log });
   const listeners = /* @__PURE__ */ new Set();
   let brain = null;
+  async function reviewed(session) {
+    const report = postmortem(session);
+    for (const line of report.lines) host.log(`postmortem: ${line}`);
+    try {
+      await keepReport(store, report.id, report);
+    } catch (error) {
+      host.log(`Squire could not keep this session's postmortem: ${String(error)}`);
+    }
+  }
+  const evidence = createEvidence(() => character.runId, { store, now, onSession: reviewed });
+  const evidenceLoaded = evidence.recover(character.runId).catch(() => null);
+  host.onCommandResult?.((code, ok, turn) => evidence.result(code, ok, turn));
+  function witnessed(inner) {
+    return { ...inner, controller: (view, act) => {
+      evidence.observe(view);
+      return inner.controller(view, act);
+    } };
+  }
   let lastTurn = 0;
   let ownCommand = null;
   const OWN_COMMAND_WINDOW_MS = 2e3;
@@ -19760,6 +20156,7 @@ function createRuntime(host, options = {}) {
     keyboardWithPlayer = true;
     squireHeld = false;
     brain?.drop(`The keyboard went back to the player (${source}).`);
+    evidence.end("handed back", source, view);
     host.log(`Squire gave the keyboard back: ${source}`);
     if (view !== null) self.saveCharacter({ ...character, segment: startSegment(view) });
   }
@@ -20136,7 +20533,17 @@ function createRuntime(host, options = {}) {
       return countRows(store);
     },
     decisions: () => logLoaded.then(() => log.records()),
-    net: () => host.net ?? null
+    net: () => host.net ?? null,
+    session: () => evidence.session(),
+    async postmortems() {
+      await evidenceLoaded;
+      await evidence.flush();
+      return await reports(store);
+    },
+    async close(why, reason) {
+      evidence.end(why, reason);
+      await evidence.flush();
+    }
   };
   function playFor(cfg, terrain, errands) {
     const backend = backendFor(config);
@@ -20146,7 +20553,7 @@ function createRuntime(host, options = {}) {
       return tracked(!cfg.useModel && !cfg.errandCampaign ? errands() : startBrain(backend ?? JEV, cfg, terrain, true) ?? errands(), terrain);
     }
     const ready = keyReady(net.secrets, backend, false, host.log);
-    let chosen = null;
+    let chosen2 = null;
     let picked2 = null;
     ready.then(
       (ok) => picked2 = ok,
@@ -20156,9 +20563,9 @@ function createRuntime(host, options = {}) {
       const view = messagesOnce(live);
       channel.tick();
       holding();
-      if (chosen === null) {
+      if (chosen2 === null) {
         if (picked2 === null) return null;
-        chosen = startBrain(backend, cfg, terrain) ?? errands();
+        chosen2 = startBrain(backend, cfg, terrain) ?? errands();
       }
       resuming(view);
       lastTurn = view.turn();
@@ -20173,7 +20580,7 @@ function createRuntime(host, options = {}) {
         strategy.observe(view);
         orders.observe(view);
       }
-      const command = chosen(view, act);
+      const command = chosen2(view, act);
       if (command !== null) rememberUse(command, view);
       if (command !== null) commandGiven(command);
       return command;
@@ -20196,9 +20603,9 @@ function createRuntime(host, options = {}) {
         return born.persona;
       }
     }
-    const chosen = activePersona(config);
-    if (chosen === null) return null;
-    const adopted = normalize(chosen);
+    const chosen2 = activePersona(config);
+    if (chosen2 === null) return null;
+    const adopted = normalize(chosen2);
     self.saveCharacter({ ...character, persona: adopted });
     return adopted;
   }
@@ -20370,7 +20777,7 @@ function createRuntime(host, options = {}) {
   }
   function safetyBrain(cfg, terrain, status) {
     const coloured = cfg.personaErrands;
-    return createBrain({
+    return witnessed(createBrain({
       backend: backendFor(config) ?? JEV,
       rulesOnly: !modelReady,
       planner: createGoalPlanner({
@@ -20401,15 +20808,18 @@ function createRuntime(host, options = {}) {
       log: host.log,
       status,
       onDecision: (record6) => {
+        evidence.decided(record6, lastView);
         void logLoaded.then(() => logDecision(record6));
         for (const listener of listeners) listener(record6, lastTurn);
       },
+      onCommand: (command, view) => evidence.command(command, view),
       onPlanEnd: (end) => {
+        evidence.planEnded(end);
         void logLoaded.then(() => endDecision(end));
       },
       gauge: (view) => ({ turn: view.turn(), hp: view.player().hp, depth: view.player().depth }),
       epoch: () => driver?.epoch() ?? 0
-    });
+    }));
   }
   function startBrain(backend, cfg, terrain, rulesOnly = false) {
     const mark = host.controller?.markNondeterministic;
@@ -20419,7 +20829,7 @@ function createRuntime(host, options = {}) {
     }
     if (!rulesOnly) mark?.call(host.controller);
     const persona = personaFor();
-    brain = createBrain({
+    brain = witnessed(createBrain({
       backend,
       rulesOnly,
       planner: createGoalPlanner({
@@ -20455,15 +20865,18 @@ function createRuntime(host, options = {}) {
       log: host.log,
       status: (label, reason) => host.controller?.setStatus(reason === void 0 ? { label } : { label, reason }),
       onDecision: (record6) => {
+        evidence.decided(record6, lastView);
         void logLoaded.then(() => logDecision(record6));
         for (const listener of listeners) listener(record6, lastTurn);
       },
+      onCommand: (command, view) => evidence.command(command, view),
       onPlanEnd: (end) => {
+        evidence.planEnded(end);
         void logLoaded.then(() => endDecision(end));
       },
       gauge: (view) => ({ turn: view.turn(), hp: view.player().hp, depth: view.player().depth }),
       epoch: () => driver?.epoch() ?? 0
-    });
+    }));
     modelReady = !rulesOnly;
     host.log(rulesOnly ? "Squire has the keyboard and chooses from its current fight and travel offers." : `Squire has the keyboard and asks ${backend.label} what to do${persona === null ? "" : `, playing as ${persona.name}`}`);
     return brain.controller;
@@ -20554,6 +20967,7 @@ function createRuntime(host, options = {}) {
     finishedRuns.add(signature);
     writeRecord(host.log, { event: "character-end", id: signature, key: report.key ?? identity2, turn: report.turn, depth: report.depth, outcome: report.outcome });
     if (report.outcome === "death") brain?.death?.(lastView ?? void 0);
+    evidence.end(report.outcome === "death" ? "death" : report.outcome === "winner" ? "victory" : "quit", report.cause, lastView);
     const passable = passableAims(strategy.ranked());
     strategy.reset();
     const creeds = orders.creeds();
@@ -21759,8 +22173,8 @@ function mountOrders(body2, rt, source = "panel") {
     }));
   }
   function give() {
-    const chosen = kind.value === "" ? void 0 : kind.value;
-    const result = queueInstruction(orders, text.value, source, { ...chosen === void 0 ? {} : { kind: chosen }, familyCreed: family.checked });
+    const chosen2 = kind.value === "" ? void 0 : kind.value;
+    const result = queueInstruction(orders, text.value, source, { ...chosen2 === void 0 ? {} : { kind: chosen2 }, familyCreed: family.checked });
     if (!result.ok) {
       message.textContent = result.problem;
       message.className = "bad";
@@ -22372,9 +22786,9 @@ function registerSquireTitle(ctx, store) {
     if (which === null) return;
     let target;
     if (which >= 2) {
-      const chosen = made[which - 2];
-      if (chosen === void 0) return;
-      target = chosen;
+      const chosen2 = made[which - 2];
+      if (chosen2 === void 0) return;
+      target = chosen2;
     } else {
       let copyFrom;
       if (which === 1) {
@@ -22932,6 +23346,7 @@ function createBridge(mod) {
   const capture = createEncounterCapture();
   let combatEvents = [];
   const stops = [];
+  const resultListeners = [];
   let contentRecords = /* @__PURE__ */ new Map();
   const content = { ...mod.content, records(file) {
     const cache = contentRecords;
@@ -23052,6 +23467,10 @@ function createBridge(mod) {
       worldDirty = true;
       worldVersion++;
       capture.event({ kind: "result", value: { code, ok, turnAtSubmit } });
+      for (const listener of resultListeners) listener(code, ok, turnAtSubmit);
+    },
+    onCommandResult: (listener) => {
+      resultListeners.push(listener);
     },
     readWorld: async () => {
       if (!worldDirty && world !== null && input !== null && JSON.stringify(input.token) === worldToken) return world;
@@ -23355,8 +23774,9 @@ var definition = {
     running = void 0;
     const held2 = bridge;
     bridge = void 0;
-    void done2?.then((r) => {
+    void done2?.then(async (r) => {
       r?.detach();
+      await r?.rt.close("quit", "The game let go of its mods.");
     }).then(() => held2?.dispose());
   },
   /* Offer to play only when this character was handed to an autoplayer before, was armed from Squire's title row, or is the roll-on heir the birth presenter marked. */

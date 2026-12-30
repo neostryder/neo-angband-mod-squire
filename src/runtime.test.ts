@@ -59,3 +59,44 @@ describe("messagesOnce", () => {
     expect(drains).toBe(1);
   });
 });
+
+describe("session reviews", () => {
+  const corridor = () => suppliedWorld({ map: ["#######", "#.@...#", "#######"], player: { depth: 1, level: 5, maxLevel: 5, hp: 100, maxHp: 100 }, worn: ["a Dagger (1d4) (+0,+0)"], monsters: [{ id: 1, grid: { x: 3, y: 1 }, hp: 2, maxHp: 2 }], monsterRecall: () => "It can bite to hurt (1d1)." });
+  const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+  async function play(rt: ReturnType<typeof createRuntime>, w: ReturnType<typeof corridor>): Promise<AgentCommand> {
+    const controller = rt.controllerFor(defaultCfg(), w.terrain, () => { throw new Error("expected autonomous play"); });
+    await settle();
+    for (let attempt = 0; attempt < 10; attempt++) { const command = controller(w.view, w.act); if (command !== null) return command; await settle(); }
+    throw new Error("no command");
+  }
+
+  it("reviews the session when the player takes the keyboard, with what the game said to each command", async () => {
+    const lines: string[] = [];
+    let hear: ((code: string, ok: boolean, turn: number) => void) | undefined;
+    const store = memoryStore();
+    const rt = createRuntime({ log: (line) => lines.push(line), onCommandResult: (listener) => { hear = listener; } }, { store });
+    const w = corridor();
+    const command = await play(rt, w);
+    hear!(command.code, true, w.view.turn());
+    w.advance(10);
+    expect(rt.session()?.counts).toMatchObject({ decisions: 1, commands: 1, accepted: 1 });
+    rt.recordCommand({ code: "hold" }, w.view);
+    expect(rt.session()).toBeNull();
+    const [report] = await rt.postmortems();
+    expect(report).toMatchObject({ end: "handed back", counts: { commands: 1, accepted: 1, bySource: { model: 0 } } });
+    expect(report!.reviews[0]!.commands[0]).toMatchObject({ code: command.code, accepted: true });
+    expect(lines.some((line) => line.startsWith("postmortem: The player has the keyboard"))).toBe(true);
+  });
+
+  it("reviews a death once and a closed game once", async () => {
+    let ended: ((report: RunReport) => void) | undefined;
+    const store = memoryStore();
+    const rt = createRuntime({ log: () => {}, character: { key: () => "Hero", onRunEnd: (listener) => { ended = listener; } } }, { store });
+    const w = corridor();
+    await play(rt, w);
+    w.setPlayer({ hp: 0, dead: true });
+    ended!({ outcome: "death", cause: "a jackal", key: "Hero", name: "Hero", race: "Human", cls: "Warrior", level: 5, maxLevel: 5, maxDepth: 1, depth: 1, gold: 0, turn: w.view.turn(), score: 0, scored: false, endedAt: 1, history: [], messages: [], belongings: [], sheet: null, birth: { name: "Hero", race: "Human", cls: "Warrior", stats: [10, 10, 10, 10, 10] } });
+    await rt.close("quit", "The game let go of its mods.");
+    expect((await rt.postmortems()).map((report) => [report.end, report.reason])).toEqual([["death", "a jackal"]]);
+  });
+});

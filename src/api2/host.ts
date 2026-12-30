@@ -66,6 +66,8 @@ export interface Api2Host {
   readonly readWorld: () => Promise<AgentView | null>;
   readonly encounterFrames: () => readonly EncounterFrame[];
   readonly recordCommandResult?: (code: string, ok: boolean, turnAtSubmit: number) => void;
+  /** Hear what the game said to each command sent for Squire. */
+  readonly onCommandResult?: (listener: (code: string, ok: boolean, turnAtSubmit: number) => void) => void;
 }
 
 export interface Bridge {
@@ -103,6 +105,7 @@ export function createBridge(mod: ModApi2): Bridge {
   const capture = createEncounterCapture();
   let combatEvents: Api2CombatEvent[] = [];
   const stops: (() => Promise<void>)[] = [];
+  const resultListeners: ((code: string, ok: boolean, turnAtSubmit: number) => void)[] = [];
   let contentRecords = new Map<string, ReturnType<ModApi2["content"]["records"]>>();
   const content = { ...mod.content, records(file: string) {
     /* A composed table has no input revision. Failed reads can recover at the next wait. */
@@ -206,7 +209,9 @@ export function createBridge(mod: ModApi2): Bridge {
       worldDirty = true;
       worldVersion++;
       capture.event({ kind: "result", value: { code, ok, turnAtSubmit } });
+      for (const listener of resultListeners) listener(code, ok, turnAtSubmit);
     },
+    onCommandResult: (listener) => { resultListeners.push(listener); },
     readWorld: async () => {
       if (!worldDirty && world !== null && input !== null && JSON.stringify(input.token) === worldToken) return world;
       await refreshCharacter();

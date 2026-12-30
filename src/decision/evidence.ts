@@ -1,0 +1,392 @@
+/**
+ * What Squire keeps about one stretch at the keyboard: each decision, the
+ * options it had, the commands that went to the game for it, whether the game
+ * took them, and what the character saw happen next.
+ *
+ * The record stays in the player's own storage. It has no path to telemetry or
+ * to a model. It is bounded: recent and notable decisions are kept whole and the
+ * rest live on as counts, so a session of any length can be reviewed.
+ */
+
+import type { AgentCommand, AgentView } from "../host-adapter.js";
+import type { DecisionRecord, PlanEnd } from "../brain/brain.js";
+import type { GoalDigest } from "../brain/goals.js";
+import type { KvStore } from "../memory/kv.js";
+import type { Selection } from "./select.js";
+
+export const EVIDENCE_VERSION = 1;
+
+/** Decisions kept whole, newest last. */
+const RECENT = 40;
+/** Decisions kept whole because something went wrong or the level changed. */
+const NOTABLE = 16;
+/** Commands kept from the start and from the end of one decision. */
+const COMMANDS_HEAD = 3;
+const COMMANDS_TAIL = 5;
+/** Decisions between two writes of the open session. */
+const WRITE_EVERY = 20;
+/** Finished postmortems kept per browser profile. */
+export const KEPT_REPORTS = 12;
+/** Silence after which the next observation belongs to a new session. */
+export const SESSION_IDLE_MS = 10 * 60_000;
+
+export type AnswerSource = "model" | "rules" | "reflex" | "recovery";
+
+export interface CandidateEvidence {
+  readonly id: string;
+  readonly goal: string;
+  readonly risk?: number;
+  /** Hit points the scenario forecast costs, when the option has one. A forecast is not an outcome. */
+  readonly forecastLoss?: number;
+  readonly costs?: readonly { readonly kind: string; readonly amount: number; readonly note: string }[];
+}
+
+export interface CommandEvidence {
+  readonly code: string;
+  readonly turn: number;
+  /** What was sent when the input step replaced the chosen command, such as leaving a store first. */
+  readonly submitted?: string;
+  /** Whether the game took the command. Absent when the host does not say. */
+  readonly accepted?: boolean;
+  readonly observed?: Observed;
+}
+
+/** The change between two looks at the game. */
+export interface Observed {
+  readonly turns: number;
+  readonly hp: number;
+  readonly depth: number;
+  readonly gold: number;
+  readonly exp: number;
+  readonly moved: boolean;
+}
+
+export interface OutcomeEvidence extends Observed {
+  readonly stop: PlanEnd["stop"];
+  readonly reason: string | null;
+  readonly commands: number;
+  readonly refused: number;
+  /** The kind of creature the loss can be pinned on, or null when more than one could have done it or none was seen. */
+  readonly cause: string | null;
+  readonly died: boolean;
+}
+
+export interface DecisionEvidence {
+  readonly n: number;
+  readonly at: number;
+  readonly turn: number;
+  readonly depth: number;
+  readonly hp: number;
+  readonly maxHp: number;
+  readonly frame?: string;
+  /** Kinds of awake creature in sight. */
+  readonly creatures: readonly string[];
+  readonly source: AnswerSource;
+  /** The model that answered, or null when no model did. */
+  readonly model: string | null;
+  /** Why no model was asked, when none was. */
+  readonly reflex?: string;
+  readonly candidates: readonly CandidateEvidence[];
+  readonly exclusions: readonly string[];
+  /** The model's own answer, before anything else acted on it. */
+  readonly answer: { readonly choice: string; readonly confidence: number; readonly probabilities: Readonly<Record<string, number>> } | null;
+  readonly pick: string | null;
+  readonly selection?: Selection;
+  readonly intention: string;
+  readonly commands: readonly CommandEvidence[];
+  readonly commandCount: number;
+  readonly outcome: OutcomeEvidence | null;
+}
+
+export type SessionEnd = "handed back" | "quit" | "timeout" | "interrupted" | "death" | "victory";
+
+export interface GoalTally {
+  readonly decisions: number;
+  readonly commands: number;
+  readonly refused: number;
+  readonly turns: number;
+  readonly hpLost: number;
+}
+
+export interface Session {
+  readonly v: typeof EVIDENCE_VERSION;
+  readonly id: string;
+  readonly character: string;
+  readonly startedAt: number;
+  readonly startedTurn: number;
+  readonly startedDepth: number;
+  readonly endedAt: number | null;
+  readonly end: SessionEnd | null;
+  readonly endReason: string | null;
+  readonly deepest: number;
+  readonly last: { readonly at: number; readonly turn: number; readonly depth: number; readonly hp: number; readonly maxHp: number };
+  readonly counts: {
+    readonly decisions: number;
+    readonly bySource: Readonly<Record<AnswerSource, number>>;
+    readonly commands: number;
+    readonly accepted: number;
+    readonly rejected: number;
+    readonly noEffect: number;
+  };
+  readonly goals: Readonly<Record<string, GoalTally>>;
+  readonly recent: readonly DecisionEvidence[];
+  readonly notable: readonly DecisionEvidence[];
+}
+
+const OPEN_KEY = (character: string): string => `squire/session/${character}/open`;
+const REPORT_PREFIX = "squire/postmortem/";
+
+interface Look {
+  readonly turn: number;
+  readonly depth: number;
+  readonly hp: number;
+  readonly maxHp: number;
+  readonly gold: number;
+  readonly exp: number;
+  readonly at: string;
+  readonly dead: boolean;
+  readonly won: boolean;
+  readonly near: readonly string[];
+  readonly awake: readonly string[];
+}
+
+function look(view: AgentView): Look {
+  const p = view.player();
+  const awake = view.monsters().filter((m) => m.visible && !m.asleep);
+  const reach = (x: number, y: number): number => Math.max(Math.abs(x - p.grid.x), Math.abs(y - p.grid.y));
+  return {
+    turn: view.turn(), depth: p.depth, hp: p.hp, maxHp: p.maxHp, gold: p.gold, exp: p.exp, at: `${String(p.grid.x)},${String(p.grid.y)}`, dead: p.dead, won: p.winner,
+    near: awake.filter((m) => reach(m.grid.x, m.grid.y) <= 1).map((m) => m.race), awake: [...new Set(awake.map((m) => m.race))],
+  };
+}
+
+function between(a: Look, b: Look): Observed {
+  return { turns: b.turn - a.turn, hp: b.hp - a.hp, depth: b.depth - a.depth, gold: b.gold - a.gold, exp: b.exp - a.exp, moved: a.at !== b.at || a.depth !== b.depth };
+}
+
+function noEffect(seen: Observed): boolean {
+  return seen.turns === 0 && seen.hp === 0 && seen.depth === 0 && seen.gold === 0 && seen.exp === 0 && !seen.moved;
+}
+
+/** One creature beside the character, or one alone in sight, can be named. Anything else stays unknown. */
+function pinned(sight: Look): string | null {
+  const kinds = [...new Set(sight.near)];
+  if (kinds.length === 1) return kinds[0]!;
+  return kinds.length === 0 && sight.awake.length === 1 ? sight.awake[0]! : null;
+}
+
+function answered(record: DecisionRecord<GoalDigest>): DecisionEvidence["answer"] {
+  const goal = record.answers["goal"];
+  return record.reflex !== undefined || record.model === null && record.usage.inputTokens === 0 || goal?.type !== "choice" ? null
+    : { choice: goal.choice, confidence: goal.confidence, probabilities: goal.probabilities };
+}
+
+function exclusionsOf(context: GoalDigest | null): string[] {
+  if (context === null) return [];
+  if (context.decision !== undefined) return context.decision.excluded.map((row) => `${row.goal}: ${row.why}`);
+  let audit: string | undefined;
+  try { audit = context.audit; } catch { audit = undefined; }
+  return (audit ?? "").split(/HP \d+: |\. Forecast /)[1]?.split("; ").filter((row) => row.includes("=excluded") || row.includes("=dominated")).slice(0, 24) ?? [];
+}
+
+type Draft = { -readonly [K in keyof DecisionEvidence]: DecisionEvidence[K] } & { commands: CommandEvidence[]; start: Look; worst: { hp: number; cause: string | null } };
+
+export interface EvidenceDeps {
+  readonly store: KvStore;
+  readonly now: () => number;
+  /** A finished session, however it finished. */
+  onSession?(session: Session): void | Promise<void>;
+  /** A decision whose outcome is known. */
+  onOutcome?(decision: DecisionEvidence): void;
+}
+
+export interface Evidence {
+  /** Look at the game at a controller call, before any command. */
+  observe(view: AgentView): void;
+  decided(record: DecisionRecord<GoalDigest>, view: AgentView | null): void;
+  command(command: AgentCommand, view: AgentView): void;
+  /** What the game said to the command that was actually sent. */
+  result(code: string, accepted: boolean, turn: number): void;
+  planEnded(end: PlanEnd): void;
+  end(why: SessionEnd, reason: string, view?: AgentView | null): Session | null;
+  session(): Session | null;
+  /** Close a session a crash or a closed page left open. */
+  recover(character: string): Promise<Session | null>;
+  flush(): Promise<void>;
+}
+
+export function createEvidence(character: () => string, deps: EvidenceDeps): Evidence {
+  let open: { -readonly [K in keyof Session]: Session[K] } | null = null;
+  let recent: DecisionEvidence[] = [];
+  let notable: DecisionEvidence[] = [];
+  let current: Draft | null = null;
+  let last: Look | null = null;
+  let waiting: { readonly index: number; readonly from: Look } | null = null;
+  let unwritten = 0;
+  let writes: Promise<void> = Promise.resolve();
+
+  function begin(seen: Look): void {
+    const at = deps.now();
+    recent = [];
+    notable = [];
+    current = null;
+    waiting = null;
+    open = {
+      v: EVIDENCE_VERSION, id: `${character()}/${at.toString(36)}`, character: character(), startedAt: at, startedTurn: seen.turn, startedDepth: seen.depth,
+      endedAt: null, end: null, endReason: null, deepest: seen.depth, last: { at, turn: seen.turn, depth: seen.depth, hp: seen.hp, maxHp: seen.maxHp },
+      counts: { decisions: 0, bySource: { model: 0, rules: 0, reflex: 0, recovery: 0 }, commands: 0, accepted: 0, rejected: 0, noEffect: 0 },
+      goals: {}, recent, notable,
+    };
+  }
+
+  function snapshot(): Session | null {
+    return open === null ? null : { ...open, recent: [...recent], notable: [...notable] };
+  }
+
+  function write(): void {
+    const value = snapshot();
+    if (value === null) return;
+    unwritten = 0;
+    writes = writes.then(() => deps.store.set(OPEN_KEY(value.character), value)).catch(() => {});
+  }
+
+  function count(patch: Partial<Session["counts"]>): void {
+    if (open !== null) open.counts = { ...open.counts, ...patch };
+  }
+
+  /** The look after a command says what the command did, as far as the character can tell. */
+  function settle(seen: Look): void {
+    if (current === null) return;
+    if (seen.hp < current.worst.hp) current.worst = { hp: seen.hp, cause: pinned(seen) ?? (last === null ? null : pinned(last)) };
+    if (waiting === null) return;
+    const { index, from } = waiting;
+    waiting = null;
+    const command = current.commands[index];
+    if (command === undefined) return;
+    const observed = between(from, seen);
+    current.commands[index] = { ...command, observed };
+    if (open !== null && noEffect(observed)) count({ noEffect: open.counts.noEffect + 1 });
+  }
+
+  function finish(end: PlanEnd, seen: Look | null): void {
+    if (current === null || open === null) return;
+    const { start, worst, ...draft } = current;
+    const after = seen ?? last ?? start;
+    const observed = between(start, after);
+    const outcome: OutcomeEvidence = { ...observed, stop: end.stop, reason: end.reason, commands: end.commands, refused: end.refused, cause: worst.hp < start.hp ? worst.cause : null, died: after.dead };
+    const kept = draft.commands.length > COMMANDS_HEAD + COMMANDS_TAIL ? [...draft.commands.slice(0, COMMANDS_HEAD), ...draft.commands.slice(-COMMANDS_TAIL)] : draft.commands;
+    const done: DecisionEvidence = { ...draft, commands: kept, outcome };
+    current = null;
+    waiting = null;
+    recent.push(done);
+    if (recent.length > RECENT) recent.shift();
+    if (outcome.died || observed.depth !== 0 || worst.hp - start.hp <= -0.25 * Math.max(1, start.maxHp) || outcome.refused > 0) {
+      notable.push(done);
+      /* The costliest decisions stay when the list is full, since they are what a review is for. */
+      if (notable.length > NOTABLE) notable.splice(notable.reduce((least, row, index) => (row.outcome?.hp ?? 0) > (notable[least]!.outcome?.hp ?? 0) ? index : least, 0), 1);
+    }
+    const name = done.pick ?? "recover";
+    const tally = open.goals[name] ?? { decisions: 0, commands: 0, refused: 0, turns: 0, hpLost: 0 };
+    open.goals = { ...open.goals, [name]: { decisions: tally.decisions + 1, commands: tally.commands + end.commands, refused: tally.refused + end.refused, turns: tally.turns + Math.max(0, observed.turns), hpLost: tally.hpLost + Math.max(0, start.hp - worst.hp) } };
+    deps.onOutcome?.(done);
+    unwritten += 1;
+    if (unwritten >= WRITE_EVERY) write();
+  }
+
+  const self: Evidence = {
+    observe(view) {
+      const seen = look(view);
+      if (open !== null && deps.now() - open.last.at > SESSION_IDLE_MS) self.end("timeout", "Nothing happened for ten minutes.");
+      if (open !== null && open.character !== character()) self.end("interrupted", "Another character took over.");
+      settle(seen);
+      last = seen;
+      if (open !== null) {
+        open.last = { at: deps.now(), turn: seen.turn, depth: seen.depth, hp: seen.hp, maxHp: seen.maxHp };
+        open.deepest = Math.max(open.deepest, seen.depth);
+      }
+    },
+    decided(record, view) {
+      const seen = view === null ? last : look(view);
+      if (seen === null) return;
+      if (open === null) begin(seen);
+      if (current !== null) finish({ stop: "interrupted", reason: "another decision replaced it", commands: current.commandCount, refused: 0, hpBefore: null, hpAfter: null }, seen);
+      const context = record.context as GoalDigest | null;
+      const selection = context?.decision?.selection;
+      const answer = answered(record);
+      const source: AnswerSource = record.model !== null || answer !== null ? "model" : context?.decision !== undefined ? context.decision.kind : /^recovery|deadline expired/i.test(record.reflex ?? "") ? "recovery" : "reflex";
+      const goal = record.answers["goal"];
+      const counts = open!.counts;
+      current = {
+        n: counts.decisions + 1, at: deps.now(), turn: seen.turn, depth: seen.depth, hp: seen.hp, maxHp: seen.maxHp, creatures: seen.awake,
+        ...(context?.decision === undefined ? {} : { frame: context.decision.frame }),
+        source, model: record.model, ...(record.reflex === undefined ? {} : { reflex: record.reflex }),
+        candidates: context?.decision?.candidates ?? (context?.offers ?? []).map((offer) => ({ id: offer.goal, goal: offer.goal, risk: offer.risk, ...(offer.forecast === undefined ? {} : { forecastLoss: offer.forecast.scenarioLoss }) })),
+        exclusions: exclusionsOf(context), answer,
+        pick: selection === undefined ? context?.fallback ?? context?.trace?.pick ?? (goal?.type === "choice" ? goal.choice : null) : context!.decision!.goal,
+        ...(selection === undefined ? {} : { selection }),
+        intention: record.outcome, commands: [], commandCount: 0, outcome: null, start: seen, worst: { hp: seen.hp, cause: null },
+      };
+      count({ decisions: counts.decisions + 1, bySource: { ...counts.bySource, [source]: counts.bySource[source] + 1 } });
+    },
+    command(command, view) {
+      const seen = look(view);
+      last = seen;
+      if (open === null || current === null) return;
+      count({ commands: open.counts.commands + 1 });
+      if (current.commands.length >= 64) current.commands.splice(COMMANDS_HEAD, 1);
+      current.commands.push({ code: command.code, turn: seen.turn });
+      current.commandCount += 1;
+      waiting = { index: current.commands.length - 1, from: seen };
+    },
+    result(code, accepted, _turn) {
+      if (open === null) return;
+      count(accepted ? { accepted: open.counts.accepted + 1 } : { rejected: open.counts.rejected + 1 });
+      if (current === null || waiting === null) return;
+      const command = current.commands[waiting.index];
+      if (command === undefined) return;
+      current.commands[waiting.index] = { ...command, accepted, ...(code === command.code ? {} : { submitted: code }) };
+    },
+    planEnded(end) { finish(end, last); },
+    end(why, reason, view) {
+      if (open === null) return null;
+      if (view !== undefined && view !== null) self.observe(view);
+      if (open === null) return null;
+      if (current !== null) finish({ stop: "interrupted", reason, commands: current.commandCount, refused: 0, hpBefore: null, hpAfter: null }, last);
+      open.endedAt = deps.now();
+      open.end = why;
+      open.endReason = reason;
+      const done = snapshot()!;
+      open = null;
+      /* The open copy goes only once the finished report is stored, so a closing page loses neither. */
+      const kept = Promise.resolve(deps.onSession?.(done));
+      writes = writes.then(() => kept).then(() => deps.store.delete(OPEN_KEY(done.character))).catch(() => {});
+      return done;
+    },
+    session: snapshot,
+    async recover(id) {
+      const stored = await deps.store.get(OPEN_KEY(id)).catch(() => undefined) as Session | undefined;
+      if (stored === undefined || stored === null || stored.v !== EVIDENCE_VERSION || stored.end !== null) return null;
+      /* A session this page has already opened is not a leftover. */
+      if (open !== null && open.id === stored.id) return null;
+      const done: Session = { ...stored, endedAt: stored.last.at, end: "interrupted", endReason: "The game closed before Squire gave the keyboard back." };
+      await deps.onSession?.(done);
+      if (open === null) await deps.store.delete(OPEN_KEY(id)).catch(() => {});
+      return done;
+    },
+    async flush() { if (open !== null) write(); await writes; },
+  };
+  return self;
+}
+
+/** Keep a finished report, and drop the oldest past the limit. */
+export async function keepReport(store: KvStore, id: string, report: unknown): Promise<void> {
+  await store.set(`${REPORT_PREFIX}${id}`, report);
+  const keys = await store.keys(REPORT_PREFIX);
+  const when = (key: string): number => Number.parseInt(key.slice(key.lastIndexOf("/") + 1), 36) || 0;
+  for (const key of keys.sort((a, b) => when(b) - when(a)).slice(KEPT_REPORTS)) await store.delete(key);
+}
+
+export async function reports(store: KvStore): Promise<unknown[]> {
+  const keys = await store.keys(REPORT_PREFIX);
+  return Promise.all(keys.map((key) => store.get(key)));
+}

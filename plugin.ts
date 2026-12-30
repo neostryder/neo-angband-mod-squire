@@ -128,7 +128,7 @@ const definition: Api2ModDefinition = {
     running = undefined;
     const held = bridge;
     bridge = undefined;
-    void done?.then((r) => { r?.detach(); }).then(() => held?.dispose());
+    void done?.then(async (r) => { r?.detach(); await r?.rt.close("quit", "The game let go of its mods."); }).then(() => held?.dispose());
   },
 
   /* Offer to play only when this character was handed to an autoplayer before, was armed from Squire's title row, or is the roll-on heir the birth presenter marked. */

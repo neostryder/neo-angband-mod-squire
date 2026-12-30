@@ -155,6 +155,8 @@ export interface BrainDeps<C> {
   onDecision?(record: DecisionRecord<C>): void;
   /** Called when a decision's plan ends, once per decision and after onDecision. */
   onPlanEnd?(end: PlanEnd): void;
+  /** Called with every command this controller returns, after the decision that produced it was reported. */
+  onCommand?(command: AgentCommand, view: AgentView): void;
   /** Reads the game turn and hit points. Without it, refused commands and hit point changes are not measured. */
   gauge?(view: AgentView): Gauge;
   /**
@@ -573,6 +575,7 @@ export function createBrain<C>(deps: BrainDeps<C>): Brain {
       const reason = recoveryPending ?? (state.kind === "asking" ? "the decision request is pending; the watchdog remains active" : state.kind === "running" ? "the next plan is ready to execute on the next tick" : state.kind === "waiting" ? "the retry deadline is pending; the watchdog remains active" : "the planner has no running action");
       deps.log(`controller issued no command: ${reason}.`);
     }
+    if (command !== null) deps.onCommand?.(command, view);
     return command;
   };
 
