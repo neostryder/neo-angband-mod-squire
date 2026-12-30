@@ -1,10 +1,10 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { Reflex, Planner } from "../brain/brain.js";
 import type { GoalDigest } from "../brain/goals.js";
 import { suppliedWorld, type World } from "../harness.js";
-import { memoryStore } from "../memory/kv.js";
+import { memoryStore, type KvStore } from "../memory/kv.js";
 import type { AgentActions, AgentCommand, AgentView } from "../host-adapter.js";
-import { KEPT_REPORTS, SESSION_IDLE_MS, createEvidence, keepReport, reports, type Session } from "./evidence.js";
+import { CHECKPOINT_MS, KEPT_REPORTS, SESSION_IDLE_MS, createEvidence, keepReport, reports, type Session } from "./evidence.js";
 import { postmortem } from "./postmortem.js";
 import { recordedTransport, replayRig } from "./replay.js";
 import { select } from "./select.js";
@@ -23,6 +23,15 @@ function planner(length: number, run: (view: AgentView, act: AgentActions) => Ag
 }
 
 const arena = (): World => suppliedWorld({ map: ["#########", "#...@...#", "#########"], player: { hp: 40, maxHp: 40 }, monsters: [{ id: 1, race: "jackal", grid: { x: 5, y: 1 } }] });
+
+/** A store that counts its writes and can be told to refuse some keys. */
+function watched(inner: KvStore = memoryStore()): KvStore & { readonly sets: string[]; refuse: RegExp | null } {
+  const store = {
+    ...inner, sets: [] as string[], refuse: null as RegExp | null,
+    async set(key: string, value: unknown) { store.sets.push(key); if (store.refuse?.test(key)) throw new Error("the disk is full"); await inner.set(key, value); },
+  };
+  return store;
+}
 
 describe("session evidence", () => {
   it("links a model's answer to the commands sent and to what followed", async () => {
@@ -88,8 +97,8 @@ describe("session evidence", () => {
     at += SESSION_IDLE_MS + 1;
     w.advance(10);
     await rig.step(w);
-    expect(ended.map((session) => session.end)).toEqual(["timeout"]);
     await rig.evidence.flush();
+    expect(ended.map((session) => session.end)).toEqual(["timeout"]);
 
     const later = createEvidence(() => "Mira", { store, now: () => at, onSession: (session) => { ended.push(session); } });
     expect(await later.recover("Someone else")).toBeNull();
@@ -98,12 +107,104 @@ describe("session evidence", () => {
     expect(ended.map((session) => session.end)).toEqual(["timeout", "interrupted"]);
   });
 
+  it("recovers a session cut off after two commands, with the decision it was carrying out", async () => {
+    const store = memoryStore();
+    const w = arena();
+    const rig = replayRig({ planner: planner(3, (_view, act) => act.hold()), transport: null, store, character: "Mira" });
+    await rig.step(w);
+    w.advance(10);
+    await rig.step(w);
+
+    const later = createEvidence(() => "Mira", { store, now: () => 1000 });
+    const found = await later.recover("Mira");
+    expect(found).toMatchObject({ end: "interrupted", character: "Mira", counts: { decisions: 1, commands: 1 } });
+    expect(found!.recent).toMatchObject([{ pick: "retreat", outcome: null, commands: [{ code: "hold" }] }]);
+    expect(postmortem(found!).lines.join(" ")).toContain("The outcome was not seen.");
+  });
+
+  it("spaces the writes of an open session and still writes the last change", async () => {
+    vi.useFakeTimers();
+    try {
+      const store = watched();
+      const w = arena();
+      const evidence = replayRig({ planner: planner(1, (_view, act) => act.hold()), transport: null, store, now: () => Date.now(), character: "Mira" });
+      for (let n = 0; n < 50; n++) { w.advance(10); await evidence.step(w); await vi.advanceTimersByTimeAsync(100); }
+      expect(store.sets.length).toBeGreaterThan(1);
+      expect(store.sets.length).toBeLessThanOrEqual(2 + 5_000 / CHECKPOINT_MS);
+      await vi.advanceTimersByTimeAsync(CHECKPOINT_MS);
+      expect(await createEvidence(() => "Mira", { store, now: () => Date.now() }).recover("Mira")).toMatchObject({ counts: { decisions: 50, commands: 50 } });
+      const before = store.sets.length;
+      await vi.advanceTimersByTimeAsync(10 * CHECKPOINT_MS);
+      expect(store.sets.length).toBe(before);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("keeps one session's ending apart from the next session's first write, however slow the store is", async () => {
+    const inner = memoryStore();
+    const slow: KvStore = { ...inner, async set(key, value) { await new Promise((resolve) => { setTimeout(resolve, 5); }); await inner.set(key, value); } };
+    const kept: Session[] = [];
+    const w = arena();
+    const rig = replayRig({ planner: planner(1, (_view, act) => act.hold()), transport: null, store: slow, character: "Mira", onSession: (session) => { kept.push(session); } });
+    await rig.step(w);
+    rig.evidence.end("handed back", "first");
+    w.advance(10);
+    await rig.step(w);
+    await rig.evidence.flush();
+    expect(kept.map((session) => session.endReason)).toEqual(["first"]);
+    const found = await createEvidence(() => "Mira", { store: slow, now: () => 0 }).recover("Mira");
+    expect(found).toMatchObject({ end: "interrupted", counts: { decisions: 1 } });
+    expect(found!.id).not.toBe(kept[0]!.id);
+    expect(await inner.keys("squire/session/")).toEqual([]);
+  });
+
+  it("keeps the stored copy, ending included, until its report is kept, and leaves the next session alone", async () => {
+    const store = watched();
+    const w = arena();
+    const report = (session: Session) => keepReport(store, session.id, postmortem(session));
+    const rig = replayRig({ planner: planner(1, (_view, act) => act.hold()), transport: null, store, character: "Mira", onSession: report });
+    await rig.step(w);
+    store.refuse = /postmortem/;
+    rig.evidence.end("death", "a jackal", w.view);
+    w.advance(10);
+    await rig.step(w);
+    await rig.evidence.flush();
+    expect(await waitingFor(store)).toHaveLength(2);
+    expect(await reports(store)).toEqual([]);
+
+    const heir = createEvidence(() => "Heir", { store, now: () => 0, onSession: report });
+    await heir.recover("Heir");
+    expect(await waitingFor(store)).toHaveLength(2);
+    store.refuse = null;
+    await heir.recover("Heir");
+    expect(await reports(store)).toMatchObject([{ end: "death", reason: "a jackal", character: "Mira" }]);
+    expect(await waitingFor(store)).toMatchObject([{ end: null }]);
+  });
+
+  it("leaves another character's session alone while it may still be playing", async () => {
+    const store = memoryStore();
+    const rig = replayRig({ planner: planner(1, (_view, act) => act.hold()), transport: null, store, character: "Mira" });
+    await rig.step(arena());
+    const kept: Session[] = [];
+    let at = SESSION_IDLE_MS;
+    const other = createEvidence(() => "Someone else", { store, now: () => at, onSession: (session) => { kept.push(session); } });
+    await other.recover("Someone else");
+    expect(kept).toEqual([]);
+    at += 1;
+    expect(await other.recover("Someone else")).toBeNull();
+    expect(kept.map((session) => [session.character, session.end])).toEqual([["Mira", "interrupted"]]);
+  });
+
   it("keeps a limited number of reports, newest first", async () => {
     const store = memoryStore();
     for (let n = 0; n < KEPT_REPORTS + 5; n++) await keepReport(store, `Mira/${(1_000_000 + n).toString(36)}`, n);
     expect((await reports(store)).sort((a, b) => Number(a) - Number(b))).toEqual(Array.from({ length: KEPT_REPORTS }, (_, index) => index + 5));
   });
 });
+
+/** The sessions stored without a report yet. */
+async function waitingFor(store: KvStore): Promise<unknown[]> {
+  return Promise.all((await store.keys("squire/session/")).map((key) => store.get(key)));
+}
 
 describe("postmortem", () => {
   it("credits a trait only when the same draw without it lands elsewhere", async () => {

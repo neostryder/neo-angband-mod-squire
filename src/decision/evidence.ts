@@ -23,8 +23,8 @@ const NOTABLE = 16;
 /** Commands kept from the start and from the end of one decision. */
 const COMMANDS_HEAD = 3;
 const COMMANDS_TAIL = 5;
-/** Decisions between two writes of the open session. */
-const WRITE_EVERY = 20;
+/** The least real time between two writes of an open session, and so the most of it a crash can lose. */
+export const CHECKPOINT_MS = 2_000;
 /** Finished postmortems kept per browser profile. */
 export const KEPT_REPORTS = 12;
 /** Silence after which the next observation belongs to a new session. */
@@ -133,7 +133,9 @@ export interface Session {
   readonly notable: readonly DecisionEvidence[];
 }
 
-const OPEN_KEY = (character: string): string => `squire/session/${character}/open`;
+const OPEN_PREFIX = "squire/session/";
+/* Each session has its own key, so one whose report could not be stored is never written over by the next. */
+const OPEN_KEY = (id: string): string => `${OPEN_PREFIX}${id}`;
 const REPORT_PREFIX = "squire/postmortem/";
 
 interface Look {
@@ -191,10 +193,15 @@ function exclusionsOf(context: GoalDigest | null): string[] {
 
 type Draft = { -readonly [K in keyof DecisionEvidence]: DecisionEvidence[K] } & { commands: CommandEvidence[]; start: Look; worst: { hp: number; cause: string | null } };
 
+function closed({ start: _start, worst: _worst, ...draft }: Draft, outcome: OutcomeEvidence | null): DecisionEvidence {
+  const { commands } = draft;
+  return { ...draft, outcome, commands: commands.length > COMMANDS_HEAD + COMMANDS_TAIL ? [...commands.slice(0, COMMANDS_HEAD), ...commands.slice(-COMMANDS_TAIL)] : [...commands] };
+}
+
 export interface EvidenceDeps {
   readonly store: KvStore;
   readonly now: () => number;
-  /** A finished session, however it finished. */
+  /** A finished session, however it finished. Rejecting says it was not kept, and the stored copy stays for the next start. */
   onSession?(session: Session): void | Promise<void>;
   /** A decision whose outcome is known. */
   onOutcome?(decision: DecisionEvidence): void;
@@ -210,7 +217,11 @@ export interface Evidence {
   planEnded(end: PlanEnd): void;
   end(why: SessionEnd, reason: string, view?: AgentView | null): Session | null;
   session(): Session | null;
-  /** Close a session a crash or a closed page left open. */
+  /**
+   * Close the sessions a crash, a closed page or a failed report left behind, and
+   * return the character's newest. Another character's session is taken only when
+   * it had finished or gone quiet, since it may be playing in another window.
+   */
   recover(character: string): Promise<Session | null>;
   flush(): Promise<void>;
 }
@@ -222,17 +233,25 @@ export function createEvidence(character: () => string, deps: EvidenceDeps): Evi
   let current: Draft | null = null;
   let last: Look | null = null;
   let waiting: { readonly index: number; readonly from: Look } | null = null;
-  let unwritten = 0;
+  let lastId = "";
+  let writtenAt: number | null = null;
+  let queued = false;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  /* Every write of every session goes through one chain, so a late write can't undo an ending or land on the next session. */
   let writes: Promise<void> = Promise.resolve();
 
   function begin(seen: Look): void {
     const at = deps.now();
+    const stamp = `${character()}/${at.toString(36)}`;
+    /* Two sessions in one millisecond would share a report. The suffix is not a base 36 digit, so the time still reads back. */
+    lastId = lastId === stamp || lastId.startsWith(`${stamp}-`) ? `${stamp}-${String(Number(lastId.slice(stamp.length + 1)) + 1)}` : stamp;
+    writtenAt = null;
     recent = [];
     notable = [];
     current = null;
     waiting = null;
     open = {
-      v: EVIDENCE_VERSION, id: `${character()}/${at.toString(36)}`, character: character(), startedAt: at, startedTurn: seen.turn, startedDepth: seen.depth,
+      v: EVIDENCE_VERSION, id: lastId, character: character(), startedAt: at, startedTurn: seen.turn, startedDepth: seen.depth,
       endedAt: null, end: null, endReason: null, deepest: seen.depth, last: { at, turn: seen.turn, depth: seen.depth, hp: seen.hp, maxHp: seen.maxHp },
       counts: { decisions: 0, bySource: { model: 0, rules: 0, reflex: 0, recovery: 0 }, commands: 0, accepted: 0, rejected: 0, noEffect: 0 },
       goals: {}, recent, notable,
@@ -243,11 +262,37 @@ export function createEvidence(character: () => string, deps: EvidenceDeps): Evi
     return open === null ? null : { ...open, recent: [...recent], notable: [...notable] };
   }
 
+  function later(work: () => Promise<void>): void {
+    writes = writes.then(work).catch(() => {});
+  }
+
+  function stopTimer(): void {
+    if (timer !== null) clearTimeout(timer);
+    timer = null;
+  }
+
+  /** Write the open session as it stands when the write starts, with the decision still being carried out. One waiting write covers every change before it. */
   function write(): void {
-    const value = snapshot();
-    if (value === null) return;
-    unwritten = 0;
-    writes = writes.then(() => deps.store.set(OPEN_KEY(value.character), value)).catch(() => {});
+    stopTimer();
+    if (queued) return;
+    queued = true;
+    later(async () => {
+      queued = false;
+      const value = snapshot();
+      if (value === null) return;
+      writtenAt = deps.now();
+      await deps.store.set(OPEN_KEY(value.id), current === null ? value : { ...value, recent: [...value.recent, closed(current, null)] });
+    });
+  }
+
+  /** There is something new to keep. The first write is immediate and the rest are spaced. */
+  function changed(): void {
+    if (open === null || timer !== null) return;
+    const wait = writtenAt === null ? 0 : Math.min(CHECKPOINT_MS, writtenAt + CHECKPOINT_MS - deps.now());
+    if (wait <= 0) { write(); return; }
+    timer = setTimeout(write, wait);
+    /* Node would wait for this before exiting. A page has no such handle. */
+    (timer as { unref?: () => void }).unref?.();
   }
 
   function count(patch: Partial<Session["counts"]>): void {
@@ -270,12 +315,11 @@ export function createEvidence(character: () => string, deps: EvidenceDeps): Evi
 
   function finish(end: PlanEnd, seen: Look | null): void {
     if (current === null || open === null) return;
-    const { start, worst, ...draft } = current;
+    const { start, worst } = current;
     const after = seen ?? last ?? start;
     const observed = between(start, after);
     const outcome: OutcomeEvidence = { ...observed, stop: end.stop, reason: end.reason, commands: end.commands, refused: end.refused, cause: worst.hp < start.hp ? worst.cause : null, died: after.dead };
-    const kept = draft.commands.length > COMMANDS_HEAD + COMMANDS_TAIL ? [...draft.commands.slice(0, COMMANDS_HEAD), ...draft.commands.slice(-COMMANDS_TAIL)] : draft.commands;
-    const done: DecisionEvidence = { ...draft, commands: kept, outcome };
+    const done = closed(current, outcome);
     current = null;
     waiting = null;
     recent.push(done);
@@ -289,8 +333,7 @@ export function createEvidence(character: () => string, deps: EvidenceDeps): Evi
     const tally = open.goals[name] ?? { decisions: 0, commands: 0, refused: 0, turns: 0, hpLost: 0 };
     open.goals = { ...open.goals, [name]: { decisions: tally.decisions + 1, commands: tally.commands + end.commands, refused: tally.refused + end.refused, turns: tally.turns + Math.max(0, observed.turns), hpLost: tally.hpLost + Math.max(0, start.hp - worst.hp) } };
     deps.onOutcome?.(done);
-    unwritten += 1;
-    if (unwritten >= WRITE_EVERY) write();
+    changed();
   }
 
   const self: Evidence = {
@@ -327,6 +370,7 @@ export function createEvidence(character: () => string, deps: EvidenceDeps): Evi
         intention: record.outcome, commands: [], commandCount: 0, outcome: null, start: seen, worst: { hp: seen.hp, cause: null },
       };
       count({ decisions: counts.decisions + 1, bySource: { ...counts.bySource, [source]: counts.bySource[source] + 1 } });
+      changed();
     },
     command(command, view) {
       const seen = look(view);
@@ -337,6 +381,7 @@ export function createEvidence(character: () => string, deps: EvidenceDeps): Evi
       current.commands.push({ code: command.code, turn: seen.turn });
       current.commandCount += 1;
       waiting = { index: current.commands.length - 1, from: seen };
+      changed();
     },
     result(code, accepted, _turn) {
       if (open === null) return;
@@ -345,6 +390,7 @@ export function createEvidence(character: () => string, deps: EvidenceDeps): Evi
       const command = current.commands[waiting.index];
       if (command === undefined) return;
       current.commands[waiting.index] = { ...command, accepted, ...(code === command.code ? {} : { submitted: code }) };
+      changed();
     },
     planEnded(end) { finish(end, last); },
     end(why, reason, view) {
@@ -357,33 +403,56 @@ export function createEvidence(character: () => string, deps: EvidenceDeps): Evi
       open.endReason = reason;
       const done = snapshot()!;
       open = null;
-      /* The open copy goes only once the finished report is stored, so a closing page loses neither. */
-      const kept = Promise.resolve(deps.onSession?.(done));
-      writes = writes.then(() => kept).then(() => deps.store.delete(OPEN_KEY(done.character))).catch(() => {});
+      stopTimer();
+      /* The stored copy learns how the session ended before the report is tried, and goes only once the report is kept. */
+      later(() => deps.store.set(OPEN_KEY(done.id), done));
+      later(async () => {
+        await deps.onSession?.(done);
+        await deps.store.delete(OPEN_KEY(done.id));
+      });
       return done;
     },
     session: snapshot,
     async recover(id) {
-      const stored = await deps.store.get(OPEN_KEY(id)).catch(() => undefined) as Session | undefined;
-      if (stored === undefined || stored === null || stored.v !== EVIDENCE_VERSION || stored.end !== null) return null;
-      /* A session this page has already opened is not a leftover. */
-      if (open !== null && open.id === stored.id) return null;
-      const done: Session = { ...stored, endedAt: stored.last.at, end: "interrupted", endReason: "The game closed before Squire gave the keyboard back." };
-      await deps.onSession?.(done);
-      if (open === null) await deps.store.delete(OPEN_KEY(id)).catch(() => {});
-      return done;
+      let newest: Session | null = null;
+      later(async () => {
+        const left: { readonly key: string; readonly session: Session }[] = [];
+        for (const key of await deps.store.keys(OPEN_PREFIX)) {
+          const session = await deps.store.get(key) as Session | null | undefined;
+          if (session?.v !== EVIDENCE_VERSION) continue;
+          /* A session this page has already opened is not a leftover. */
+          if (open !== null && open.id === session.id) continue;
+          if (session.character === id || session.end !== null || deps.now() - session.last.at > SESSION_IDLE_MS) left.push({ key, session });
+        }
+        left.sort((a, b) => b.session.startedAt - a.session.startedAt);
+        for (const [index, { key, session }] of left.entries()) {
+          const done: Session = session.end !== null ? session : { ...session, endedAt: session.last.at, end: "interrupted", endReason: "The game closed before Squire gave the keyboard back." };
+          try {
+            await deps.onSession?.(done);
+            if (newest === null && done.character === id) newest = done;
+          } catch {
+            /* Reports past the limit would be dropped anyway, so copies waiting to become reports stop at the same number. */
+            if (index < KEPT_REPORTS) continue;
+          }
+          await deps.store.delete(key);
+        }
+      });
+      await writes;
+      return newest;
     },
     async flush() { if (open !== null) write(); await writes; },
   };
   return self;
 }
 
-/** Keep a finished report, and drop the oldest past the limit. */
+/** Keep a finished report, and drop the oldest past the limit. It rejects only when the report itself was not stored. */
 export async function keepReport(store: KvStore, id: string, report: unknown): Promise<void> {
   await store.set(`${REPORT_PREFIX}${id}`, report);
-  const keys = await store.keys(REPORT_PREFIX);
-  const when = (key: string): number => Number.parseInt(key.slice(key.lastIndexOf("/") + 1), 36) || 0;
-  for (const key of keys.sort((a, b) => when(b) - when(a)).slice(KEPT_REPORTS)) await store.delete(key);
+  try {
+    const keys = await store.keys(REPORT_PREFIX);
+    const when = (key: string): number => Number.parseInt(key.slice(key.lastIndexOf("/") + 1), 36) || 0;
+    for (const key of keys.sort((a, b) => when(b) - when(a)).slice(KEPT_REPORTS)) await store.delete(key);
+  } catch { /* The next report prunes again. */ }
 }
 
 export async function reports(store: KvStore): Promise<unknown[]> {

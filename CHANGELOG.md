@@ -84,6 +84,7 @@ Fixed.
 - [Visible] **Inherited superstitions now apply to a whole item class.** If an ancestor dies or loses a quarter of its maximum hit points right after using an unknown scroll, potion, wand, rod, staff, or mushroom, the heir is slow to try unknown items of that class. The heir gets over it once it learns a kind in the class without using one, and the persona decides how strongly it holds on.
 
 ### Fixed
+- [Visible] **Squire's session reviews survive a crash and a full disk.** A session that ends seconds after it began is now reviewed at the next start, with the decision it was in the middle of. If the game's storage refuses a review, Squire says so in the log, keeps the session and tries again at the next start.
 - [Visible] [Security] **Turning the model off stops every request.** Goal reviews could still ask the model server after you switched the model off in the settings, or when the game could not mark the save as played with a model. Every request now also stops at your spending limit and when no key is stored.
 - [Visible] [Balance] A Ranger who is short of ammunition before a shallow descent now picks up known ammunition that fits the equipped launcher when a checked route leads to it.
 - [Visible] [Balance] When a Ranger is recovering ammunition, Squire can now pick out the ammunition that fits its launcher from a known pile of several objects.

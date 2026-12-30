@@ -290,7 +290,8 @@ export function createRuntime(host: SquireHost, options: { readonly store?: KvSt
     try {
       await keepReport(store, report.id, report);
     } catch (error) {
-      host.log(`Squire could not keep this session's postmortem: ${String(error)}`);
+      host.log(`Squire could not keep this session's postmortem and will try again at the next start: ${String(error)}`);
+      throw error;
     }
   }
   const evidence = createEvidence(() => character.runId, {

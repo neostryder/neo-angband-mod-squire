@@ -1,8 +1,8 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { RunReport, AgentCommand } from "@rpgm-tools/neo-angband-core";
 import { suppliedWorld, world } from "./harness.js";
 import { createRuntime, messagesOnce, type SquireHost } from "./runtime.js";
-import { memoryStore } from "./memory/kv.js";
+import { indexedDbStore, memoryStore, type KvStore } from "./memory/kv.js";
 import { defaultCfg } from "./settings.js";
 
 it("delivers terminal histories through the host callback once and rejects an old character report", async () => {
@@ -86,6 +86,58 @@ describe("session reviews", () => {
     expect(report).toMatchObject({ end: "handed back", counts: { commands: 1, accepted: 1, bySource: { model: 0 } } });
     expect(report!.reviews[0]!.commands[0]).toMatchObject({ code: command.code, accepted: true });
     expect(lines.some((line) => line.startsWith("postmortem: The player has the keyboard"))).toBe(true);
+  });
+
+  it("tries a report again at the next start when the store refused it", async () => {
+    const inner = memoryStore();
+    let full = true;
+    const store: KvStore = { ...inner, async set(key, value) { if (full && key.startsWith("squire/postmortem/")) throw new Error("the disk is full"); await inner.set(key, value); } };
+    const lines: string[] = [];
+    const host = { log: (line: string) => lines.push(line), character: { key: () => "Hero", onRunEnd: () => {} } };
+    const first = createRuntime(host, { store });
+    await play(first, corridor());
+    await first.close("quit", "The game let go of its mods.");
+    expect(await first.postmortems()).toEqual([]);
+    expect(lines.some((line) => line.includes("will try again at the next start"))).toBe(true);
+
+    full = false;
+    /* The next character has another run ID, as an heir would. */
+    const second = createRuntime({ ...host, character: { key: () => "Heir", onRunEnd: () => {} } }, { store });
+    expect((await second.postmortems()).map((report) => [report.end, report.reason, report.counts.commands])).toEqual([["quit", "The game let go of its mods.", 1]]);
+    expect(await inner.keys("squire/session/")).toEqual([]);
+  });
+
+  it("recovers from the browser's own database when that refuses the report", async () => {
+    const saved = new Map<string, unknown>();
+    let full = true;
+    const soon = (work: () => void): void => { setTimeout(work, 0); };
+    const answer = <T>(result: T) => { const request = { result, onsuccess: null as (() => void) | null, onerror: null as (() => void) | null }; soon(() => request.onsuccess?.()); return request; };
+    const db = {
+      objectStoreNames: { contains: () => true }, createObjectStore: () => {},
+      transaction() {
+        const writes: (() => void)[] = [];
+        const tx = { error: new Error("the quota is used up"), oncomplete: null as (() => void) | null, onerror: null as (() => void) | null, onabort: null as (() => void) | null, refused: false,
+          objectStore: () => ({
+            get: (key: string) => answer(saved.get(key)), getAllKeys: () => answer([...saved.keys()] as unknown[]),
+            put(value: unknown, key: string) { if (full && key.startsWith("squire/postmortem/")) tx.refused = true; else writes.push(() => { saved.set(key, structuredClone(value)); }); return answer(undefined as unknown); },
+            delete(key: string) { writes.push(() => { saved.delete(key); }); return answer(undefined as unknown); },
+          }) };
+        soon(() => { if (tx.refused) tx.onabort?.(); else { for (const write of writes) write(); tx.oncomplete?.(); } });
+        return tx;
+      },
+    };
+    vi.stubGlobal("indexedDB", { open: () => answer(db) });
+    try {
+      const host = { log: () => {}, character: { key: () => "Hero", onRunEnd: () => {} } };
+      const first = createRuntime(host, { store: indexedDbStore("first page") });
+      await play(first, corridor());
+      await first.close("quit", "The game let go of its mods.");
+      expect([...saved.keys()].filter((key) => key.startsWith("squire/postmortem/"))).toEqual([]);
+
+      full = false;
+      const second = createRuntime(host, { store: indexedDbStore("second page") });
+      expect((await second.postmortems()).map((report) => [report.end, report.reason])).toEqual([["quit", "The game let go of its mods."]]);
+    } finally { vi.unstubAllGlobals(); }
   });
 
   it("reviews a death once and a closed game once", async () => {

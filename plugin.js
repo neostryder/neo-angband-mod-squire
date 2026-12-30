@@ -20440,10 +20440,11 @@ var RECENT = 40;
 var NOTABLE = 16;
 var COMMANDS_HEAD = 3;
 var COMMANDS_TAIL = 5;
-var WRITE_EVERY = 20;
+var CHECKPOINT_MS = 2e3;
 var KEPT_REPORTS = 12;
 var SESSION_IDLE_MS = 10 * 6e4;
-var OPEN_KEY = (character) => `squire/session/${character}/open`;
+var OPEN_PREFIX = "squire/session/";
+var OPEN_KEY = (id) => `${OPEN_PREFIX}${id}`;
 var REPORT_PREFIX = "squire/postmortem/";
 function look(view) {
   const p = view.player();
@@ -20489,6 +20490,10 @@ function exclusionsOf(context) {
   }
   return (audit ?? "").split(/HP \d+: |\. Forecast /)[1]?.split("; ").filter((row2) => row2.includes("=excluded") || row2.includes("=dominated")).slice(0, 24) ?? [];
 }
+function closed({ start: _start, worst: _worst, ...draft }, outcome) {
+  const { commands } = draft;
+  return { ...draft, outcome, commands: commands.length > COMMANDS_HEAD + COMMANDS_TAIL ? [...commands.slice(0, COMMANDS_HEAD), ...commands.slice(-COMMANDS_TAIL)] : [...commands] };
+}
 function createEvidence(character, deps) {
   let open = null;
   let recent = [];
@@ -20496,17 +20501,23 @@ function createEvidence(character, deps) {
   let current2 = null;
   let last = null;
   let waiting = null;
-  let unwritten = 0;
+  let lastId = "";
+  let writtenAt = null;
+  let queued = false;
+  let timer = null;
   let writes = Promise.resolve();
   function begin2(seen) {
     const at = deps.now();
+    const stamp = `${character()}/${at.toString(36)}`;
+    lastId = lastId === stamp || lastId.startsWith(`${stamp}-`) ? `${stamp}-${String(Number(lastId.slice(stamp.length + 1)) + 1)}` : stamp;
+    writtenAt = null;
     recent = [];
     notable = [];
     current2 = null;
     waiting = null;
     open = {
       v: EVIDENCE_VERSION,
-      id: `${character()}/${at.toString(36)}`,
+      id: lastId,
       character: character(),
       startedAt: at,
       startedTurn: seen.turn,
@@ -20525,12 +20536,35 @@ function createEvidence(character, deps) {
   function snapshot2() {
     return open === null ? null : { ...open, recent: [...recent], notable: [...notable] };
   }
-  function write() {
-    const value = snapshot2();
-    if (value === null) return;
-    unwritten = 0;
-    writes = writes.then(() => deps.store.set(OPEN_KEY(value.character), value)).catch(() => {
+  function later(work) {
+    writes = writes.then(work).catch(() => {
     });
+  }
+  function stopTimer() {
+    if (timer !== null) clearTimeout(timer);
+    timer = null;
+  }
+  function write() {
+    stopTimer();
+    if (queued) return;
+    queued = true;
+    later(async () => {
+      queued = false;
+      const value = snapshot2();
+      if (value === null) return;
+      writtenAt = deps.now();
+      await deps.store.set(OPEN_KEY(value.id), current2 === null ? value : { ...value, recent: [...value.recent, closed(current2, null)] });
+    });
+  }
+  function changed() {
+    if (open === null || timer !== null) return;
+    const wait = writtenAt === null ? 0 : Math.min(CHECKPOINT_MS, writtenAt + CHECKPOINT_MS - deps.now());
+    if (wait <= 0) {
+      write();
+      return;
+    }
+    timer = setTimeout(write, wait);
+    timer.unref?.();
   }
   function count2(patch) {
     if (open !== null) open.counts = { ...open.counts, ...patch };
@@ -20549,12 +20583,11 @@ function createEvidence(character, deps) {
   }
   function finish(end, seen) {
     if (current2 === null || open === null) return;
-    const { start, worst, ...draft } = current2;
+    const { start, worst } = current2;
     const after = seen ?? last ?? start;
     const observed = between(start, after);
     const outcome = { ...observed, stop: end.stop, reason: end.reason, commands: end.commands, refused: end.refused, cause: worst.hp < start.hp ? worst.cause : null, died: after.dead };
-    const kept = draft.commands.length > COMMANDS_HEAD + COMMANDS_TAIL ? [...draft.commands.slice(0, COMMANDS_HEAD), ...draft.commands.slice(-COMMANDS_TAIL)] : draft.commands;
-    const done2 = { ...draft, commands: kept, outcome };
+    const done2 = closed(current2, outcome);
     current2 = null;
     waiting = null;
     recent.push(done2);
@@ -20567,8 +20600,7 @@ function createEvidence(character, deps) {
     const tally = open.goals[name] ?? { decisions: 0, commands: 0, refused: 0, turns: 0, hpLost: 0 };
     open.goals = { ...open.goals, [name]: { decisions: tally.decisions + 1, commands: tally.commands + end.commands, refused: tally.refused + end.refused, turns: tally.turns + Math.max(0, observed.turns), hpLost: tally.hpLost + Math.max(0, start.hp - worst.hp) } };
     deps.onOutcome?.(done2);
-    unwritten += 1;
-    if (unwritten >= WRITE_EVERY) write();
+    changed();
   }
   const self = {
     observe(view) {
@@ -20618,6 +20650,7 @@ function createEvidence(character, deps) {
         worst: { hp: seen.hp, cause: null }
       };
       count2({ decisions: counts.decisions + 1, bySource: { ...counts.bySource, [source]: counts.bySource[source] + 1 } });
+      changed();
     },
     command(command, view) {
       const seen = look(view);
@@ -20628,6 +20661,7 @@ function createEvidence(character, deps) {
       current2.commands.push({ code: command.code, turn: seen.turn });
       current2.commandCount += 1;
       waiting = { index: current2.commands.length - 1, from: seen };
+      changed();
     },
     result(code, accepted, _turn) {
       if (open === null) return;
@@ -20636,6 +20670,7 @@ function createEvidence(character, deps) {
       const command = current2.commands[waiting.index];
       if (command === void 0) return;
       current2.commands[waiting.index] = { ...command, accepted, ...code === command.code ? {} : { submitted: code } };
+      changed();
     },
     planEnded(end) {
       finish(end, last);
@@ -20650,21 +20685,39 @@ function createEvidence(character, deps) {
       open.endReason = reason;
       const done2 = snapshot2();
       open = null;
-      const kept = Promise.resolve(deps.onSession?.(done2));
-      writes = writes.then(() => kept).then(() => deps.store.delete(OPEN_KEY(done2.character))).catch(() => {
+      stopTimer();
+      later(() => deps.store.set(OPEN_KEY(done2.id), done2));
+      later(async () => {
+        await deps.onSession?.(done2);
+        await deps.store.delete(OPEN_KEY(done2.id));
       });
       return done2;
     },
     session: snapshot2,
     async recover(id) {
-      const stored = await deps.store.get(OPEN_KEY(id)).catch(() => void 0);
-      if (stored === void 0 || stored === null || stored.v !== EVIDENCE_VERSION || stored.end !== null) return null;
-      if (open !== null && open.id === stored.id) return null;
-      const done2 = { ...stored, endedAt: stored.last.at, end: "interrupted", endReason: "The game closed before Squire gave the keyboard back." };
-      await deps.onSession?.(done2);
-      if (open === null) await deps.store.delete(OPEN_KEY(id)).catch(() => {
+      let newest = null;
+      later(async () => {
+        const left = [];
+        for (const key2 of await deps.store.keys(OPEN_PREFIX)) {
+          const session = await deps.store.get(key2);
+          if (session?.v !== EVIDENCE_VERSION) continue;
+          if (open !== null && open.id === session.id) continue;
+          if (session.character === id || session.end !== null || deps.now() - session.last.at > SESSION_IDLE_MS) left.push({ key: key2, session });
+        }
+        left.sort((a, b) => b.session.startedAt - a.session.startedAt);
+        for (const [index, { key: key2, session }] of left.entries()) {
+          const done2 = session.end !== null ? session : { ...session, endedAt: session.last.at, end: "interrupted", endReason: "The game closed before Squire gave the keyboard back." };
+          try {
+            await deps.onSession?.(done2);
+            if (newest === null && done2.character === id) newest = done2;
+          } catch {
+            if (index < KEPT_REPORTS) continue;
+          }
+          await deps.store.delete(key2);
+        }
       });
-      return done2;
+      await writes;
+      return newest;
     },
     async flush() {
       if (open !== null) write();
@@ -20675,9 +20728,12 @@ function createEvidence(character, deps) {
 }
 async function keepReport(store, id, report) {
   await store.set(`${REPORT_PREFIX}${id}`, report);
-  const keys = await store.keys(REPORT_PREFIX);
-  const when = (key2) => Number.parseInt(key2.slice(key2.lastIndexOf("/") + 1), 36) || 0;
-  for (const key2 of keys.sort((a, b) => when(b) - when(a)).slice(KEPT_REPORTS)) await store.delete(key2);
+  try {
+    const keys = await store.keys(REPORT_PREFIX);
+    const when = (key2) => Number.parseInt(key2.slice(key2.lastIndexOf("/") + 1), 36) || 0;
+    for (const key2 of keys.sort((a, b) => when(b) - when(a)).slice(KEPT_REPORTS)) await store.delete(key2);
+  } catch {
+  }
 }
 async function reports(store) {
   const keys = await store.keys(REPORT_PREFIX);
@@ -20848,7 +20904,8 @@ function createRuntime(host, options = {}) {
     try {
       await keepReport(store, report.id, report);
     } catch (error) {
-      host.log(`Squire could not keep this session's postmortem: ${String(error)}`);
+      host.log(`Squire could not keep this session's postmortem and will try again at the next start: ${String(error)}`);
+      throw error;
     }
   }
   const evidence = createEvidence(() => character.runId, {
@@ -20908,11 +20965,11 @@ function createRuntime(host, options = {}) {
   function resuming(view) {
     const segment = character.segment;
     if (segment === null || segment === void 0 || !segment.open) return;
-    const closed = closeSegment(segment, view);
-    self.saveCharacter({ ...character, segment: closed });
+    const closed2 = closeSegment(segment, view);
+    self.saveCharacter({ ...character, segment: closed2 });
     commandsSinceResume = 0;
     strategy.resumed();
-    host.log(`Squire takes the keyboard back. ${segmentLine(closed) ?? "The player gave no commands."}`);
+    host.log(`Squire takes the keyboard back. ${segmentLine(closed2) ?? "The player gave no commands."}`);
   }
   function segmentOutcome() {
     const segment = character.segment;
@@ -23588,7 +23645,7 @@ var SHOP_NAMES = {
 function readTerrain(features, tf) {
   const down = /* @__PURE__ */ new Set();
   const up = /* @__PURE__ */ new Set();
-  const closed = /* @__PURE__ */ new Set();
+  const closed2 = /* @__PURE__ */ new Set();
   const jammed = /* @__PURE__ */ new Set();
   const open = /* @__PURE__ */ new Set();
   const shops = /* @__PURE__ */ new Set();
@@ -23600,9 +23657,9 @@ function readTerrain(features, tf) {
     const has = (flag) => flag > 0 && feature.flags.has(flag);
     if (has(tf.DOWNSTAIR)) down.add(feature.fidx);
     if (has(tf.UPSTAIR)) up.add(feature.fidx);
-    if (has(tf.DOOR_CLOSED)) closed.add(feature.fidx);
+    if (has(tf.DOOR_CLOSED)) closed2.add(feature.fidx);
     if (tf.DOOR_JAMMED !== void 0 && has(tf.DOOR_JAMMED)) {
-      closed.add(feature.fidx);
+      closed2.add(feature.fidx);
       jammed.add(feature.fidx);
     }
     if (tf.CLOSABLE !== void 0 && has(tf.CLOSABLE)) open.add(feature.fidx);
@@ -23620,7 +23677,7 @@ function readTerrain(features, tf) {
   return {
     isDownStair: (feat) => down.has(feat),
     isUpStair: (feat) => up.has(feat),
-    isClosedDoor: (feat) => closed.has(feat),
+    isClosedDoor: (feat) => closed2.has(feat),
     isJammedDoor: (feat) => jammed.has(feat),
     isOpenDoor: (feat) => open.has(feat),
     isShopEntrance: (feat) => shops.has(feat),
