@@ -39,7 +39,7 @@
  * is one thing driving it and one thing that believes it is.
  */
 
-import type { Api2InputState, Api2ModDefinition, ModApi2 } from "@rpgm-tools/neo-angband-mod-sdk";
+import type { Api2InputState, Api2ModDefinition, JsonValue, ModApi2 } from "@rpgm-tools/neo-angband-mod-sdk";
 import { createSquire } from "./src/squire.js";
 import { runtime, type Runtime } from "./src/runtime.js";
 import { attachSquire } from "./src/attach.js";
@@ -107,7 +107,7 @@ async function begin(mod: ModApi2): Promise<Running | null> {
 }
 
 const definition: Api2ModDefinition = {
-  api: ">=2.7.0 <3.0.0",
+  api: ">=2.9.0 <3.0.0",
 
   /* Stored preferences keep the shape they had before the move to API 2. */
   prefs: { version: 1, migrate: (value) => value },
@@ -139,7 +139,17 @@ const definition: Api2ModDefinition = {
   /* Roll-on: accepts the one creation Squire asked for after a death, and
    * declines every other, so the game shows its own birth screens. */
   birth(mod) {
-    return rollOnPresenter(bridgeFor(mod).host);
+    if (!mod.meta.controllerArmed) return undefined;
+    return rollOnPresenter({
+      log: (line) => mod.meta.log(line),
+      prefs: {
+        async get() {
+          const result = await mod.store.prefs.get();
+          return result.ok ? result.value : null;
+        },
+        set: (value) => mod.store.prefs.set(value as JsonValue),
+      },
+    });
   },
 
   async controller(mod: ModApi2, input: Api2InputState) {

@@ -90,7 +90,7 @@ describe("the Squire plugin", () => {
   });
 
   it("is an API 2 definition that declares no hooks, because it changes no rule", () => {
-    expect(plugin.api).toBe(">=2.7.0 <3.0.0");
+    expect(plugin.api).toBe(">=2.9.0 <3.0.0");
     expect(Object.keys(plugin).sort()).toEqual(["api", "armed", "birth", "controller", "prefs", "start", "stop"]);
   });
 

@@ -61,7 +61,7 @@ import { turnEnergy } from "./energy.js";
 import type { Apprentice } from "./knight.js";
 
 /** The host members Squire's runtime uses: the bridge's, all optional so a test can build a host by hand. */
-export type SquireHost = Pick<Api2Host, "log"> & Partial<Pick<Api2Host, "prefs" | "characterStore" | "controller" | "saves" | "character" | "net" | "snapshot" | "options" | "controllerArmed" | "ui" | "flags">>;
+export type SquireHost = Pick<Api2Host, "log"> & Partial<Pick<Api2Host, "prefs" | "characterStore" | "controller" | "saves" | "character" | "net" | "snapshot" | "options" | "birthChoices" | "controllerArmed" | "ui" | "flags">>;
 
 /** The host's run report. */
 export type RunReportLike = RunReport;
@@ -144,6 +144,7 @@ export interface ConnectionTest {
 export interface Runtime {
   config(): SquireConfig;
   saveConfig(next: SquireConfig): void;
+  birthChoices: Api2Host["birthChoices"];
   character(): CharacterData;
   saveCharacter(next: CharacterData): void;
   /**
@@ -455,6 +456,7 @@ export function createRuntime(host: SquireHost, options: { readonly store?: KvSt
 
   const self: Runtime = {
     config: () => config,
+    birthChoices: () => host.birthChoices?.() ?? Promise.resolve(null),
     saveConfig(next) {
       config = next;
       host.prefs?.set(writeConfig(next));

@@ -33,7 +33,17 @@ export const CONFIG_SCHEMA = 1;
 export type BackendChoice = "jev" | "laya" | "custom" | "none";
 
 /** What happens when a character Squire is playing dies. */
-export type RollOn = "wait" | "random" | "like";
+export type RollOn = "wait" | "random" | "like" | "constrained";
+
+export const BIRTH_STATS = ["STR", "INT", "WIS", "DEX", "CON"] as const;
+export type BirthStat = typeof BIRTH_STATS[number];
+
+export interface BirthConstraints {
+  readonly races: readonly string[];
+  readonly classes: readonly string[];
+  readonly minimums: Partial<Record<BirthStat, number>>;
+  readonly options: Readonly<Record<string, boolean>>;
+}
 
 export interface SquireConfig {
   readonly backend: BackendChoice;
@@ -59,6 +69,7 @@ export interface SquireConfig {
   /** Index into `personas` for new characters, or -1 to play without a persona. */
   readonly activePersona: number;
   readonly rollOn: RollOn;
+  readonly birthConstraints: BirthConstraints;
   readonly knightsLessons: { readonly enabled: boolean; readonly ghost: boolean };
   /** The setup wizard has been finished once. */
   readonly setupDone: boolean;
@@ -101,6 +112,7 @@ export function defaultConfig(): SquireConfig {
     personas: [neutralPersona("Squire")],
     activePersona: 0,
     rollOn: "wait",
+    birthConstraints: { races: [], classes: [], minimums: {}, options: {} },
     knightsLessons: { enabled: true, ghost: false },
     setupDone: false,
     spend: { day: "", usd: 0 },
@@ -203,6 +215,23 @@ export function parseAddresses(text: string): string[] {
   return addresses(text.split(/[\s,]+/));
 }
 
+function readBirthConstraints(value: unknown): BirthConstraints {
+  const data = rec(value) ?? {};
+  const names = (list: unknown): string[] => Array.isArray(list)
+    ? [...new Set(list.filter((name): name is string => typeof name === "string" && name.trim() !== ""))]
+    : [];
+  const minimums: Partial<Record<BirthStat, number>> = {};
+  const rawMinimums = rec(data["minimums"]) ?? {};
+  for (const stat of BIRTH_STATS) {
+    const minimum = rawMinimums[stat];
+    if (typeof minimum === "number" && Number.isInteger(minimum) && minimum >= 10 && minimum <= 18) minimums[stat] = minimum;
+  }
+  const options = Object.fromEntries(Object.entries(rec(data["options"]) ?? {}).filter(
+    (entry): entry is [string, boolean] => entry[0].startsWith("birth_") && typeof entry[1] === "boolean",
+  ));
+  return { races: names(data["races"]), classes: names(data["classes"]), minimums, options };
+}
+
 /** Read the stored value, or the defaults. */
 export function readConfig(stored: unknown): SquireConfig {
   const base = defaultConfig();
@@ -235,7 +264,8 @@ export function readConfig(stored: unknown): SquireConfig {
     },
     personas: personas.length > 0 ? personas : base.personas,
     activePersona: Math.round(numberIn(data["activePersona"], -1, Math.max(0, personas.length - 1), 0)),
-    rollOn: pickOf(data["rollOn"], ["wait", "random", "like"], "wait"),
+    rollOn: pickOf(data["rollOn"], ["wait", "random", "like", "constrained"], "wait"),
+    birthConstraints: readBirthConstraints(data["birthConstraints"]),
     knightsLessons: { enabled: bool(knights["enabled"], true), ghost: bool(knights["ghost"], false) },
     setupDone: bool(data["setupDone"], false),
     spend: { day: str(spend["day"], "", 10), usd: numberIn(spend["usd"], 0, 1_000_000, 0) },

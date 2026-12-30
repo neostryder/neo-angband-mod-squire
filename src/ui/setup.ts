@@ -5,8 +5,8 @@
  */
 
 import type { Runtime } from "../runtime.js";
-import type { BackendChoice, RollOn, SquireConfig } from "../config.js";
-import { LAYA_DEFAULT_URL, MAX_INSTRUCTIONS_KEPT, MIN_INSTRUCTIONS_KEPT, parseAddresses } from "../config.js";
+import type { BackendChoice, BirthConstraints, RollOn, SquireConfig } from "../config.js";
+import { BIRTH_STATS, LAYA_DEFAULT_URL, MAX_INSTRUCTIONS_KEPT, MIN_INSTRUCTIONS_KEPT, parseAddresses } from "../config.js";
 import { CHANNEL_HELP, CHANNEL_LABEL, CHANNEL_PLACEHOLDER, KEPT_HELP, KEPT_LABEL, ORDERS_HEADING } from "../orders/panel.js";
 import { describeLevel, type ConsentLevel } from "../telemetry/consent.js";
 import { DEFAULT_ENDPOINT, createSender } from "../telemetry/sender.js";
@@ -30,6 +30,7 @@ const ROLL_ON: readonly [RollOn, string][] = [
   ["wait", "Stop and wait for you to make the next character"],
   ["like", "Start a new character like the last one"],
   ["random", "Start a new character of a random race and class"],
+  ["constrained", "Constrained random character"],
 ];
 
 export function mountSetup(body: HTMLElement, rt: Runtime, done: () => void): () => void {
@@ -148,7 +149,67 @@ export function mountSetup(body: HTMLElement, rt: Runtime, done: () => void): ()
 
   const rollOn = h("select");
   for (const [value, label] of ROLL_ON) rollOn.append(h("option", { value, selected: config.rollOn === value }, label));
-  rollOn.addEventListener("change", () => update({ rollOn: rollOn.value as RollOn }));
+  const constraints = h("div");
+  const updateConstraints = (patch: Partial<BirthConstraints>): void => {
+    update({ birthConstraints: { ...config.birthConstraints, ...patch } });
+  };
+  async function drawConstraints(): Promise<void> {
+    fill(constraints);
+    if (config.rollOn !== "constrained") return;
+    const choices = await rt.birthChoices().catch(() => null);
+    if (config.rollOn !== "constrained") return;
+    if (!choices) {
+      fill(constraints, h("p", {}, "Birth choices unavailable."));
+      return;
+    }
+    function allowed(key: "races" | "classes", label: string, names: readonly string[]): HTMLElement {
+      const rows = [...new Set([...names, ...config.birthConstraints[key]])].map((name) => {
+        const input = h("input", { type: "checkbox", checked: config.birthConstraints[key].includes(name) });
+        input.addEventListener("change", () => {
+          const current = config.birthConstraints[key];
+          updateConstraints({ [key]: input.checked ? [...current, name] : current.filter((entry) => entry !== name) });
+        });
+        return h("label", {}, input, ` ${name}`);
+      });
+      return h("fieldset", {}, h("legend", {}, label), h("p", {}, "None selected allows all."), ...rows);
+    }
+
+    const stats = BIRTH_STATS.map((stat) => {
+      const select = h("select");
+      for (const minimum of [0, 10, 11, 12, 13, 14, 15, 16, 17, 18]) {
+        select.append(h("option", { value: String(minimum), selected: (config.birthConstraints.minimums[stat] ?? 0) === minimum }, minimum === 0 ? "Any" : String(minimum)));
+      }
+      select.addEventListener("change", () => {
+        const minimums = { ...config.birthConstraints.minimums };
+        if (select.value === "0") delete minimums[stat];
+        else minimums[stat] = Number(select.value);
+        updateConstraints({ minimums });
+      });
+      return h("label", {}, `${stat} `, select);
+    });
+    const optionNames = new Set([...choices.options, ...Object.keys(config.birthConstraints.options)]);
+    const options = [...optionNames].map((name) => {
+      const select = h("select");
+      const saved = config.birthConstraints.options[name];
+      select.append(h("option", { value: "default", selected: saved === undefined }, "Use game setting"),
+        h("option", { value: "on", selected: saved === true }, "On"),
+        h("option", { value: "off", selected: saved === false }, "Off"));
+      select.addEventListener("change", () => {
+        const next = { ...config.birthConstraints.options };
+        if (select.value === "default") delete next[name];
+        else next[name] = select.value === "on";
+        updateConstraints({ options: next });
+      });
+      return h("label", {}, `${name.replace(/^birth_/, "").replaceAll("_", " ")} `, select);
+    });
+    fill(constraints, allowed("races", "Allowed races", choices.races), allowed("classes", "Allowed classes", choices.classes),
+      h("fieldset", {}, h("legend", {}, "Minimum stats"), ...stats),
+      h("fieldset", {}, h("legend", {}, "Birth options"), ...options));
+  }
+  rollOn.addEventListener("change", () => {
+    update({ rollOn: rollOn.value as RollOn });
+    void drawConstraints();
+  });
 
   const errandKey = h("select");
   for (const key of ERRAND_KEYS) errandKey.append(h("option", { value: key, selected: config.errandKey === key }, key));
@@ -169,6 +230,7 @@ export function mountSetup(body: HTMLElement, rt: Runtime, done: () => void): ()
     status,
     h("h3", {}, "When a character dies"),
     rollOn,
+    constraints,
     h("p", { class: "muted" }, "Only for characters Squire is playing. Your own characters are never replaced."),
     h("h3", {}, ERRAND_TEXT.keyTitle),
     errandKey,
@@ -184,6 +246,7 @@ export function mountSetup(body: HTMLElement, rt: Runtime, done: () => void): ()
     h("div", {}, h("button", { class: "act", onclick: () => { update({ setupDone: true }); done(); } }, "Next: choose a persona")),
   );
   drawServer();
+  void drawConstraints();
   return () => {};
 }
 
