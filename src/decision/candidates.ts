@@ -55,7 +55,7 @@ export interface OfferFacts {
   readonly cost?: number;
   readonly costNote?: string;
   readonly action?: { readonly target: number | null; readonly source: { readonly handle: number } | { readonly sidx: number } | null };
-  readonly forecast?: { readonly meanLoss: number; readonly scenarioLoss: number; readonly viable: boolean; readonly unknown: readonly string[]; readonly escaped?: boolean; readonly complete?: boolean };
+  readonly forecast?: { readonly meanLoss: number; readonly scenarioLoss: number; readonly after?: number; readonly viable: boolean; readonly unknown: readonly string[]; readonly escaped?: boolean; readonly complete?: boolean };
 }
 
 /** What the character knows about its own state, the same for every persona. */
@@ -68,6 +68,8 @@ export interface PriceFacts {
   readonly incoming: number;
   /** Whether a creature that could hurt the character is awake and near, or was a moment ago. */
   readonly threatened: boolean;
+  /** Whether one of those creatures is as fast as the character, so that walking away does not leave it behind. */
+  readonly pursued: boolean;
   /** How far the character is from the experience its depth asks for, 0 to 1. */
   readonly trainingNeed: number;
   /** Share of the supplies a trip needs that the pack lacks, 0 to 1. */
@@ -93,7 +95,14 @@ const WORTH: Readonly<Record<string, number>> = {
   close_door: 0.6, tunnel: 0.5, disarm: 0.4, drop_junk: 0.4, read_unknown: 0.4, quaff_unknown: 0.4, step_aside: 0.2, recall_dungeon: 1, wait: -0.5, endure: -0.5,
 };
 
-const EXPOSED: ReadonlySet<string> = new Set(["explore", "fetch", "pick_up", "tunnel", "disarm", "shop", "drop_junk", "identify", "wear", "study"]);
+/** Errands that a creature close by keeps from getting anywhere. */
+const ERRANDS: ReadonlySet<string> = new Set(["explore", "fetch", "pick_up", "tunnel", "disarm", "shop", "drop_junk", "identify", "wear", "study"]);
+
+/** Everything else that spends a turn where the character stands and has no forecast of its own. */
+const STANDING: ReadonlySet<string> = new Set(["swing_unseen", "read_unknown", "quaff_unknown", "eat", "wait", "rest", "endure", "buff", "activate", "resist", "detect"]);
+
+/** Health a careful character would want before it goes looking for trouble. Below it the price rises steadily. */
+export const RESERVE = 0.8;
 
 const STEPS_BACK: ReadonlySet<string> = new Set(["retreat", "break_sight", "phase"]);
 
@@ -105,19 +114,31 @@ const PRESS: Readonly<Record<string, number>> = {
 
 function unit(value: number): number { return Number.isFinite(value) ? Math.max(0, Math.min(1, value)) : 0; }
 
+/** Whether an escape ends out of reach rather than only a few steps away. */
+function getsAway(offer: OfferFacts): boolean { return offer.forecast?.escaped === true && offer.forecast.complete === true; }
+
 function worth(offer: OfferFacts, facts: PriceFacts): number {
   const missing = unit(1 - facts.hp / Math.max(1, facts.maxHp));
   const danger = unit(facts.incoming / Math.max(1, facts.hp));
   /* A forecast missing a number cannot call a fight lost, or an untried weapon would never be tried. */
-  if (ATTACKS.has(offer.goal)) return (offer.forecast?.viable !== false ? 0.9 : offer.forecast.unknown.length > 0 ? 0.7 : 0.1) + 0.5 * facts.trainingNeed + 0.3 * unit(offer.progress ?? 0);
+  if (ATTACKS.has(offer.goal)) {
+    /* Killing the creature ends the danger as surely as leaving does, as far as the character can expect to outlast it. */
+    const outlasts = 1 / (1 + Math.max(0, offer.forecast?.meanLoss ?? facts.incoming) / Math.max(1, facts.hp));
+    return (offer.forecast?.viable !== false ? 0.9 : offer.forecast.unknown.length > 0 ? 0.7 : 0.1) + 0.5 * facts.trainingNeed + 0.3 * unit(offer.progress ?? 0) + 2.5 * danger * outlasts;
+  }
   if (HEALS.has(offer.goal)) return 2 * missing + 1.5 * danger;
   if (offer.goal === "rest") return 2.4 * missing + 0.8 * facts.manaMissing;
   if (offer.goal === "descend") return 1.3;
-  if (offer.goal === "explore") return facts.wayDownKnown ? 0.8 : 1.1;
-  if (offer.goal === "shop") return 0.5 + 1.2 * facts.supplyNeed;
+  if (offer.goal === "explore") return (facts.wayDownKnown ? 0.8 : 1.1) * (1 - danger);
+  /* What the pack lacks is for sale here and nowhere below, so an empty pack makes the shops well worth the walk. */
+  if (offer.goal === "shop") return 0.5 + 2 * facts.supplyNeed;
   if (offer.goal === "recall_town") return 0.1 + facts.supplyNeed + danger;
-  if (FLIGHTS.has(offer.goal)) return 0.1 + 2.5 * danger + 0.8 * missing * (danger > 0 ? 1 : 0.2);
-  return WORTH[offer.goal] ?? 0.3;
+  if (FLIGHTS.has(offer.goal)) {
+    /* Steps away from a creature that keeps pace buy little, because the same fight is still to come. */
+    const relief = !STEPS_BACK.has(offer.goal) || getsAway(offer) ? 1 : offer.goal !== "phase" && facts.pursued ? 0.4 : 0.7;
+    return 0.1 + 2.5 * danger * relief + 0.8 * missing * (danger > 0 ? 1 : 0.2);
+  }
+  return (WORTH[offer.goal] ?? 0.3) * (ERRANDS.has(offer.goal) ? 1 - danger : 1);
 }
 
 function identity(offer: OfferFacts, facts: PriceFacts): string {
@@ -129,19 +150,24 @@ function identity(offer: OfferFacts, facts: PriceFacts): string {
 export function priced(offer: OfferFacts, facts: PriceFacts): Candidate {
   const hp = Math.max(1, facts.hp);
   /* An errand that turns its back on a creature is hit by it all the same, so it is charged the danger of standing here. */
-  const ignored = EXPOSED.has(offer.goal) ? facts.incoming / hp : 0;
-  /* Stepping back from something that follows only puts the blows off, so an unfinished escape keeps half the danger. */
-  const followed = STEPS_BACK.has(offer.goal) && !(offer.forecast?.escaped === true && offer.forecast.complete === true) ? 0.5 * facts.incoming / hp : 0;
-  const loss = unit(Math.max(ignored, followed, offer.forecast === undefined ? offer.risk : (offer.forecast.meanLoss + offer.forecast.scenarioLoss) / 2 / hp));
+  const ignored = ERRANDS.has(offer.goal) || STANDING.has(offer.goal) ? facts.incoming / hp : 0;
+  /* Stepping back only puts the blows off, so an unfinished escape keeps half the danger, or all of it when the creature keeps pace. */
+  const followed = STEPS_BACK.has(offer.goal) && !getsAway(offer) ? (offer.goal !== "phase" && facts.pursued ? 1 : 0.5) * facts.incoming / hp : 0;
+  const share = Math.max(ignored, followed, offer.forecast === undefined ? offer.risk : (offer.forecast.meanLoss + offer.forecast.scenarioLoss) / 2 / hp);
+  const loss = share === Infinity ? 1 : unit(share);
+  /* Past the point of dying the price still climbs slowly, so that among bad options the less hopeless one stays cheaper. */
+  const beyond = share > 1 ? Math.min(2, 0.5 * Math.log(share)) : 0;
   const spends = Math.max(0, offer.cost ?? 0);
+  const wounds = offer.goal === "explore" ? Math.min(1.2, 3 * Math.max(0, RESERVE - facts.hp / Math.max(1, facts.maxHp))) : 0;
   /* Leaving is backing away only when there is something to back away from. */
   const press = (PRESS[offer.goal] ?? 0) * (FLIGHTS.has(offer.goal) && !facts.threatened ? 0.3 : 1);
   return {
     id: identity(offer, facts), goal: offer.goal, risk: offer.risk, loss, value: worth(offer, facts), press, uncertain: offer.uncertain === true, spends,
     ...(offer.forecast === undefined ? {} : { forecastLoss: offer.forecast.scenarioLoss }),
     costs: [
-      ...(loss > 0 ? [{ kind: "danger", amount: 2.5 * loss, note: `about ${String(Math.round(loss * 100))}% of current hit points in a bad exchange` }] : []),
+      ...(loss > 0 ? [{ kind: "danger", amount: 2.5 * loss + beyond, note: `about ${String(Math.round(loss * 100))}% of current hit points in a bad exchange` }] : []),
       ...(spends > 0 ? [{ kind: "supplies", amount: 0.25 * spends, note: offer.costNote ?? "uses up supplies" }] : []),
+      ...(wounds > 0.005 ? [{ kind: "wounds", amount: wounds, note: `${String(facts.hp)} of ${String(facts.maxHp)} hit points` }] : []),
       ...(offer.goal === "descend" ? facts.descentCosts : offer.goal === "leave_level" ? facts.leavingCosts ?? [] : []),
     ],
   };
@@ -171,6 +197,10 @@ export function withoutCatastrophe<T extends OfferFacts>(offers: readonly T[], d
   const fatal = (offer: T): boolean => offer.survival !== undefined && offer.survival <= 0 && (offer.uncertain !== true || ATTACKS.has(offer.goal) && offer.forecast?.viable === false);
   if (deathwish || !offers.some(fatal)) return { kept: [...offers], removed: [] };
   const alive = offers.filter((offer) => !fatal(offer));
+  /* A step or a cure that still ends in death while the creature stays close is no better a chance than an attack. A jump away is, wherever it lands. */
+  const jumps = (offer: T): boolean => ["phase", "teleport", "teleport_level", "cast_escape"].includes(offer.goal);
+  const lives = (offer: T): boolean => jumps(offer) || (offer.survival ?? 1) > 0 && !(offer.forecast?.viable === false && (offer.forecast.after ?? 1) <= 0);
+  if (alive.length > 0 && !alive.some(lives)) return { kept: offers.filter((offer) => !fatal(offer) || ATTACKS.has(offer.goal)), removed: offers.filter((offer) => fatal(offer) && !ATTACKS.has(offer.goal)).map((offer) => ({ goal: offer.goal, why: "it is expected to kill the character on its next action, and another option may not" })) };
   if (alive.length > 0) return { kept: alive, removed: offers.filter(fatal).map((offer) => ({ goal: offer.goal, why: "it is expected to kill the character on its next action, and another option is not" })) };
   const best = Math.max(...offers.map((offer) => offer.survival ?? 0));
   return { kept: offers.filter((offer) => (offer.survival ?? 0) === best), removed: offers.filter((offer) => (offer.survival ?? 0) < best).map((offer) => ({ goal: offer.goal, why: "every option may be fatal, and this one is expected to lose more" })) };

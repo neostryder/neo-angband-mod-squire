@@ -9,7 +9,7 @@
 import type { AgentView } from "../host-adapter.js";
 import { hungry } from "../brain/pack.js";
 import { assessShallowTravel, offensiveShortfall, supplies } from "../strategy/readiness.js";
-import type { Cost } from "./candidates.js";
+import { RESERVE, type Cost } from "./candidates.js";
 
 export interface DescentExposure {
   /** Hit points a bad walk to the stairs costs. */
@@ -25,9 +25,6 @@ export interface DescentPriceFacts {
   /** A purchase trip already under way, in words, or null. */
   readonly trip: string | null;
 }
-
-/** Health a careful character would want before new ground. Below it the price rises steadily. */
-const RESERVE = 0.8;
 
 export function descentCosts(view: AgentView, facts: DescentPriceFacts): Cost[] {
   const player = view.player();

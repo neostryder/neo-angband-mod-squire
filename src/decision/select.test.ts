@@ -10,6 +10,14 @@ describe("select", () => {
     expect(Math.abs(p["press"]! - odds)).toBeLessThan(0.006);
   });
 
+  it("keeps every option possible under all the traits at once, and still counts one more point of one", () => {
+    const base = { fight: 0.5, retreat: 0.5 };
+    const all = (extra = 0) => ["boldness", "pride", "stubbornness", "impulsiveness"].map((name, index) => trait(name, { fight: -1.4 - (index === 0 ? extra : 0), retreat: 1.4 }));
+    const odds = influenced(base, all(), 1);
+    expect(odds["fight"]).toBeGreaterThan(0.04);
+    expect(influenced(base, all(0.1), 1)["fight"]).toBeLessThan(odds["fight"]!);
+  });
+
   it("lets fear, a near death and a scarce escape bring a bold character under three in ten", () => {
     const bold = trait("boldness", { press: 0.4 });
     const held = [trait("feared family", { press: -0.4 }), trait("near death", { press: -0.35 }), trait("saves the escape", { press: -0.15 })];

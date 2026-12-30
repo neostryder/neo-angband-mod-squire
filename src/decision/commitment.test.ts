@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { suppliedWorld } from "../harness.js";
 import { archetype, defaultPersona, type Persona } from "../persona/persona.js";
 import { createJourney } from "../strategy/journey.js";
-import { withoutCatastrophe, type OfferFacts } from "./candidates.js";
+import { priced, utility, withoutCatastrophe, type OfferFacts, type PriceFacts } from "./candidates.js";
 import { COMMITMENT_TURNS, createCommitment, type Circumstance } from "./commitment.js";
 import { readJudgment } from "./contract.js";
 
@@ -93,8 +93,56 @@ describe("the danger guard", () => {
     expect(goals([offer("fight", -3, lost), offer("phase", -3, lost), offer("retreat", 4)])).toEqual(["phase", "retreat"]);
   });
 
+  it("lets an attack stand beside a step that is just as likely to end in death, but not beside a jump away", () => {
+    const lost = { forecast: { meanLoss: 20, scenarioLoss: 30, after: -20, viable: false, unknown: [] } };
+    expect(goals([offer("shoot", -3, lost), offer("retreat", 0.5, lost)])).toEqual(["shoot", "retreat"]);
+    expect(goals([offer("shoot", -3, lost), offer("phase", 0.5, lost)])).toEqual(["phase"]);
+  });
+
   it("is lifted by a death wish", () => {
     expect(goals([offer("fight", -3), offer("retreat", 4)], true)).toEqual(["fight", "retreat"]);
+  });
+});
+
+describe("the price of danger", () => {
+  const facts = (extra: Partial<PriceFacts> = {}): PriceFacts => ({ hp: 10, maxHp: 10, manaMissing: 0, incoming: 10, threatened: true, pursued: false, trainingNeed: 0, supplyNeed: 0, wayDownKnown: false, descentCosts: [], ...extra });
+  const attack = (meanLoss: number): OfferFacts => ({ goal: "shoot", risk: 1, forecast: { meanLoss, scenarioLoss: meanLoss, viable: false, unknown: ["hp-prior"] } });
+  const step: OfferFacts = { goal: "retreat", risk: 0.5, forecast: { meanLoss: 5, scenarioLoss: 5, viable: false, unknown: ["pursuit"], escaped: false, complete: false } };
+  const worth = (offer: OfferFacts, extra: Partial<PriceFacts> = {}) => utility(priced(offer, facts(extra)));
+
+  it("still tells a bad fight from a hopeless one", () => {
+    expect(worth(attack(12))).toBeGreaterThan(worth(attack(60)));
+    expect(priced(attack(60), facts()).loss).toBe(1);
+  });
+
+  it("makes stepping away from a creature that keeps pace worth less, and a real way out no less", () => {
+    expect(worth(step, { pursued: true })).toBeLessThan(worth(step));
+    const out: OfferFacts = { ...step, forecast: { ...step.forecast!, escaped: true, complete: true } };
+    expect(worth(out, { pursued: true })).toBe(worth(out));
+  });
+
+  it("prefers a fight it can win over steps that leave the fight still to come", () => {
+    expect(worth(attack(4), { pursued: true })).toBeGreaterThan(worth(step, { pursued: true }));
+  });
+});
+
+describe("errands", () => {
+  const facts = (extra: Partial<PriceFacts> = {}): PriceFacts => ({ hp: 20, maxHp: 20, manaMissing: 0, incoming: 0, threatened: false, pursued: false, trainingNeed: 0, supplyNeed: 0, wayDownKnown: true, descentCosts: [], ...extra });
+  const worth = (goal: string, extra: Partial<PriceFacts> = {}) => utility(priced({ goal, risk: 0.02 }, facts(extra)));
+
+  it("prices exploring with wounds as the stairs are priced, a little at a time", () => {
+    expect(worth("explore", { hp: 16 })).toBeCloseTo(worth("explore"));
+    expect(worth("explore", { hp: 10 })).toBeLessThan(worth("explore", { hp: 14 }));
+    expect(worth("rest", { hp: 5 })).toBeGreaterThan(worth("explore", { hp: 5 }) + 2);
+  });
+
+  it("makes an errand worth less the more a creature close by can hurt the character", () => {
+    expect(worth("explore", { incoming: 10 })).toBeLessThan(worth("explore", { incoming: 5 }));
+    expect(worth("swing_unseen", { incoming: 60 })).toBeLessThan(worth("swing_unseen", { incoming: 20 }));
+  });
+
+  it("makes the shops worth more the emptier the pack is", () => {
+    expect(worth("shop", { supplyNeed: 1 })).toBeGreaterThan(worth("shop", { supplyNeed: 0.5 }));
   });
 });
 

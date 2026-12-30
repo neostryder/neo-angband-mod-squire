@@ -1758,8 +1758,9 @@ export function createJourney(terrain: Terrain, unseenDanger?: (view: AgentView)
     const occupied = new Set(monsterSnapshot(view).filter((monster) => monster.visible).map((monster) => key(monster.grid)));
     const stationaryRisk = new Set<string>();
     const checked = new Set<string>();
-    const dangerField = damageField(view, 2, terrain, { observedDamage, quantile: riskQuantile(lastPersona), creaturesOnly: true });
-    const contactField = damageField(view, 1, terrain, { observedDamage, quantile: riskQuantile(lastPersona), creaturesOnly: true });
+    const judge = isOpen(view) ? null : lastPersona;
+    const dangerField = damageField(view, 2, terrain, { observedDamage, quantile: riskQuantile(judge), creaturesOnly: true });
+    const contactField = damageField(view, 1, terrain, { observedDamage, quantile: riskQuantile(judge), creaturesOnly: true });
     for (const monster of monsterSnapshot(view)) {
       if (!monster.visible) continue;
       const fixed = neverMoves(view, monster);
@@ -1769,7 +1770,7 @@ export function createJourney(terrain: Terrain, unseenDanger?: (view: AgentView)
         if (key(grid) === key(at) || checked.has(key(grid))) continue;
         checked.add(key(grid));
         const danger = (fixed ? dangerField : contactField).at(grid);
-        if (danger.status > 0 || danger.damage > playerSnapshot(view).hp * descentPolicy(lastPersona).risk) stationaryRisk.add(key(grid));
+        if (danger.status > 0 || danger.damage > playerSnapshot(view).hp * descentPolicy(judge).risk) stationaryRisk.add(key(grid));
       }
     }
     const dark = (from: Loc, insideLeash = true) => DIRECTIONS.map((dir) => ({ x: from.x + dir.dx, y: from.y + dir.dy })).find((grid) => {
@@ -1875,8 +1876,9 @@ export function createJourney(terrain: Terrain, unseenDanger?: (view: AgentView)
       const direction = DIRECTIONS.filter((dir) => {
         const grid = { x: at.x + dir.dx, y: at.y + dir.dy };
         if (!isWalkable(ctx.view, terrain, grid) || standingOnHarm(ctx.view, terrain, grid) || distance(grid) <= distance(at)) return false;
-        const damage = incomingDamage(ctx.view, grid, 1, terrain, { observedDamage, quantile: riskQuantile(lastPersona) });
-        return damage.status === 0 && damage.damage <= playerSnapshot(ctx.view).hp * descentPolicy(lastPersona).risk;
+        const judge = isOpen(ctx.view) ? null : lastPersona;
+        const damage = incomingDamage(ctx.view, grid, 1, terrain, { observedDamage, quantile: riskQuantile(judge) });
+        return damage.status === 0 && damage.damage <= playerSnapshot(ctx.view).hp * descentPolicy(judge).risk;
       }).sort((a, b) => distance({ x: at.x + b.dx, y: at.y + b.dy }) - distance({ x: at.x + a.dx, y: at.y + a.dy }))[0];
       if (direction !== undefined) return ctx.act.move(direction.key);
     }

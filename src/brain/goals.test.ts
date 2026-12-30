@@ -384,6 +384,22 @@ describe("round 7 early survival", () => {
     if (!("plan" in choice)) throw new Error("expected fresh shopping");
     expect(choice.plan.label).toBe("shop for supplies");
   });
+
+  it("recovers some other way once shopping has come to nothing on the same turn", () => {
+    const w = world({ map: ["##########", "#@..G..A>#", "##########"], player: { depth: 0, level: 1, maxLevel: 1, hp: 13, maxHp: 13, gold: 300 }, pack: [] });
+    const { p } = planner(w);
+    const first = p.recover!(w.view, "nothing else is left").plan;
+    expect(first.label).toBe("shop for supplies");
+    /* An empty purse stands in for any trip that finds nothing to do once it sets off. No game time passes. */
+    w.setPlayer({ gold: 0 });
+    expect(first.step(w.view, w.act)).toBeNull();
+    w.setPlayer({ gold: 300 });
+    const second = p.recover!(w.view, "nothing else is left").plan;
+    expect(second.label).not.toBe("shop for supplies");
+    expect(second.step(w.view, w.act)).not.toBeNull();
+    w.advance(10);
+    expect(p.recover!(w.view, "nothing else is left").plan.label).toBe("shop for supplies");
+  });
 });
 
 describe("corpus progress regressions", () => {

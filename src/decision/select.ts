@@ -41,13 +41,20 @@ export interface Selection {
 
 /** The most one influence may move an option, in log odds. */
 export const INFLUENCE_CAP = 1.5;
-/** The most every influence together may move an option. */
-export const TOTAL_CAP = 3;
+/** The limit every influence together approaches. Two options can be pulled about twenty to one apart, which is a strong character and still a choice. */
+export const TOTAL_CAP = 1.5;
 
 const FLOOR = 1e-6;
 
 function clamp(value: number, cap: number): number {
   return Number.isFinite(value) ? Math.max(-cap, Math.min(cap, value)) : 0;
+}
+
+/** The plain sum up to half the limit, and then ever closer to the limit without reaching it, so one more point of a trait always counts for something. */
+function eased(sum: number): number {
+  const half = TOTAL_CAP / 2;
+  const past = Math.abs(sum) - half;
+  return past <= 0 ? sum : Math.sign(sum) * (half + half * Math.tanh(past / half));
 }
 
 /** Rescale to a sum of one. Options without weight keep a trace, so an influence can still lift them. */
@@ -67,7 +74,7 @@ export function influenced(base: Readonly<Record<string, number>>, influences: r
     const shift = applied.reduce((sum, influence) => influence.kind === "order" ? sum : sum + clamp(influence.shifts[id] ?? 0, INFLUENCE_CAP), 0);
     /* How far an order carries was settled by the character's own devotion, so it is not capped a second time. */
     const ordered = applied.reduce((sum, influence) => influence.kind === "order" ? sum + clamp(influence.shifts[id] ?? 0, 20) : sum, 0);
-    return Math.log(start[id]!) + clamp(shift, TOTAL_CAP) + ordered;
+    return Math.log(start[id]!) + eased(shift) + ordered;
   });
   const best = Math.max(...scores);
   if (temperature < LAWFUL_TEMPERATURE) {
