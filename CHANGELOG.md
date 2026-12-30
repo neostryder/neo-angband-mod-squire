@@ -53,6 +53,8 @@ Fixed.
 - [Visible] **Squire identifies unknown runes on its worn gear with Identify Rune.** It reads the scroll or casts the spell when an unknown rune leaves the character unprepared for what its persona plans next. It skips this while blind, without a scroll or spell, or short of mana, and it drops a try the game refuses.
 
 ### Changed
+
+- [Visible] [Compatibility] The mod now requires Neo Angband 1.23.0-beta.6 or later.
 - [Visible] [Balance] Squire derives descent floors, supplies, route risk, training time, stair refreshes and its depth schedule from the persona. The default ranged starter kit can enter DL2 at character level 1.
 - [Visible] Squire raises exploration pressure during quiet pacing, discounts local delays and walks toward executable ground beyond recent positions. Stationary creatures block their own squares; refused gear and floor piles stay excluded for the level.
 - [Visible] [Balance] **Backing away or moving to a better square stops after three steps.** Squire looks at the fight again from there. A walk to the stairs still goes all the way.
